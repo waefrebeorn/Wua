@@ -1166,7 +1166,18 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         size_t k = srclen; int nl = 1;
         for (size_t q = 0; q < k; q++) if (src[q] == '\n') nl++;
         if (k && src[k-1] == '\n') nl--;   /* a trailing newline is not a line */
-        fn->endline = nl;          /* PUC's final RETURN sits on the last line */
+        /* the chunk's implicit RETURN is where the source stops -- or at an
+         * explicit `return`, whose own line the trace already reports */
+        ex *last = root;
+        for (;;) {
+            if (last && last->t == N_DO && last->e1) { last = last->e1; continue; }
+            if (last && last->t == N_BLOCK && last->nlist > 0) {
+                last = last->list[last->nlist - 1]; continue;
+            }
+            break;
+        }
+        if (last && last->t == N_RETURN) nl = last->line;
+        fn->endline = nl;
     }
     wb_lv_value r; r.t = WB_LV_FUNCTION; r.as.fn = fn;
     return r;

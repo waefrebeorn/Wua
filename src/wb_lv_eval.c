@@ -754,6 +754,14 @@ static wb_lv_value eval(wb_lv *L, ex *e, env *en) {
         switch (e->t) {
         case N_BLOCK: if (e->op == 1) fire_line_hook(L, e->line); break;   /* jump target */
         case N_FORNUM: case N_FORIN: case N_WHILE: case N_REPEAT: break;  /* per iteration */
+        /* a function DEFINITION reports the function's last line, which is where
+         * PUC's CLOSURE instruction sits (probe: "
+local function f()
+end" -> 3) */
+        case N_LOCALFUNC: if (e->e1) fire_line_hook(L, e->e1->endline); break;
+        case N_FUNCSTAT:  if (e->e2) fire_line_hook(L, e->e2->endline); break;
+        case N_FUNC: break;                                              /* its statement owns it */
+        case N_DO: break;   /* a do-block's own line is its inner statements' */
         default: fire_line_hook(L, e->line);
         }
     }
@@ -1529,6 +1537,14 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
         switch (e->t) {
         case N_BLOCK: if (e->op == 1) fire_line_hook(L, e->line); break;   /* jump target */
         case N_FORNUM: case N_FORIN: case N_WHILE: case N_REPEAT: break;  /* per iteration */
+        /* a function DEFINITION reports the function's last line, which is where
+         * PUC's CLOSURE instruction sits (probe: "
+local function f()
+end" -> 3) */
+        case N_LOCALFUNC: if (e->e1) fire_line_hook(L, e->e1->endline); break;
+        case N_FUNCSTAT:  if (e->e2) fire_line_hook(L, e->e2->endline); break;
+        case N_FUNC: break;                                              /* its statement owns it */
+        case N_DO: break;   /* a do-block's own line is its inner statements' */
         default: fire_line_hook(L, e->line);
         }
     }
