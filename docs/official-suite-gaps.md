@@ -1769,3 +1769,30 @@ needs a real upvalue CELL to write into -- item 122 again. The name lookup that
 NAMES survive the copy even though debug.getupvalue on the copy prints nil for
 them.
 
+## 153: "pattern too complex", and a coroutine chain PUC cannot close
+
+The matcher recursed without a limit, so `string.find("aaa", "(%1)")` and the
+recursive-gsub cases in cstack.lua ran until the C stack died instead of raising.
+PUC stops at a depth of 200 and reports "pattern too complex":
+
+    string.find("aaa", "(%1)")   -> "pattern too complex"     (was: stack death)
+    string.gsub("abc", "b", "X") -> "aXc", 1                  (unchanged)
+
+The depth counter must be RESET at every top-level entry: an error longjmps out of
+the matcher without decrementing, so the leak tripped the limit on the next plain
+gsub (`gsub("abc","b","X")` raised "pattern too complex"). pm.lua and strings.lua
+both caught that; cstack.lua's pattern section now passes and the file moves from
+:17 to :108.
+
+:108 is a DIVERGENCE to record, not a defect to fix. It builds a 1000-deep chain
+of coroutines, each with a <close> that closes the previous one, and asserts that
+closing the outermost fails with "C stack overflow" -- because PUC recurses on the
+C stack. Measured:
+
+    lua54ref: close -> false, error text (the C stack overflow)
+    wua:      close -> true, nil, all 1000 __close handlers ran
+
+Wua's coroutines are OS fibers, so the chain simply does not recurse on the C
+stack. Making the file pass would mean adding an artificial depth limit to a path
+that works; that is not parity, it is copying a limitation. Left as divergent.
+

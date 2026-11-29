@@ -48,6 +48,7 @@ typedef struct {
     const char *src_end;
     const char *p_end;
     int level;
+    int depth;                   /* recursion depth of match()               */
     struct { const char *init; ptrdiff_t len; } capture[MAXCAPTURES];
 } matchstate;
 
@@ -204,7 +205,25 @@ static const char *match_capture(matchstate *ms, const char *s, int l) {
     return NULL;
 }
 
+/* PUC's matcher gives up past a depth limit instead of running the C stack out:
+ * a pattern whose captures recurse (pm.lua/cstack.lua) must raise "pattern too
+ * complex", not hang or return the subject unchanged. */
+#define WB_LV_MAX_MATCH_DEPTH 200
+
+static const char *match_inner(matchstate *ms, const char *s, const char *p);
+
 static const char *match(matchstate *ms, const char *s, const char *p) {
+    if (++ms->depth > WB_LV_MAX_MATCH_DEPTH) {
+        ms->depth--;
+        wb_lv_error(ms->L, "pattern too complex");
+        return NULL;
+    }
+    const char *res = match_inner(ms, s, p);
+    ms->depth--;
+    return res;
+}
+
+static const char *match_inner(matchstate *ms, const char *s, const char *p) {
     if (ms->level == 0 && s == NULL) return NULL;
     while (p < ms->p_end) {
         switch (*p) {
@@ -799,7 +818,7 @@ static wb_lv_value s_find(wb_lv *L, wb_lv_value *a, int n) {
         return wb_lv_multi_value(L, out, 2);
     }
     matchstate ms;
-    memset(&ms, 0, sizeof ms); ms.L = L;
+    memset(&ms, 0, sizeof ms); ms.L = L; ms.depth = 0;
     ms.src_init = a[0].as.s;
     ms.src_end = a[0].as.s + ls;
     ms.p_end = a[1].as.s + lp;
@@ -829,7 +848,7 @@ static wb_lv_value s_match(wb_lv *L, wb_lv_value *a, int n) {
     if (i < 1) i = 1;
     if (i > (int)ls + 1) return wb_lv_nil();
     matchstate ms;
-    memset(&ms, 0, sizeof ms); ms.L = L;
+    memset(&ms, 0, sizeof ms); ms.L = L; ms.depth = 0;
     ms.src_init = a[0].as.s;
     ms.src_end = a[0].as.s + ls;
     ms.p_end = a[1].as.s + lp;
@@ -863,7 +882,7 @@ static wb_lv_value iter_gmatch(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (st->done) return wb_lv_nil();
     const char *s = st->src + st->pos;
     while (s <= st->src + st->ls) {
-        memset(&ms, 0, sizeof ms); ms.L = L;
+        memset(&ms, 0, sizeof ms); ms.L = L; ms.depth = 0;
         ms.src_init = st->src;
         ms.src_end = st->src + st->ls;
         ms.p_end = st->pat + st->lp;
@@ -949,7 +968,7 @@ static wb_lv_value s_gsub(wb_lv *L, wb_lv_value *a, int n) {
                                      * same for skipping empty re-matches) */
     matchstate ms;
     do {
-        ms.level = 0; ms.L = L;
+        ms.level = 0; ms.L = L; ms.depth = 0;
         ms.src_init = src; ms.src_end = src + ls; ms.p_end = pat + lp;
         const char *e = match(&ms, s, p);
         if (L->has_err) goto gsub_done;   /* the matcher raised (invalid capture) */
