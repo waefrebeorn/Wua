@@ -1916,3 +1916,29 @@ HARNESS around the trace -- most likely events fired for the host function's own
 lines while the chunk runs -- not in the trace model. That is the next thing to
 look at, and it is now bounded: the model itself is proven.
 
+## 159: hook line state is per frame -- two of the three pieces
+
+PUC tracks the line it last reported PER FRAME; Wua kept one global. Two
+consequences, both measured with the canonical harness shape
+(`debug.sethook(f,"l"); load(s)(); debug.sethook()` on one line):
+
+  - returning from the chunk re-reported the CALLER's line, so the recorder got
+    an extra entry after the chunk finished (probe: 2,3,4,5 + a duplicate);
+  - entering a frame whose first line equalled the previous frame's last line
+    swallowed that first event.
+
+Fixed: the call site's line is captured on entry and restored on return, and a new
+frame resets the last-reported line. The probe now matches lua54ref exactly
+(2,3,4,5, twice through a loop), and the 266-chunk replay is still identical.
+
+db.lua STILL stops at :25, and I could not close it. The evidence, both facts
+measured with the same engine:
+
+  - replaying each of db.lua's 266 chunk strings in isolation: identical to lua54ref;
+  - inside db.lua's own test(): the same chunk reports 2 where the reference wants 3
+    (`     local b = {10}` / `     a = b[1] <nl> + <nl> b[1]` / `     b = 4`).
+
+So something in the harness context changes the first event of a chunk that is
+provably right on its own. Not yet identified -- and stated as such rather than
+guessed at. Green set 18/18 throughout.
+

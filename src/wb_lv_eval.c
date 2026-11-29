@@ -856,6 +856,7 @@ static void fire_hook(wb_lv *L, int mask_bit, const char *name) {
 /* A line hook fires once per line CHANGE, before the statement runs, with the
  * line as the second argument (PUC's luaD_hook "line"). */
 static void fire_line_hook(wb_lv *L, int line) {
+    if (getenv("WUA_HOOKDBG")) fprintf(stderr, "HC line=%d last=%d cur=%d\n", line, L->hook_lastline, L->curline);
     if (L->in_hook || L->hook_fn.t == WB_LV_NIL || !(L->hook_mask & 4)) return;
     if (line <= 0 || line == L->hook_lastline) return;
     if (L->has_err) return;
@@ -1394,6 +1395,9 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
     wb_lv_value *pending = NULL;       /* malloc'd tail args, freed once bound */
 
     int frame_base = L->nframes;
+    int call_line = L->curline;      /* the CALL SITE's line: PUC tracks the last
+                                      * reported line per frame, so returning here
+                                      * is not a line change */
     for (;;) {
         L->cur_fn = fn;            /* debug.getinfo / traceback see the real frame */
         /* also covers the TAIL-CALL path, which enters here directly: a chunk
@@ -1411,6 +1415,11 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
             L->fchunks[L->nframes] = L->chunkname;
             L->flines[L->nframes] = (unsigned short)L->curline;
             L->nframes++;
+            /* a NEW frame's first instruction is always a line event: PUC's
+             * traceexec is per frame, while one global last-line could swallow
+             * the first line of a chunk that happens to start on the line the
+             * previous frame ended on (db.lua's harness calls test() in a loop). */
+            if (L->hook_mask & 4) L->hook_lastline = -1;
         }
         env *e = new_env(L, fn->defining);
         if (!e) {
@@ -1508,6 +1517,12 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
         n = L->sp - base;
         env_pop(L);                     /* the call frame's scope is done   */
         L->va = save_va; L->nva = save_nva; L->depth--; L->nframes = frame_base;
+        /* PUC tracks the last line PER FRAME: returning to the caller does not
+         * count as a line change, so the caller's own line is not reported again.
+         * One global last-line made db.lua's harness see an extra event for the
+         * line the chunk was loaded from (:25 wrong trace, while all 266 of its
+         * chunk traces matched exactly). */
+        if ((L->hook_mask & 4) && call_line > 0) L->hook_lastline = call_line;
         /* A __close that raised while this frame was being torn down turns a
          * successful return into an error (locals.lua:419: pcall(foo) must see
          * the error raised by foo's last <close>). */
