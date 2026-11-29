@@ -1910,6 +1910,9 @@ end" -> 3) */
     }
     case N_WHILE: {
         for (;;) {
+            /* the condition line is reported on every test, and again when the
+             * test fails (lua54ref: 1,2,3,4,3,4,3,5) */
+            if (L->hook_mask & 4) fire_line_hook(L, e->line);
             wb_lv_value c = eval(L, e->e1, en);
             if (L->has_err) break;
             if (!wb_lv_truthy(c)) break;
@@ -1975,12 +1978,15 @@ wb_lv_value r = exec(L, e->e2, en, &wr);
                 }
             }
             if (broke) break;
+            /* the loop back to `until` is a new line event (lua54ref: 1,3,4,3,4) */
+            if ((L->hook_mask & 4) && e->e1) fire_line_hook(L, e->e1->line);
             wb_lv_value c = eval(L, e->e1, be);
             int failed = L->has_err;
             if (failed) { env_pop(L); L->curline = save; return wb_lv_nil(); }
             if (wb_lv_truthy(c)) break;
         }
         env_pop(L);
+        if ((L->hook_mask & 4) && e->endline) fire_line_hook(L, e->endline);
         L->curline = save;
         return wb_lv_nil();
     }

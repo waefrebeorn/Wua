@@ -754,6 +754,8 @@ static ex *parse_stmt(parser *P) {
         if (P->err) return s;
         expect(P, T_DO, "'do' expected");
         { int m = 0; s->e2 = parse_loop_body(P, U_END, &m); if (!(m & U_END)) perr_here(P, "'end' expected"); }
+        s->endline = P->endline;      /* the closing 'end': the line the hook reports
+                                       * after the last failed test */
         return s;
 
     case T_REPEAT:

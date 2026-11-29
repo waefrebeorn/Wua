@@ -1729,3 +1729,24 @@ db.lua still stops at :28, now for the LOOP traces, which have their own model:
 So the next piece is loop line events, not ifs. (A probe that printed every
 mismatch produced 151 KB of output; cap per-case printing.)
 
+## 151: loop line events -- the condition line per test, and the closing 'end'
+
+Moving the hook to statements (item 149) removed the events the loop conditions
+used to get for free. Measured against lua54ref, both loops now agree exactly:
+
+    repeat a=a+1 until a==3    lua54ref 1,3,4,3,4          wua 1,3,4,3,4
+    while a<=3 do a=a+1 end    lua54ref 1,2,3,4,3,4,3,4,3,5  wua identical
+    for i=1,3                  already identical
+    for i,v in ipairs          already identical
+
+Two rules: a while reports its CONDITION line on every test (including the one
+that fails), and both loops report the closing `end` line on exit. The while node
+carries the end token's line now, and repeat fires the until-condition's line each
+pass.
+
+db.lua still fails, and not on loops any more: the remaining mismatch is a
+MULTI-LINE expression (`a = b[1] <newline> + <newline> b[1]`), where PUC emits a
+line event for each continuation line of one statement and we emit the statement's
+single start line. That is expression-continuation modelling, a separate piece of
+work from loop/if lines.
+
