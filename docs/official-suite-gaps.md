@@ -2025,3 +2025,28 @@ This is the missing oracle: it can be run over all 266 extracted chunks and any
 candidate rule can be scored mechanically instead of guessed. That is the next step
 for db.lua, and it is now a measurable loop rather than a hunt.
 
+## 163: db.lua -- scoring says 266/266, the file still fails. Do not trust the scorer yet.
+
+Built the mechanical scorer item 162 asked for: run every extracted chunk in BOTH
+engines through the SAME harness and diff the recorded sequences.
+
+    harness A  (hook installed, then load, then call -- db.lua's exact shape)
+        266 chunks, 266 identical, 0 mismatches
+    harness B  (load first, hook installed, then call)
+        266 chunks, 266 identical, 0 mismatches
+
+db.lua itself still stops at :25 with `want=3 got=2`. The only structural difference
+left is that db.lua's hook CONSUMES each expectation and raises from inside the hook
+(table.remove + assert), while the scorer's hook only appends. A recorder cannot
+fail, so the scorer cannot see this class of bug at all -- same trap as item 161,
+in a new coat.
+
+Two fixes landed while chasing it, both principled and both green-set neutral:
+the call site's line is restored on return, and the per-frame last-line reset does
+not run while the hook itself is executing (its own frame was resetting the state
+and re-reporting the next chunk line).
+
+So the scorer must be rebuilt to drive db.lua's REAL hook, with the expected lists
+extracted alongside the chunks (the same-line instrumentation prints both). Until
+that exists, "266/266" here means only "the sequences agree when nothing can raise".
+

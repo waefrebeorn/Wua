@@ -1419,7 +1419,7 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
              * traceexec is per frame, while one global last-line could swallow
              * the first line of a chunk that happens to start on the line the
              * previous frame ended on (db.lua's harness calls test() in a loop). */
-            if (L->hook_mask & 4) L->hook_lastline = -1;
+            if ((L->hook_mask & 4) && !L->in_hook) L->hook_lastline = -1;   /* not while the hook itself runs */
         }
         env *e = new_env(L, fn->defining);
         if (!e) {
