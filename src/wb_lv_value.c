@@ -218,7 +218,11 @@ static void tgrow(wb_lv *L, wb_lv_table *t) {
 static wb_lv_kv *tfind(wb_lv_table *t, wb_lv_value k) {
     if (!t->cap) return NULL;
     unsigned hi = valhash(k) % t->cap, j = hi;
-    while (t->e[j].used) {
+    /* Bounded: a table whose slots are ALL used (a key inserted and deleted
+     * 1000 times fills the array with tombstones) has no empty slot to stop the
+     * probe, and the unbounded loop span forever. */
+    size_t probes = 0;
+    while (t->e[j].used && probes++ < t->cap) {
         /* A deleted key keeps its identity in the slot (dead=1) so that
          * next(t, k) can still find the position it refers to -- Lua tolerates
          * deleting the key you are iterating over. Such a slot is never live:
@@ -250,7 +254,19 @@ void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
     }
     if (v.t == WB_LV_NIL) return;              /* nil on an absent key is a no-op */
     unsigned hi = valhash(k) % t->cap, j = hi;
-    while (t->e[j].used) j = (j + 1) % t->cap;
+    /* Deleted keys stay as tombstones, so a table can be FULL of used-but-dead
+     * slots while count is small -- and the probe below then spins forever
+     * looking for a free slot. (1000 inserts each followed by a delete did
+     * exactly that.) Scan at most cap slots, then rehash into a bigger table. */
+    {
+        size_t probes = 0;
+        while (t->e[j].used && probes++ < t->cap) j = (j + 1) % t->cap;
+        if (probes >= t->cap && t->e[j].used) {
+            tgrow(L, t);
+            hi = valhash(k) % t->cap; j = hi;
+            while (t->e[j].used) j = (j + 1) % t->cap;
+        }
+    }
     t->e[j].k = k; t->e[j].v = v; t->e[j].used = 1; t->e[j].tomb = 0; t->e[j].dead = 0; t->count++;
     t->seq_dirty = 1;
 }

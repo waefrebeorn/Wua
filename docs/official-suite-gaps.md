@@ -456,3 +456,22 @@ the backing table (`#t` stayed 10 where nextvar.lua:500 wants 2). These helpers
 serve library operations, not user assignments, so they take the proxy's view
 either way; the cost is visible at nextvar.lua:519, which counts `__newindex`
 calls and sees more than the 10 real inserts.
+
+
+## `__newindex` fires only for absent keys -- and two unbounded probes
+
+37. **`wb_lv_setindex` dispatched `__newindex` unconditionally.** Lua fires it only
+    when the table does not already hold the key. `nextvar.lua:519` counts the
+    calls: 10 inserts under the correct rule, 55 with the unconditional one (each
+    positional insert shifted its whole array through the metamethod). The
+    library helpers (`tseti`) keep an unconditional path, because a library write
+    must reach a proxy's backing table even when the proxy itself has no raw
+    entry -- that is the slot `table.remove` clears.
+38. **Two probes spun forever.** Deleted keys live on as tombstones, so
+    `for i=1,1000 do a[i]=i; a[i-1]=nil end` fills every slot with used-but-dead
+    entries. Both `tfind`'s open-addressing walk and `table_set`'s free-slot scan
+    looped until something freed a slot, and nothing ever did -- nextvar.lua hung
+    at `#a`. The scans are bounded by capacity now, and an insert that finds no
+    free slot rehashes (which drops the tombstones).
+
+nextvar.lua: 519 -> 619.

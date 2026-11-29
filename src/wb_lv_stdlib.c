@@ -40,8 +40,20 @@ static wb_lv_value tgeti(wb_lv *L, wb_lv_table *t, int64_t i) {
 static void tseti(wb_lv *L, wb_lv_table *t, int64_t i, wb_lv_value v) {
     wb_lv_value k; k.t = WB_LV_INT; k.as.i = i;
     if (!has_meta_t(t)) { wb_lv_table_set(L, t, k, v); return; }
+    /* Lua's rule, which is also what the tests count: __newindex fires only when
+     * the table does not already hold the key. Overwrites (and deletes of keys
+     * that exist) are raw. An absent key -- including the slot table.remove
+     * clears at the end -- is dispatched to the proxy. */
+    if (wb_lv_table_get(L, t, k).t != WB_LV_NIL) { wb_lv_table_set(L, t, k, v); return; }
+    wb_lv_value h = wb_lv_table_get(L, t->meta, wb_lv_str("__newindex"));
     wb_lv_value tv; tv.t = WB_LV_TABLE; tv.as.tab = t;
-    wb_lv_setindex(L, tv, k, v);
+    if (h.t == WB_LV_FUNCTION || h.t == WB_LV_CFUNCTION) {
+        wb_lv_value args[3]; args[0] = tv; args[1] = k; args[2] = v;
+        wb_lv_call(L, h, args, 3);
+        return;
+    }
+    if (h.t == WB_LV_TABLE) { wb_lv_setindex(L, h, k, v); return; }
+    wb_lv_table_set(L, t, k, v);
 }
 
 static int64_t tlen(wb_lv *L, wb_lv_value tv) {

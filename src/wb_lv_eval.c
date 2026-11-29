@@ -538,6 +538,11 @@ void wb_lv_setindex(wb_lv *L, wb_lv_value obj, wb_lv_value key, wb_lv_value v) {
     for (int loop = 0; loop < 100; loop++) {
         if (obj.t == WB_LV_TABLE) {
             wb_lv_table *m = obj.as.tab->meta;
+            /* Lua fires __newindex only when the table does NOT already hold the
+             * key; overwriting an existing entry is a raw set. Dispatching
+             * unconditionally made a table that merely counts writes count every
+             * assignment, including array updates (nextvar.lua:519). */
+            if (m && wb_lv_table_get(L, obj.as.tab, key).t != WB_LV_NIL) m = NULL;
             if (m) {
                 wb_lv_value h = wb_lv_table_get(L, m, wb_lv_str("__newindex"));
                 if (h.t == WB_LV_FUNCTION || h.t == WB_LV_CFUNCTION) {
