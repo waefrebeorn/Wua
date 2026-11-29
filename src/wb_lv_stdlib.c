@@ -870,6 +870,11 @@ static wb_lv_value o_setlocale(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         }
     }
     const char *loc = (n >= 1 && a[0].t != WB_LV_NIL) ? a[0].as.s : NULL;
+    /* Wua's lexer and tonumber always use '.', so only the C locale is really
+     * honoured. Saying "ok" for pt_BR and then rejecting 3,4 would be a lie:
+     * report the locale as unavailable, which is what the standard suite's
+     * guarded blocks check for. */
+    if (loc && loc[0] && strcmp(loc, "C") && strcmp(loc, "POSIX")) return wb_lv_nil();
     const char *r = setlocale(lc, loc);
     if (!r) return wb_lv_nil();
     return wb_lv_str(wb_lv_intern(L, r, strlen(r)));
