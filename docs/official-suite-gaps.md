@@ -1881,3 +1881,38 @@ itself handles 100 KB lines, so this is NOT line length -- something about THIS
 file stops the iterator early. Next step: bisect the file (first N lines) to find
 the byte that ends it.
 
+## 157: a generic-for lost its iterator to the collector
+
+`for l in io.lines(path)` read 235 of a 266-line file; calling the SAME iterator by
+hand read all 266. The iterator triple (f, s, ctrl) lived in C locals, which the
+collector cannot see, so the first statement boundary inside the body collected the
+iterators TABLE -- io.lines' table carries __gc, so the file was closed and the loop
+ended early. The triple is now kept in the loop's own scope table, which is a root
+while the loop runs, and the control is refreshed each iteration.
+
+Measured after:
+
+    for l in io.lines(266-line file)   for-in 235 -> 266   (lua54ref: 266)
+    for w in string.gmatch(400KB)      identical to lua54ref
+
+That is a general defect, not an io one: any generic-for over an iterator that
+allocates could lose it mid-loop.
+
+Also fixed in the same pass, though it did NOT move files.lua: <close> values of an
+OPEN scope are now marked. They were not roots, so a value waiting to be closed
+could be finalized while the scope still held it -- which is the shape of
+files.lua:220. That file still stops at :220, so the cause there is elsewhere.
+
+## 158: the line-hook model is exact over db.lua's whole corpus
+
+With io.lines fixed (item 156) the 266 chunk strings db.lua traces can finally be
+replayed. Both engines, same input, same harness:
+
+    266 chunks compared, 266 identical, 0 mismatches
+
+So our line events are not approximately right, they are right for every case
+db.lua exercises. db.lua still stops at :25, which means its failure is in the
+HARNESS around the trace -- most likely events fired for the host function's own
+lines while the chunk runs -- not in the trace model. That is the next thing to
+look at, and it is now bounded: the model itself is proven.
+

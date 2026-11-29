@@ -2126,6 +2126,17 @@ wb_lv_value r = exec(L, e->e2, en, &wr);
         /* Lua 5.4: the FOURTH value of a generic-for's explist is a to-be-closed
          * variable, closed when the loop ends (locals.lua:315). */
         env *ls = new_env(L, en);
+        /* The iterator triple lives in C locals, which the collector cannot see:
+         * at the first statement boundary inside the body a cycle collected the
+         * ITERATOR (io.lines' table), its __gc closed the file and the loop
+         * ended early -- measured: 235 of 266 lines by for-in, 266 when the
+         * iterator is called by hand. Keep them in the loop's scope table, which
+         * is a root for as long as the loop runs. */
+        if (ls) {
+            wb_lv_table_set(L, ls->t, wb_lv_str("(for f)"), f);
+            wb_lv_table_set(L, ls->t, wb_lv_str("(for state)"), s);
+            wb_lv_table_set(L, ls->t, wb_lv_str("(for control)"), ctrl);
+        }
         if (ls && no > 3) {
             if (out[3].t != WB_LV_NIL && !(out[3].t == WB_LV_BOOL && !out[3].as.b) &&
                 !closable(L, out[3])) {
@@ -2142,6 +2153,7 @@ wb_lv_value r = exec(L, e->e2, en, &wr);
             if (L->has_err) break;
             if (nr == 0 || res[0].t == WB_LV_NIL) break;
             ctrl = res[0];
+            if (ls) wb_lv_table_set(L, ls->t, wb_lv_str("(for control)"), ctrl);
             env *fe = new_env(L, en);
             if (!fe) break;
             for (int i = 0; i < e->nlist && i < nr; i++) {
@@ -2359,7 +2371,14 @@ void wb_lv_gc_collect(wb_lv *L) {
     gcadd(&g, L->globals);
     gcadd(&g, L->string_meta);
     for (int i = 0; i < L->envtop && L->envst; i++) {
-        if (L->envst[i]) { gcadd(&g, L->envst[i]->t); gcadd(&g, L->envst[i]->consts); }
+        if (L->envst[i]) {
+            gcadd(&g, L->envst[i]->t); gcadd(&g, L->envst[i]->consts);
+            /* a <close> value of an OPEN scope is a root: the scope will call its
+             * __close when it exits, so collecting it first ran the finalizer
+             * mid-statement (files.lua:220's handle, finalized inside the loop
+             * that still used it). */
+            for (int k = 0; k < L->envst[i]->nclose; k++) gcmark(&g, L->envst[i]->closev[k]);
+        }
     }
     for (int i = 0; i < L->sp && i < L->scap; i++) gcmark(&g, L->stk[i]);
     for (int i = 0; i < L->nva && L->va; i++) gcmark(&g, L->va[i]);
