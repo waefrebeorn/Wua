@@ -261,7 +261,10 @@ int main(void) {
         CHECK(nout == 0, "a raised call returns no values");
         wb_lv_value le = wb_lv_get_global(L, "__lv_last_error");
         CHECK(le.t == WB_LV_STR, "__lv_last_error is a string");
-        CHECK(le.t == WB_LV_STR && le.slen == 4 && memcmp(le.as.s, "boom", 4) == 0,
+        /* PUC prefixes a string error with "chunk:line: ", so the stash must
+         * END with the message rather than equal it. */
+        CHECK(le.t == WB_LV_STR && le.slen >= 4 &&
+              memcmp(le.as.s + le.slen - 4, "boom", 4) == 0,
               "__lv_last_error carries the message, not an empty string");
     }
     {

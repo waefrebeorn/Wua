@@ -177,7 +177,7 @@ static void env_pop(wb_lv *L) {
          * loop scopes and frame teardown all get it without extra call sites. */
         if (e && e->nclose > 0) {
             int he = L->has_err;
-            wb_lv_value ev = he ? (L->has_err_obj ? L->err_obj : wb_lv_str(L->err)) : wb_lv_nil();
+            wb_lv_value ev = he ? (L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err))) : wb_lv_nil();
             L->has_err = 0;
             env_run_close(L, e, he, ev);
             if (!L->has_err) L->has_err = he;
@@ -1762,7 +1762,7 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
                 break;
             }
         }
-        if (ls) env_run_close(L, ls, L->has_err != 0, L->has_err_obj ? L->err_obj : wb_lv_str(L->err));
+        if (ls) env_run_close(L, ls, L->has_err != 0, L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err)));
         if (ls) env_pop(L);
         L->curline = save;
         return wb_lv_nil();
