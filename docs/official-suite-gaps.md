@@ -911,10 +911,11 @@ Three divergences, all measured against `locals.lua`:
 
 `mingw32-make`-built binary vs `lua54ref.exe` on `lua-5.4.8-tests`, file by file:
 
-- PASS (15): api, bwcoercion, code, constructs, gengc, heavy, math, nextvar, pm,
-  sort, strings, tpack, tracegc, utf8, vararg.
-- FAIL (16): attrib, big, bitwise, calls, closure, coroutine, cstack, db, errors,
-  events, files, gc, goto, literals, locals, verybig.
+- PASS (16): api, bitwise, bwcoercion, code, constructs, gengc, heavy, math, nextvar,
+  pm, sort, strings, tpack, tracegc, utf8, vararg.
+- FAIL (15): attrib (reaches :158), big, calls, closure, coroutine, cstack, db,
+  errors (:74), events (:146), files, gc, goto (:8), literals (:252), locals (:560),
+  verybig.
 
 Landed this round:
 - the scanner is length-driven (embedded NULs), identifiers are not truncated,
