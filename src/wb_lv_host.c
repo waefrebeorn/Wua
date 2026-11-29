@@ -183,6 +183,55 @@ static wb_lv_value cfn_tostring(wb_lv *L, wb_lv_value *args, int n, void *ud) {
  * case. Round-tripping through the double turned "9223372036854775807" into
  * mininteger (2^63 does not fit an int64 cast): tonumber(tostring(maxint)) must
  * be maxinteger (math.lua:341). */
+/* Hex FLOATS: 0x<hex>[.<hex>][p[+-]<dec>]. strtod only reads the integer part
+ * of such a token and stops at the '.', so `tonumber("0x"..rep("f",13)..".0")`
+ * came back nil (math.lua:423). Significant digits are accumulated as a double
+ * and the rest tracked as a power of two, so 500 hex digits do not overflow. */
+static int hexval_of(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int parse_hexfloat(const char *t, double *out) {
+    double m = 0;
+    int sig = 0, any = 0;
+    long e2 = 0;
+    for (int d; (d = hexval_of((unsigned char)*t)) >= 0; t++) {   /* integer part */
+        if (m == 0 && d == 0) continue;            /* leading zeros: no bits yet */
+        if (sig < 16) { m = m * 16.0 + d; sig++; }
+        else e2 += 4;                              /* past precision: count bits */
+        any = 1;
+    }
+    if (*t == '.') {
+        t++;
+        long k = 0, fbits = 0;
+        for (int d; (d = hexval_of((unsigned char)*t)) >= 0; t++) {   /* fraction */
+            k++;
+            if (sig >= 16) continue;               /* below precision */
+            if (m == 0 && d == 0) continue;        /* 0x0.0001 style leading zeros */
+            m = m * 16.0 + d; sig++;
+            fbits = -4 * k;                        /* last taken digit's place */
+            any = 1;
+        }
+        e2 += fbits;
+    }
+    if (!any) return 0;
+    if (*t == 'p' || *t == 'P') {
+        t++;
+        int sgn = 1;
+        if (*t == '+' || *t == '-') { sgn = (*t == '-') ? -1 : 1; t++; }
+        long e = 0;
+        int ed = 0;
+        while (*t >= '0' && *t <= '9') { if (e < 100000) e = e * 10 + (*t - '0'); t++; ed = 1; }
+        if (!ed) return 0;
+        e2 += sgn * e;
+    }
+    *out = ldexp(m, (int)(e2 > 4000 ? 4000 : (e2 < -4000 ? -4000 : e2)));
+    return 1;
+}
+
 static int str2num(const char *s, double *out, int *isint, int64_t *ival) {
     const char *p = s;
     while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
@@ -194,6 +243,27 @@ static int str2num(const char *s, double *out, int *isint, int64_t *ival) {
      * is why tonumber("9223372036854775808") must be a float. strtoll clamped
      * instead and returned maxinteger. */
     if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        /* a hex token with a fraction or binary exponent is a FLOAT */
+        const char *scan = p + 2;
+        int ishexfloat = 0;
+        for (; hexval_of((unsigned char)*scan) >= 0; scan++) {}
+        if (*scan == '.' || *scan == 'p' || *scan == 'P') ishexfloat = 1;
+        if (ishexfloat) {
+            double hv;
+            if (!parse_hexfloat(p + 2, &hv)) return 0;
+            const char *r = scan;
+            if (*r == '.') { r++; while (hexval_of((unsigned char)*r) >= 0) r++; }
+            if (*r == 'p' || *r == 'P') {
+                r++;
+                if (*r == '+' || *r == '-') r++;
+                while (*r >= '0' && *r <= '9') r++;
+            }
+            while (*r == ' ' || *r == '\t' || *r == '\n' || *r == '\r') r++;
+            if (*r) return 0;
+            if (out) *out = (neg ? -hv : hv);
+            if (isint) *isint = 0;
+            return 1;
+        }
         const char *q = p + 2;
         uint64_t a = 0;
         int any = 0;
@@ -236,8 +306,16 @@ static int str2num(const char *s, double *out, int *isint, int64_t *ival) {
             }
         }
     }
-    /* float path: strtod over the whole (trimmed) text */
+    /* float path: strtod over the whole (trimmed) text. Lua's grammar has no
+     * "inf"/"nan" spelling -- strtod accepts them, so reject anything that does
+     * not start with a digit or a '.' followed by a digit
+     * (math.lua:456 tonumber('inf') == nil). */
     {
+        const char *q = s;
+        while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
+        if (*q == '+' || *q == '-') q++;
+        if (!((*q >= '0' && *q <= '9') || (*q == '.' && q[1] >= '0' && q[1] <= '9')))
+            return 0;
         char *end = NULL;
         double d = strtod(s, &end);
         if (end == s) return 0;
@@ -255,13 +333,20 @@ static wb_lv_value cfn_tonumber(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     if (args[0].t == WB_LV_INT) return args[0];
     if (args[0].t == WB_LV_NUM) return args[0];
     if (args[0].t != WB_LV_STR) return wb_lv_nil();
-    /* optional base */
-    if (n >= 2) {
+    /* embedded NUL: the token is not the whole string, so it is not a number
+     * (tonumber("1\0") is nil in Lua) */
+    if (strlen(args[0].as.s) != args[0].slen) return wb_lv_nil();
+    /* optional base -- an explicit nil means "none", not 0 */
+    if (n >= 2 && args[1].t != WB_LV_NIL) {
         int b = (int)wb_lv_tonumber(args[1], NULL);
         if (b < 2 || b > 36) { wb_lv_error(L, "base out of range"); return wb_lv_nil(); }
+        /* luaO_str2int skips leading AND trailing spaces: tonumber('  001010
+         *  ', 2) is 10, not nil (math.lua:403). */
         char *end = NULL;
         long long v = strtoll(args[0].as.s, &end, b);
-        if (end == args[0].as.s || *end) return wb_lv_nil();
+        if (end == args[0].as.s) return wb_lv_nil();
+        while (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r') end++;
+        if (*end) return wb_lv_nil();
         return wb_lv_integer(v);
     }
     double d; int isint; int64_t iv = 0;

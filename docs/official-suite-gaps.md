@@ -617,3 +617,21 @@ sort.lua now **passes** (rc=0, "OK").
     `(field 'x')`, `(constant 'n')`, `(local|global 'x')` on demand.
 
 math.lua: 275 -> 403 through this batch (and 47 -> 355 earlier).
+
+
+## `tonumber`: hex floats, base-10 rules, and what is not a number
+
+58. **Hex floats were unparseable.** `strtod` reads the integer part of
+    `0x...f.0` and stops at the dot, so `tonumber("0x"..rep("f",13)..".0")` was
+    nil. A hexadecimal float parser accumulates 16 significant digits and tracks
+    the rest as a power of two, so 500-digit mantissas do not overflow, and it
+    handles the leading-zero fraction case (`0x0.0001` is 16^-4, not 0).
+59. **The base-argument form rejected surrounding spaces.**
+    `tonumber('  001010  ', 2)` must be 10.
+60. **`tonumber` accepted things Lua rejects.** An embedded NUL
+    (`tonumber("1\0")`) parsed as 1 because the string stopped there; `inf` and
+    `nan` parsed because `strtod` accepts them (Lua's grammar does not -- a
+    number must start with a digit, or a `.` followed by one); and an explicit
+    `nil` base was read as base 0 and raised "base out of range".
+
+math.lua: 403 -> 659.
