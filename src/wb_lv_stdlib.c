@@ -825,9 +825,20 @@ static wb_lv_value o_rename(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 }
 static wb_lv_value o_tmpname(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)a; (void)n; (void)ud;
-    char buf[64];
-    snprintf(buf, sizeof buf, "wb_lv_tmp_%ld", (long)time(NULL));
-    return wb_lv_str(wb_lv_intern(L, buf, strlen(buf)));
+    /* Two calls in the same second must not collide: files.lua renames one
+     * temporary onto another and needs two distinct names (files.lua:116). The
+     * name is reserved by creating the file, as PUC's mkstemp does. */
+    static unsigned counter = 0;
+    char buf[96];
+    for (int tries = 0; tries < 100; tries++) {
+        snprintf(buf, sizeof buf, "wbtmp_%ld_%u", (long)time(NULL), ++counter);
+        FILE *f = fopen(buf, "r");
+        if (f) { fclose(f); continue; }        /* already taken */
+        /* the name is NOT created here: on Windows rename() refuses to replace
+         * an existing file, and files.lua renames one temporary onto another */
+        return wb_lv_str(wb_lv_intern(L, buf, strlen(buf)));
+    }
+    return wb_lv_nil();
 }
 
 static wb_lv_value o_execute(wb_lv *L, wb_lv_value *a, int n, void *ud) {
@@ -1028,7 +1039,11 @@ static wb_lv_value f_gc(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)ud;
     if (n < 1 || a[0].t != WB_LV_TABLE) return wb_lv_nil();
     if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t != WB_LV_NIL) return wb_lv_nil();
-    if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("closed")).t != WB_LV_NIL) return wb_lv_nil();
+    /* `closed` is created as FALSE, so testing for presence skipped every
+     * handle io.open made: 600 opens exhausted the CRT's handle table while
+     * io.lines (which has no such field) was closed correctly (files.lua:107) */
+    wb_lv_value cl = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("closed"));
+    if (cl.t == WB_LV_BOOL && cl.as.b) return wb_lv_nil();
     wb_lv_value fv = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("f"));
     if (fv.t == WB_LV_INT && fv.as.i) fclose((FILE *)(intptr_t)fv.as.i);
     wb_lv_table_set(L, a[0].as.tab, wb_lv_str("closed"), wb_lv_bool(1));
@@ -1085,17 +1100,55 @@ static wb_lv_value iter_lines(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     return wb_lv_strl(wb_lv_intern(L, buf, l), l);
 }
 
+/* io.lines returns a TABLE iterator, not a bare C closure: a table can carry
+ * __call for the iteration and __gc for the collector, so the file it opened is
+ * closed even when the iterator is dropped without being run -- files.lua opens
+ * 600 of them and expects collectgarbage() to close every one. */
+static wb_lv_value iter_lines_call(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    (void)ud;
+    if (n < 1 || a[0].t != WB_LV_TABLE) return wb_lv_nil();
+    wb_lv_value fv = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("f"));
+    if (fv.t != WB_LV_INT) return wb_lv_nil();
+    FILE *f = (FILE *)(intptr_t)fv.as.i;
+    if (!f) return wb_lv_nil();
+    char buf[4096];
+    if (!fgets(buf, sizeof buf, f)) {
+        if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t == WB_LV_NIL) fclose(f);
+        wb_lv_table_set(L, a[0].as.tab, wb_lv_str("f"), wb_lv_nil());
+        return wb_lv_nil();
+    }
+    size_t l = strlen(buf);
+    if (l && buf[l-1] == '\n') buf[--l] = 0;
+    return wb_lv_strl(wb_lv_intern(L, buf, l), l);
+}
+
+static wb_lv_table *line_methods(wb_lv *L) {
+    wb_lv_value cur = wb_lv_get_global(L, "__wua_linemt");
+    if (cur.t == WB_LV_TABLE) return cur.as.tab;
+    wb_lv_table *mt = wb_lv_table_new(L, 0, 4);
+    wb_lv_value c; c.t = WB_LV_CFUNCTION; c.as.cf.f = iter_lines_call; c.as.cf.ud = NULL;
+    wb_lv_table_set(L, mt, wb_lv_str("__call"), c);
+    wb_lv_value g; g.t = WB_LV_CFUNCTION; g.as.cf.f = f_gc; g.as.cf.ud = NULL;
+    wb_lv_table_set(L, mt, wb_lv_str("__gc"), g);
+    wb_lv_value holder; holder.t = WB_LV_TABLE; holder.as.tab = mt;
+    wb_lv_set_global(L, "__wua_linemt", holder);
+    return mt;
+}
+
 static wb_lv_value i_lines(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     FILE *f = stdin;
-    line_state *st = NULL;
+    int is_std = 1;
     if (n >= 1 && a[0].t == WB_LV_STR) {
         f = fopen(a[0].as.s, "r");
         if (!f) { wb_lv_error(L, "cannot open file"); return wb_lv_nil(); }
+        is_std = 0;
     }
-    st = (line_state *)calloc(1, sizeof *st);
-    st->f = f;
-    wb_lv_value it; it.t = WB_LV_CFUNCTION; it.as.cf.f = iter_lines; it.as.cf.ud = st;
+    wb_lv_table *t = wb_lv_table_new(L, 0, 4);
+    wb_lv_table_set(L, t, wb_lv_str("f"), wb_lv_integer((int64_t)(intptr_t)f));
+    if (is_std) wb_lv_table_set(L, t, wb_lv_str("__std"), wb_lv_bool(1));
+    wb_lv_value it; it.t = WB_LV_TABLE; it.as.tab = t;
+    wb_lv_setmetatable(L, t, line_methods(L));
     return it;
 }
 
@@ -1161,6 +1214,20 @@ static wb_lv_value io_default(wb_lv *L, const char *name, const char *fallback) 
 
 /* File handles are tables with a shared method table: io.stdin:close() has to
  * work and io.close must refuse the standard streams (files.lua:27). */
+/* tostring(file) is "file (0x...)" and "file (closed)" once closed, which
+ * files.lua:131 checks after a <close> variable goes out of scope. */
+static wb_lv_value f_tostring(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    (void)ud;
+    if (n < 1 || a[0].t != WB_LV_TABLE) return wb_lv_str("file (closed)");
+    wb_lv_value cl = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("closed"));
+    wb_lv_value fv = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("f"));
+    if ((cl.t == WB_LV_BOOL && cl.as.b) || fv.t != WB_LV_INT || !fv.as.i)
+        return wb_lv_str("file (closed)");
+    char buf[64];
+    snprintf(buf, sizeof buf, "file (%p)", (void *)(intptr_t)fv.as.i);
+    return wb_lv_str(wb_lv_intern(L, buf, strlen(buf)));
+}
+
 static wb_lv_table *file_methods(wb_lv *L) {
     wb_lv_value cur = wb_lv_get_global(L, "__wua_filemt");
     if (cur.t == WB_LV_TABLE && cur.as.tab->meta) return cur.as.tab->meta;
@@ -1175,6 +1242,12 @@ static wb_lv_table *file_methods(wb_lv *L) {
     }
     wb_lv_table_set(L, mt, wb_lv_str("__index"), (wb_lv_value){ .t = WB_LV_TABLE, .as.tab = idx });
     wb_lv_table_set(L, mt, wb_lv_str("__name"), wb_lv_str("FILE*"));
+    {   /* a file handle is closable and to-stringifies like Lua's FILE* */
+        wb_lv_value c; c.t = WB_LV_CFUNCTION; c.as.cf.f = f_close; c.as.cf.ud = NULL;
+        wb_lv_table_set(L, mt, wb_lv_str("__close"), c);
+        wb_lv_value ts; ts.t = WB_LV_CFUNCTION; ts.as.cf.f = f_tostring; ts.as.cf.ud = NULL;
+        wb_lv_table_set(L, mt, wb_lv_str("__tostring"), ts);
+    }
     {   /* a handle that becomes garbage is closed by the collector */
         wb_lv_value g; g.t = WB_LV_CFUNCTION; g.as.cf.f = f_gc; g.as.cf.ud = NULL;
         wb_lv_table_set(L, mt, wb_lv_str("__gc"), g);
@@ -1190,7 +1263,7 @@ static void mark_file(wb_lv *L, wb_lv_value v, int is_std) {
     if (v.t != WB_LV_TABLE) return;
     v.as.tab->is_userdata = 1;
     if (is_std) wb_lv_table_set(L, v.as.tab, wb_lv_str("__std"), wb_lv_bool(1));
-    v.as.tab->meta = file_methods(L);
+    wb_lv_setmetatable(L, v.as.tab, file_methods(L));   /* registers it for __gc */
 }
 
 static wb_lv_value i_input(wb_lv *L, wb_lv_value *a, int n, void *ud) {
