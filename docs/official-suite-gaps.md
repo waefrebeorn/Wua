@@ -1135,3 +1135,24 @@ STATUS_HEAP_CORRUPTION on the truncated-file/syntax-error path, before the
 message was even formatted; that heap corruption is worth its own
 investigation before this is retried.
 
+## 120: the heap corruption was parallel arrays left behind by a function body
+
+parse_funcbody swapped out P->label/gotol and their first companions for each
+nested function, but not every parallel array (gline, gidx, gseq). After the
+restore, P->cgoto described the OUTER capacity while those pointers still
+pointed at the INNER arrays, so the next p_goto wrote past their end. It
+surfaced much later and elsewhere: STATUS_HEAP_CORRUPTION inside an unrelated
+realloc, non-deterministically, which is why earlier attempts at this item
+"crashed for no reason". Rule: every parallel array is swapped or none is.
+
+Label rules that followed from goto.lua:
+
+- a goto binds to the FIRST label it can see, so a visible label resolves it
+  immediately instead of leaving it for a later sibling with the same name;
+- a label that closes its block (`::l1:: end`) may be jumped to over a local
+  declaration -- the local is already dead there (goto.lua:71);
+- `until` is not a clean block end: its condition still sees the body's locals,
+  so `repeat ... local xuxu ::cont:: until xuxu < x` is an error (goto.lua:35);
+- the block-end test needs the token AFTER the label, so it is computed after
+  the closing '::' is consumed, not while the parser still sits on the name.
+

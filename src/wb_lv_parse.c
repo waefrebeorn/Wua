@@ -136,7 +136,7 @@ static int label_visible(parser *P, int id) {
     return 0;
 }
 
-static void p_label(parser *P, const char *name, int line) {
+static void p_label(parser *P, const char *name, int line, int at_block_end) {
     /* a label whose block is still on the entry chain is a duplicate, and PUC
      * names the line of the first definition (errors.lua:78, goto.lua:17) */
     for (int i = 0; i < P->nlabel; i++)
@@ -159,8 +159,16 @@ static void p_label(parser *P, const char *name, int line) {
     }
     /* `goto l1; local aa; ::l1::` jumps INTO aa's scope: PUC rejects it and
      * names the local (goto.lua: cannot see a local across the jump) */
+    /* A label as the last statement of its block is exempt: jumping over a
+     * local declaration to the END of the block is legal, the local is already
+     * dead there (goto.lua:71 "ok to jump over local dec. to end of block"). */
     for (int i = 0; i < P->ngoto; i++) {
         if (P->gres[i] || strcmp(P->gotol[i], name)) continue;
+        /* visible from that goto? same block or an enclosing one. A goto in a
+         * sibling block that has closed is not, and must not bind to this label
+         * (goto.lua:47 jumps to the label three lines below it, not to :77). */
+        if (P->depth > P->gdep[i]) continue;
+        if (!at_block_end) {
         for (int j = P->gseq[i]; j < P->nall; j++) {
             /* a local declared after the goto that is STILL in scope here (its
              * block is on the entry chain) is jumped over (goto.lua:25) */
@@ -173,6 +181,8 @@ static void p_label(parser *P, const char *name, int line) {
             wb_lv_perr(P, m);
             return;
         }
+        }
+        P->gres[i] = 1;   /* this is the label it reaches: resolve it now */
     }
     P->label[P->nlabel] = name; P->ldep[P->nlabel] = P->depth;
     P->lline[P->nlabel] = line; P->lblk[P->nlabel] = cur_blk(P); P->nlabel++;
@@ -456,8 +466,15 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method) {
      * function a fresh one, and validate+free it when the body closes */
     const char **sL = P->label; int *sD = P->ldep; int *sLL = P->lline; int *sBK = P->lblk; int sN = P->nlabel, sC = P->clabel;
     const char **sG = P->gotol; int *sGD = P->gdep; int *sGR = P->gres; int sGN = P->ngoto, sGC = P->cgoto;
+    /* every parallel array must be swapped out, not just the first three: the
+     * function body writes them at indices up to its own capacity, and after
+     * restoring only some of them the outer capacity no longer matches the
+     * array that is actually there -- an out-of-bounds write that surfaces much
+     * later as STATUS_HEAP_CORRUPTION inside an unrelated realloc. */
+    int *sGL = P->gline; int *sGI = P->gidx; int *sGS = P->gseq;
     P->label = NULL; P->ldep = NULL; P->lline = NULL; P->lblk = NULL; P->nlabel = P->clabel = 0;
     P->gotol = NULL; P->gdep = NULL; P->gres = NULL; P->ngoto = P->cgoto = 0;
+    P->gline = NULL; P->gidx = NULL; P->gseq = NULL;
     int m = 0;
     f->e1 = parse_block(P, &m);
     if (!(m & U_END)) perr_here(P, "'end' expected");
@@ -472,8 +489,10 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method) {
     }
     p_validate_gotos(P);
     free(P->label); free(P->ldep); free(P->lline); free(P->lblk); free(P->gotol); free(P->gdep); free(P->gres);
+    free(P->gline); free(P->gidx); free(P->gseq);
     P->label = sL; P->ldep = sD; P->lline = sLL; P->lblk = sBK; P->nlabel = sN; P->clabel = sC;
     P->gotol = sG; P->gdep = sGD; P->gres = sGR; P->ngoto = sGN; P->cgoto = sGC;
+    P->gline = sGL; P->gidx = sGI; P->gseq = sGS;
     return f;
 }
 
@@ -627,14 +646,20 @@ static ex *parse_stmt(parser *P) {
         wb_lv_next_tok(P);
         return s;
 
-    case T_DBCOLON:
+    case T_DBCOLON: {
         wb_lv_next_tok(P);
         if (!tok_is(P, T_NAME)) { perr_here(P, "label name expected"); return s; }
         s->t = N_LABEL; s->label = P->cur.str;
-        p_label(P, s->label, s->line);
+        const char *lab = P->cur.str; int labline = s->line;
         wb_lv_next_tok(P);
         expect(P, T_DBCOLON, "'::' expected");
+        /* only now is the text after the label visible: a label that closes its
+         * block may be jumped to over a local declaration */
+        /* 'until' is NOT a clean block end: its condition still sees the body's
+         * locals, so a label just before it can be jumped into (goto.lua:35). */
+        p_label(P, lab, labline, tok_is(P, T_END) || tok_is(P, T_EOF));
         return s;
+    }
 
     case T_DO:
         wb_lv_next_tok(P);
