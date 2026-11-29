@@ -1833,3 +1833,32 @@ Two things to fix, in this order:
 Both are in the statement/expression hook path; the ground truth above is what to
 test against.
 
+## 155: db.lua CAN be instrumented -- on the same line -- and io.lines drops lines
+
+Every attempt to print from db.lua's test() "failed" for a reason nobody would guess
+from the output: db.lua asserts its OWN line numbers (`local function test` must be
+on line 19, and further sections check activelines against fixed lines). Inserting a
+line anywhere breaks the file before any test runs, so the instrumentation looked
+dead. Appending the print to an EXISTING line keeps the count and works:
+
+    -  collectgarbage()   -- avoid gc during trace
+    +  io.write("TESTCALL len=", #l, " s=", (string.gsub(s,"\n","\\n"))) collectgarbage()
+
+That yields all 266 chunk strings db.lua traces. Feeding them to both engines:
+
+    266 chunks extracted
+    89  traced by wua before its loop stopped
+    0   mismatches among those 89  -- our line model == lua54ref on every chunk we
+                                      actually reached
+
+So the line-hook model is not broadly wrong; the discrepancies are in the chunks we
+never reached. And they are not reached because of a separate defect, measured with
+a two-line probe:
+
+    file: 223643 bytes, 266 lines
+    lua54ref io.lines: 266 lines   wua io.lines: 235 lines
+
+wua's line reader loses 31 lines of a 218 KB text file. That is the next thing to
+fix -- it also explains why the earlier trace comparisons kept disagreeing on
+"the same" chunk: the chunks after ~89 were being read from mangled input.
+
