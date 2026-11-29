@@ -256,6 +256,48 @@ int main(void) {
         }
     }
 
+    /* A local declared without a value must exist. Environments are tables and
+     * wb_lv_table_set(x, k, nil) deletes k, so `local a` used to register
+     * nothing: reads fell through to the global and writes went there too
+     * (constructs.lua:166 printed 3 and left _G.a == 3). */
+    {
+        const char *s =
+            "local a; a = 3; local a = nil; r1 = a\n"
+            "local e; e = 3; local e = nil; r2 = (e == nil and _G.e == nil)\n"
+            "local function f() local d; d = 3; local d = nil; return d end\n"
+            "r3 = (f() == nil)\n"
+            "local b = 0; b = 3; local b; r4 = (b == nil)\n"
+            "local c; c = 3; local c = 7; r5 = (c == 7)\n";
+        const char *en = wb_lv_run(L, s, "nil_locals");
+        CHECK(en == NULL, "nil-local probes compiled + ran");
+        if (!en) {
+            CHECK(wb_lv_get_global(L, "r1").t == WB_LV_NIL, "redeclared nil local shadows the earlier one");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "r2")), "a nil local does not leak to _G");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "r3")), "nil local inside a function");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "r4")), "local after assignment still starts nil");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "r5")), "redeclaration with a value wins");
+        }
+    }
+
+    /* repeat's `until` condition is scoped INSIDE the body. */
+    {
+        const char *s =
+            "local n = 0\n"
+            "repeat local x = 1; n = n + 1 until x + n > 2\n"
+            "rp1 = n\n"
+            "local k = 0\n"
+            "repeat k = k + 1; local y = k; if k == 3 then break end until false\n"
+            "rp2 = k\n";
+        const char *en = wb_lv_run(L, s, "repeat_scope");
+        CHECK(en == NULL, "repeat-scope probes compiled + ran");
+        if (!en) {
+            CHECK(wb_lv_get_global(L, "rp1").t == WB_LV_INT && wb_lv_get_global(L, "rp1").as.i == 2,
+                  "until sees the body's local (two iterations)");
+            CHECK(wb_lv_get_global(L, "rp2").t == WB_LV_INT && wb_lv_get_global(L, "rp2").as.i == 3,
+                  "break inside repeat exits the loop");
+        }
+    }
+
     free(src);
     wb_lv_free(L);
     printf("\n=== LV-SCRIPT TESTS: %d pass, %d fail ===\n", g_pass, g_fail);

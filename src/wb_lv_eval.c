@@ -56,15 +56,29 @@ void wb_lv_pop_catch(wb_lv *L) { if (L->njmp > 0) L->njmp--; }
 
 /* --------------------------------------------------------------- scopes */
 
+/* A declared local whose value is nil needs a representation: environments are
+ * tables, and wb_lv_table_set(x, k, nil) DELETES k. Before this sentinel,
+ * `local a` and `local a = nil` registered nothing at all, so reads fell through
+ * to the global of the same name and writes landed there too -- constructs.lua's
+ * `local a; a = 3; local a = nil` printed 3 and left _G.a == 3. The sentinel is
+ * a private marker table, never visible to scripts (env tables are not _ENV). */
+static wb_lv_value env_nil_marker(wb_lv *L) {
+    if (!L->nil_local) L->nil_local = wb_lv_table_new(L, 0, 0);
+    wb_lv_value v; v.t = WB_LV_TABLE; v.as.tab = L->nil_local;
+    return v;
+}
+
 static void env_set(wb_lv *L, env *e, const char *name, wb_lv_value v) { if (L->prof_on) L->prof.envs++;
     if (!e) return;
-    wb_lv_table_set(L, e->t, wb_lv_str(name), v);
+    wb_lv_table_set(L, e->t, wb_lv_str(name), (v.t == WB_LV_NIL) ? env_nil_marker(L) : v);
 }
 
 static wb_lv_value env_get(wb_lv *L, env *e, const char *name) { if (L->prof_on) L->prof.envg++;
     for (env *c = e; c; c = c->parent) {
         wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str(name));
-        if (r.t != WB_LV_NIL) return r;
+        if (r.t == WB_LV_NIL) continue;                    /* not declared here */
+        if (r.t == WB_LV_TABLE && r.as.tab == L->nil_local) return wb_lv_nil();
+        return r;
     }
     return wb_lv_table_get(L, L->globals, wb_lv_str(name));
 }
@@ -72,7 +86,7 @@ static wb_lv_value env_get(wb_lv *L, env *e, const char *name) { if (L->prof_on)
 static void env_assign(wb_lv *L, env *e, const char *name, wb_lv_value v) {
     for (env *c = e; c; c = c->parent) {
         wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str(name));
-        if (r.t != WB_LV_NIL) {
+        if (r.t != WB_LV_NIL) {          /* declared here, possibly as the nil marker */
             if (c->consts && wb_lv_table_get(L, c->consts, wb_lv_str(name)).t != WB_LV_NIL)
                 wb_lv_error(L, "attempt to assign to a const variable '%s' (line %d)", name, L->curline);
             env_set(L, c, name, v);
@@ -1139,18 +1153,45 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
         return wb_lv_nil();
     }
     case N_REPEAT: {
+        /* Lua scopes repeat's `until` condition INSIDE the body: `repeat local x
+         * = 1; n = n + 1 until x + n > 2` reads the body's x every iteration.
+         * Evaluating the condition in the enclosing env made it nil
+         * (locals.lua:64). Each iteration gets a fresh body scope, which also
+         * resets the body's locals the way Lua does. */
         for (;;) {
+            env *be = new_env(L, en);
             int wr = 0;
-            wb_lv_value r = exec(L, e->e2, en, &wr);
-            if (wr) { *was_return = 1; L->curline = save; return r; }
-            if (L->has_err) break;
-            if (L->has_goto) {
-                if (L->goto_label == NULL) L->has_goto = 0;   /* break */
-                break;
+            wb_lv_value r = wb_lv_nil();
+            int nst = e->e2 ? e->e2->nlist : 0;
+            int jumped = 0, broke = 0;
+            for (int i = 0; i < nst; i++) {
+                wb_lv_gc_maybe(L);
+                r = exec(L, e->e2->list[i], be, &wr);
+                if (wr) { env_pop(L); *was_return = 1; L->curline = save; return r; }
+                if (L->has_err) { env_pop(L); L->curline = save; return wb_lv_nil(); }
+                if (L->has_goto) {
+                    if (L->goto_label && block_has_label(e->e2, L->goto_label)) {
+                        int j = 0;
+                        for (; j < nst; j++)
+                            if (e->e2->list[j] && e->e2->list[j]->t == N_LABEL &&
+                                !strcmp(e->e2->list[j]->label, L->goto_label)) break;
+                        L->has_goto = 0; L->goto_label = NULL;
+                        if (j < nst) { i = j; continue; }
+                    }
+                    /* A plain `break` clears the flag and ends this loop; a goto
+                     * to an outer label propagates. */
+                    if (L->goto_label == NULL) L->has_goto = 0;
+                    broke = 1;
+                    break;
+                }
             }
-            wb_lv_value c = eval(L, e->e1, en);
-            if (L->has_err) break;
+            if (broke) { env_pop(L); break; }
+            wb_lv_value c = eval(L, e->e1, be);
+            int failed = L->has_err;
+            env_pop(L);
+            if (failed) { L->curline = save; return wb_lv_nil(); }
             if (wb_lv_truthy(c)) break;
+            (void)jumped;
         }
         L->curline = save;
         return wb_lv_nil();

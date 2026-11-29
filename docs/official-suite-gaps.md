@@ -239,3 +239,44 @@ constant.
     Equality and the four orderings now use luaV_lessthan's rules: a float that
     is not integral or lies outside the int64 range can only lose against an
     integer, and NaN compares false everywhere. `math.lua` advances 188 -> 275.
+
+
+## Locals that hold nil did not exist (the structural one)
+
+Wua's runtime environments are tables, and `wb_lv_table_set(t, k, nil)` deletes
+`k`. So a local declared without a value -- `local a`, or `local a = nil` --
+registered **nothing at all**:
+
+```lua
+local a
+a = 3
+local a = nil
+print(a)        -- Lua: nil      Wua: 3
+print(_G.a)     -- Lua: nil      Wua: 3
+```
+
+Reads fell through to the global of the same name and writes landed there too.
+That is why `constructs.lua:166` reported `a == 3` instead of 5050 while the same
+loop isolated in a fresh chunk worked: inside the file a *global* `a` had been
+assigned earlier, so the loop's `local a = nil` never took effect and
+`while not a` saw 3.
+
+Fix: a private sentinel table (`L->nil_local`) stands for "declared, value nil"
+inside environment tables. `env_set` stores the sentinel instead of deleting,
+`env_get` translates it back to nil and *stops* at that scope, `env_assign`
+treats it as declared. Environment tables are not `_ENV`, so the marker is never
+visible to scripts; `_ENV.e` stays nil where it used to leak 3.
+
+## `repeat`'s `until` condition is scoped inside the body
+
+`repeat local x = 1; n = n + 1 until x + n > 2` reads the body's `x` on every
+iteration in Lua. Wua evaluated the condition in the *enclosing* env, so `x` was
+nil ("attempt to perform arithmetic on a nil value") and `locals.lua:64` -- which
+uses exactly that shape -- looped until the writer gave up. `N_REPEAT` now runs
+the body in a fresh scope per iteration (so body locals reset, as in Lua),
+evaluates the condition in that scope, and clears the goto flag on a plain
+`break` instead of letting it propagate as a jump.
+
+Measured after the two fixes: `constructs.lua` 166 -> 182, `locals.lua` 75 (back
+to a real assertion from a hang), and both probes above match `lua54ref`
+exactly. `make test` 58 / 0, `make test-script` 69 / 0 (9 new checks).
