@@ -933,7 +933,16 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
  * pending tail call (L->tail) instead of recursing, and the loop below runs
  * the callee IN THE SAME frame -- same depth, same C frame -- so deep tail
  * recursion never grows the stack. Non-tail calls still recurse normally. */
-int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs) { if (L->prof_on) L->prof.call++;
+static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs);
+
+int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs) {
+    wb_lv_func *save = L->cur_fn;
+    int r = call_lua_results_inner(L, fn, args, nargs);
+    L->cur_fn = save;
+    return r;
+}
+
+static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs) { if (L->prof_on) L->prof.call++;
     if (L->depth >= WB_LV_MAX_CALL) {
         wb_lv_error(L, "call nesting too deep (limit %d)", WB_LV_MAX_CALL);
         return 0;
@@ -946,6 +955,7 @@ int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int narg
     wb_lv_value *pending = NULL;       /* malloc'd tail args, freed once bound */
 
     for (;;) {
+        L->cur_fn = fn;            /* debug.getinfo / traceback see the real frame */
         env *e = new_env(L, fn->defining);
         if (!e) {
             free(pending);
@@ -1640,12 +1650,14 @@ void wb_lv_gc_maybe(wb_lv *L) {
      * "pace" loop, which waits for count to fall, then ran until killed). The
      * next collection is now scheduled a fixed 512 KB of allocation away, plus
      * half the live set so a big program is not collected on every statement. */
+    /* Proportional to the live set, NOT capped. A fixed 2 MB pacing means a
+     * program holding 200k live tables (constructs.lua's createcases) pays a
+     * full mark-and-sweep every 2 MB of allocation, which is quadratic in the
+     * number of live objects: 32k entries took 1.1 s against the reference's
+     * 8 ms, and 200k entries never finished. Collecting once per 'live' bytes
+     * of allocation keeps the collector's share of the time roughly constant. */
     size_t live = L->gc_live_valid ? L->gc_live_bytes : 0;
-    size_t bonus = live / 2;
-    if (bonus > 2 * 1024 * 1024) bonus = 2 * 1024 * 1024;   /* capped: a script
-        * that allocates in a loop must still see collections at a bounded rate,
-        * or gc.lua's "pace" loop (which waits for count to fall) runs for
-        * millions of iterations and looks like a hang. */
+    size_t bonus = live;
     L->gc_threshold = L->arena_bytes + 512 * 1024 + bonus;
 }
 

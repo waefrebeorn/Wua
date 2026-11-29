@@ -534,3 +534,29 @@ nextvar.lua now **passes** (rc=0, "OK").
     instead of being prefixed twice.
 
 constructs.lua: 10 -> 306, locals.lua: 82 -> 148.
+
+
+## debug.getinfo, the AST pool ceiling, and collector pacing
+
+47. **`debug.getinfo` was a stub.** It returned a table with `source`, `what` and
+    zeros -- no `name`, no `func`, no `nparams`, and it ignored the `what` string
+    that says which fields the caller wants. constructs.lua:306 asks for
+    `debug.getinfo(1, "n").name == 'F'` inside `local function F`. The VM now
+    tracks the executing function (`L->cur_fn`, saved and restored around every
+    call, including tail calls); getinfo describes level 1 from it and refuses
+    levels it does not have rather than inventing a table.
+48. **The AST pool was a fixed 65,536 nodes for the whole process.** The 65,536th
+    node made every later `load()` fail with "out of AST pool" -- constructs.lua
+    compiles 200,000 chunks (one per short-circuit case) and died at 32,000 with
+    `load` returning nil, so the next line called a nil value. Nodes are never
+    freed and the AST is held together by raw pointers into the block, so the
+    block cannot be reallocated: a full block is now chained and the parser's
+    current block moves to the new one. 70,000 `load()` calls now all succeed.
+49. **Collections were paced at a fixed 2 MB of allocation.** With 200k live
+    tables that means a full mark-and-sweep every 2 MB, i.e. quadratic in live
+    objects: 32k entries took 1.1 s against the reference's 8 ms. The pacing is
+    now proportional to the live set. (Part of the remaining gap is plain
+    interpreter speed, not collection -- recorded here rather than hidden: 32k
+    inserts still take 0.17 s against 0.007 s.)
+
+constructs.lua now **passes** (rc=0, "OK").

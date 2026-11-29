@@ -908,16 +908,53 @@ static wb_lv_value d_traceback(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     snprintf(buf, sizeof buf, "%s\nstack traceback:\n", msg);
     return wb_lv_str(wb_lv_intern(L, buf, strlen(buf)));
 }
+/* debug.getinfo([thread,] f [, what]) -- level 0 is this C function, level 1 the
+ * function that called it. Wua kept one frame pointer (L->cur_fn), so levels
+ * deeper than 1 cannot be described; those return nil rather than a fake table. */
 static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)a; (void)ud;
-    wb_lv_table *t = wb_lv_table_new(L, 0, 8);
-    wb_lv_table_set(L, t, wb_lv_str("currentline"), wb_lv_integer(L->curline));
-    wb_lv_table_set(L, t, wb_lv_str("source"), wb_lv_str(L->chunkname ? L->chunkname : "?"));
-    wb_lv_table_set(L, t, wb_lv_str("short_src"), wb_lv_str(L->chunkname ? L->chunkname : "?"));
-    wb_lv_table_set(L, t, wb_lv_str("what"), wb_lv_str("Lua"));
-    wb_lv_table_set(L, t, wb_lv_str("linedefined"), wb_lv_integer(0));
-    wb_lv_table_set(L, t, wb_lv_str("lastlinedefined"), wb_lv_integer(0));
+    (void)ud;
+    int argn = n;
+    wb_lv_value *args = a;
+    int64_t level = 1;
+    if (argn >= 1 && args[0].t == WB_LV_INT) level = args[0].as.i;
+    else if (argn >= 1 && args[0].t == WB_LV_NUM) level = (int64_t)args[0].as.n;
+    else if (argn >= 1 && args[0].t == WB_LV_FUNCTION) level = -1;
+
+    const char *what = "flnSrtu";
+    if (argn >= 2 && args[1].t == WB_LV_STR) what = args[1].as.s;
+
+    wb_lv_table *t = wb_lv_table_new(L, 0, 16);
     wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = t;
+    if (level > 1 || level < -1) return wb_lv_nil();
+
+    wb_lv_func *fn = (level == 0) ? NULL : L->cur_fn;
+    if (level == 1 && !fn) return wb_lv_nil();
+    const char *src = L->chunkname ? L->chunkname : "?";
+    if (strchr(what, 'S')) {
+        wb_lv_table_set(L, t, wb_lv_str("source"), wb_lv_str(src));
+        wb_lv_table_set(L, t, wb_lv_str("short_src"), wb_lv_str(src));
+        wb_lv_table_set(L, t, wb_lv_str("what"), wb_lv_str(fn ? "Lua" : "C"));
+        wb_lv_table_set(L, t, wb_lv_str("linedefined"),
+                        wb_lv_integer(fn && fn->body ? fn->body->line : -1));
+        wb_lv_table_set(L, t, wb_lv_str("lastlinedefined"),
+                        wb_lv_integer(fn && fn->body ? fn->body->line : -1));
+    }
+    if (strchr(what, 'l'))
+        wb_lv_table_set(L, t, wb_lv_str("currentline"), wb_lv_integer(fn ? L->curline : -1));
+    if (strchr(what, 'n')) {
+        const char *nm = fn ? fn->name : "getinfo";
+        wb_lv_table_set(L, t, wb_lv_str("name"), nm ? wb_lv_str(nm) : wb_lv_nil());
+        wb_lv_table_set(L, t, wb_lv_str("namewhat"), wb_lv_str(fn ? "local" : ""));
+    }
+    if (strchr(what, 'u')) {
+        wb_lv_table_set(L, t, wb_lv_str("nups"), wb_lv_integer(fn ? 1 : 0));
+        wb_lv_table_set(L, t, wb_lv_str("nparams"), wb_lv_integer(fn ? fn->nparams : 0));
+        wb_lv_table_set(L, t, wb_lv_str("isvararg"), wb_lv_bool(1));
+    }
+    if (strchr(what, 'f') && fn) {
+        wb_lv_value fv; fv.t = WB_LV_FUNCTION; fv.as.fn = fn;
+        wb_lv_table_set(L, t, wb_lv_str("func"), fv);
+    }
     return r;
 }
 static wb_lv_value d_getlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {

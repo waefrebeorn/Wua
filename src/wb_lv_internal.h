@@ -68,7 +68,12 @@ typedef struct ex {
 #define WB_LV_MAX_CALL 190
 #endif
 
-typedef struct { ex n[WB_LV_MAX_EX]; int cnt; } pool;
+typedef struct pool { ex n[WB_LV_MAX_EX]; int cnt; struct pool *next; wb_lv *owner; } pool;
+
+/* A pool holds WB_LV_MAX_EX nodes. L->pool is reused while it has room, then a
+ * fresh block is allocated and chained: without that, the ~65kth load() in a
+ * process failed with "out of AST pool" (constructs.lua compiles 200k chunks). */
+pool *wb_lv_pool_get(wb_lv *L);
 
 /* ---------------------------------------------------------------- state */
 
@@ -85,6 +90,7 @@ struct wb_lv {
     wb_lv_value err_obj;
     int curline;                     /* line of the node being executed      */
     const char *chunkname;
+    wb_lv_func *cur_fn;              /* function whose frame is executing     */
     int depth;                       /* Lua call nesting (recursion guard)   */
     int eval_depth;
     pool *pool;

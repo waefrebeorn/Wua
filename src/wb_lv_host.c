@@ -79,7 +79,7 @@ const char *wb_lv_run(wb_lv *L, const char *src, const char *chunkname) {
     L->curline = 1;
 
     if (!L->pool) {
-        L->pool = WB_LV_ALLOC(pool, L);
+        wb_lv_pool_get(L);
         if (!L->pool) { wb_lv_set_err(L, "out of memory"); return L->err; }
     }
 
@@ -608,7 +608,7 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         all[1] = wb_lv_strl(wb_lv_intern(L, "cannot open file", 16), 16);
         return wb_lv_multi_value(L, all, 2);
     }
-    if (!L->pool) L->pool = WB_LV_ALLOC(pool, L);
+    wb_lv_pool_get(L);
     ex *root = NULL;
     const char *err = wb_lv_parse_driver(L, src, L->pool, &root);
     free(src);
@@ -689,7 +689,7 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         int nr = wb_lv_call_value(L, wb_lv_nil(), NULL, 0, &out);
         (void)nr;
         /* compile */
-        if (!L->pool) L->pool = WB_LV_ALLOC(pool, L);
+        wb_lv_pool_get(L);
         ex *root = NULL;
         const char *err = wb_lv_parse_driver(L, src, L->pool, &root);
         free(buf);
@@ -700,7 +700,7 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         wb_lv_value r; r.t = WB_LV_FUNCTION; r.as.fn = fn;
         return r;
     }
-    if (!L->pool) L->pool = WB_LV_ALLOC(pool, L);
+    wb_lv_pool_get(L);
     ex *root = NULL;
     const char *err = wb_lv_parse_driver(L, src, L->pool, &root);
     if (err) return load_syntax_error(L, err);

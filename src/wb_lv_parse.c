@@ -7,11 +7,33 @@
 #include <stdlib.h>
 #include <string.h>
 
-static ex *espawn(pool *p) {
-    if (p->cnt >= WB_LV_MAX_EX) return NULL;
+pool *wb_lv_pool_get(wb_lv *L) {
+    if (L->pool && L->pool->cnt < WB_LV_MAX_EX) return L->pool;
+    pool *p = (pool *)wb_lv_arena_alloc(L, sizeof(pool));
+    if (!p) return L->pool;
+    p->cnt = 0; p->next = L->pool; p->owner = L;
+    L->pool = p;
+    return p;
+}
+
+/* Nodes are never freed and the AST is held together by raw pointers into the
+ * block, so the block cannot be reallocated -- a full block is CHAINED and the
+ * parser's current block moves to the new one. (Fixed pool: the 65,536th node in
+ * a process made every later load() fail with "out of AST pool";
+ * constructs.lua compiles 200,000 chunks.) */
+static ex *espawn_at(pool **pp) {
+    pool *p = *pp;
+    if (!p || p->cnt >= WB_LV_MAX_EX) {
+        pool *np = (pool *)wb_lv_arena_alloc(p ? p->owner : NULL, sizeof(pool));
+        if (!np) return NULL;
+        np->cnt = 0; np->next = p; np->owner = p ? p->owner : NULL;
+        *pp = np;
+        p = np;
+    }
     memset(&p->n[p->cnt], 0, sizeof(ex));
     return &p->n[p->cnt++];
 }
+#define espawn(PL) espawn_at(&(PL))
 
 static int tok_is(parser *P, int type) { return P->cur.type == type; }
 
