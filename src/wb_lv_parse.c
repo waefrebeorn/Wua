@@ -87,15 +87,33 @@ static int const_local(parser *P, const char *nm) {
     return 0;
 }
 
+/* the block we are inside right now: the innermost id on the entry stack.
+ * P->blkid is monotonic and stale after a nested block closes. */
+static int cur_blk(parser *P) {
+    return P->nblkstk ? P->blkstk[P->nblkstk - 1] : P->blkid;
+}
+
 static void push_local(parser *P, const char *nm, int attr) {
     if (P->nconst >= P->cconst) {
         int nc = P->cconst ? P->cconst * 2 : 32;
         P->cname = (const char **)realloc(P->cname, (size_t)nc * sizeof(*P->cname));
         P->cdep  = (int *)realloc(P->cdep, (size_t)nc * sizeof(*P->cdep));
         P->cflag = (int *)realloc(P->cflag, (size_t)nc * sizeof(*P->cflag));
+        P->vblk  = (int *)realloc(P->vblk,  (size_t)nc * sizeof(*P->vblk));
         P->cconst = nc;
     }
     P->cname[P->nconst] = nm; P->cdep[P->nconst] = P->blk; P->cflag[P->nconst] = attr;
+    P->vblk[P->nconst] = cur_blk(P);
+    /* this list never rewinds, so a goto can compare against it across blocks */
+    if (P->nall >= P->call) {
+        int na = P->call ? P->call * 2 : 32;
+        const char **nn = (const char **)realloc(P->allname, (size_t)na * sizeof(*nn));
+        int *nb = (int *)realloc(P->allblk, (size_t)na * sizeof(*nb));
+        if (nn) P->allname = nn;
+        if (nb) P->allblk = nb;
+        if (nn && nb) P->call = na;
+    }
+    if (P->nall < P->call) { P->allname[P->nall] = nm; P->allblk[P->nall] = cur_blk(P); P->nall++; }
     P->nconst++;
 }
 
@@ -139,8 +157,25 @@ static void p_label(parser *P, const char *name, int line) {
         P->lblk  = (int *)realloc(P->lblk,   (size_t)nc * sizeof(int));
         P->clabel = nc;
     }
+    /* `goto l1; local aa; ::l1::` jumps INTO aa's scope: PUC rejects it and
+     * names the local (goto.lua: cannot see a local across the jump) */
+    for (int i = 0; i < P->ngoto; i++) {
+        if (P->gres[i] || strcmp(P->gotol[i], name)) continue;
+        for (int j = P->gseq[i]; j < P->nall; j++) {
+            /* a local declared after the goto that is STILL in scope here (its
+             * block is on the entry chain) is jumped over (goto.lua:25) */
+            int live = 0;
+            for (int k = 0; k < P->nblkstk; k++) if (P->blkstk[k] == P->allblk[j]) { live = 1; break; }
+            if (!live) continue;
+            char m[220];
+            snprintf(m, sizeof m, "<goto '%s'> at line %d jumps into the scope of local '%s'",
+                     name, P->gline[i], P->allname[j]);
+            wb_lv_perr(P, m);
+            return;
+        }
+    }
     P->label[P->nlabel] = name; P->ldep[P->nlabel] = P->depth;
-    P->lline[P->nlabel] = line; P->lblk[P->nlabel] = P->blkid; P->nlabel++;
+    P->lline[P->nlabel] = line; P->lblk[P->nlabel] = cur_blk(P); P->nlabel++;
 }
 
 static void p_goto(parser *P, const char *name) {
@@ -150,10 +185,14 @@ static void p_goto(parser *P, const char *name) {
         P->gdep  = (int *)realloc(P->gdep,   (size_t)nc * sizeof(int));
         P->gres  = (int *)realloc(P->gres,   (size_t)nc * sizeof(int));
         P->gline = (int *)realloc(P->gline,  (size_t)nc * sizeof(int));
+        P->gidx  = (int *)realloc(P->gidx,   (size_t)nc * sizeof(int));
+        P->gseq  = (int *)realloc(P->gseq,   (size_t)nc * sizeof(int));
         P->cgoto = nc;
     }
     P->gotol[P->ngoto] = name; P->gdep[P->ngoto] = P->depth; P->gres[P->ngoto] = 0;
     P->gline[P->ngoto] = P->cur.line;
+    P->gidx[P->ngoto] = P->nconst;
+    P->gseq[P->ngoto] = P->nall;
     for (int i = 0; i < P->nlabel; i++)       /* backward: enclosing/current */
         if (P->ldep[i] <= P->depth && strcmp(P->label[i], name) == 0) {
             P->gres[P->ngoto] = 1; break;
@@ -928,7 +967,8 @@ const char *wb_lv_parse_driver_n(wb_lv *L, const char *src, size_t len, pool *pl
     free(P.label); free(P.ldep); free(P.gotol); free(P.gdep); free(P.gres);
     free(P.cname); free(P.cdep); free(P.cflag);
     free(P.lit); free(P.litlen);
-    free(P.lblk); free(P.lline); free(P.gline); free(P.bstack);
+    free(P.lblk); free(P.lline); free(P.gline); free(P.gidx); free(P.gseq); free(P.blkstk);
+    free(P.vblk); free(P.allname); free(P.allblk); free(P.bstack);
     if (P.err || L->has_err) {
         if (!L->err[0]) snprintf(L->err, sizeof L->err, "parse error");
         return L->err;

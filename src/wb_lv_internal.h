@@ -230,6 +230,10 @@ typedef struct {
     int endline;                     /* line of the last consumed 'end'      */
     int blkid;                       /* monotonic block identity (labels)    */
     int *blkstk; int nblkstk, cblkstk;   /* active block ids (visibility)     */
+    int *gidx;                       /* locals declared when a goto saw it   */
+    int *vblk;                       /* block identity of each local         */
+    const char **allname; int *allblk; int nall, call;   /* every local, ever  */
+    int *gseq;                       /* locals declared when a goto ran      */
     wb_lv *L; pool *pl; int err;
     int depth;
     int loop_depth;                /* enclosing loop count (break validity)  */

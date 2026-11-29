@@ -1105,3 +1105,17 @@ can be labelled with the CALLER's variable ("attempt to call a nil value
 but breaks locals.lua:262, which needs the name to survive the call. The fix is
 a per-frame pending name (store it with the frame, not in the interpreter).
 
+## 118: a goto may not jump into the scope of a local
+
+`goto l1; local aa; ::l1::` is a compile error naming the local, and the check
+has to survive block boundaries: `do local bb; goto l1 end local aa ::l1::`
+jumps out of one block and into another local's scope, so it is an error too.
+That needs a list of locals that never rewinds (block exit restores the
+per-scope local count, so index arithmetic across blocks is meaningless), and
+the current block is the innermost ACTIVE id (`cur_blk`), not P->blkid — that
+counter is monotonic, so a local declared after a `do` block would otherwise be
+filed under the block that already closed.
+
+Labels record their block the same way, which also fixes duplicate detection
+after a nested block closes.
+
