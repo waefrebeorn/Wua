@@ -761,7 +761,7 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
     if (fn.t == WB_LV_FUNCTION) {
         int base = L->sp;
         int n = wb_lv_call_lua_results(L, fn.as.fn, args, nargs);
-        if (!L->has_err) fire_hook(L, 2, fn.as.fn->name);
+        if (!L->has_err) fire_hook(L, 2, L->pending_name ? L->pending_name : fn.as.fn->name);
         if (L->has_err) { L->sp = base; return 0; }
         if (n <= 0) { L->sp = base; return 0; }
         wb_lv_value *res = WB_LV_ALLOCN(wb_lv_value, n, L);
@@ -845,6 +845,7 @@ wb_lv_value wb_lv_eval_multi(wb_lv *L, ex *e, env *en, wb_lv_value **out, int *n
         }
         /* Record the callee's syntactic name so the frame can report it as
          * debug.getinfo(level).name ("namewhat" = how it was called). */
+        const char *save_pn = L->pending_name;   /* nested calls restore it */
         if (e->t == N_CALL) {
             if (e->e1 && e->e1->t == N_NAME) L->pending_name = e->e1->name;
             else if (e->e1 && e->e1->t == N_INDEX && e->e1->e2 && e->e1->e2->t == N_STR)
@@ -853,7 +854,7 @@ wb_lv_value wb_lv_eval_multi(wb_lv *L, ex *e, env *en, wb_lv_value **out, int *n
             L->pending_name = e->e1->e2->str;      /* method name */
         }
         int nr = wb_lv_call_value(L, callee, args, na, out);
-        L->pending_name = NULL;
+        L->pending_name = save_pn;
         free(args);
         if (L->has_err) return wb_lv_nil();
         *nout = nr;
@@ -1117,7 +1118,6 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
             L->fnames[L->nframes] = L->pending_name ? L->pending_name : fn->name;
             L->nframes++;
         }
-        L->pending_name = NULL;
         env *e = new_env(L, fn->defining);
         if (!e) {
             free(pending);
