@@ -2119,3 +2119,29 @@ The corpus is back to its 33 files, the runner is committed as docs/suite.sh, an
 the corrected sweep is 21 PASS / 31 runnable (all.lua and main.lua are drivers) --
 the same set as before today's work, with heavy and verybig still passing.
 
+## 167: files.lua:220 -- the handle is finalized while the script still holds it
+
+Table identity, not pointers, settled what the pointer log could not. Logging the
+handle TABLE in both f_gc and f_close over a whole run:
+
+    FCLOSE line=161 tab=...eb48 f=0 closed=1
+    FCLOSE line=200 tab=...8ab8 f=1fd897fae00 closed=0
+    FCLOSE line=220 tab=...5bfc8 f=0 closed=1     <- the failing one
+    GCTAB  ...5bfc8 (one and the same table)
+
+So the table closed at 220 was finalized by the collector earlier in the same run --
+the handle was collected while the script still had it in `f`. The next
+instrumentation answers the obvious follow-up: at the moment f_gc ran on it,
+
+    GCTAB ...5bfc8 root=0 in=none envtop=2
+
+the collector's own scan of globals and every live scope table found NO reference to
+it. So the table really was unreachable to the mark phase at that instant, while a
+later `f:close()` still reaches it. That is a missed root, not a stale pointer: the
+value survives somewhere the collector does not look (or was dropped from the scope
+and the scope's table kept a copy the scan cannot see).
+
+Not fixed. The next step is to log the handle's creation and every env write that
+stores it, so the cycle that misses it can be named. files.lua is one assert away
+from :220 and this is the only thing standing in front of it.
+
