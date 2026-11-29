@@ -1119,3 +1119,19 @@ filed under the block that already closed.
 Labels record their block the same way, which also fixes duplicate detection
 after a nested block closes.
 
+## 119: a goto is matched against the first label it can see
+
+goto.lua:47 gotos l1 inside a `do` block, and l1 is defined three lines later in
+the same block. The label at :77 (a sibling block, name reused) is matched
+against the same goto, which then looks as if it jumped over a top-level local
+declared in between, so the file is rejected with a bogus "jumps into the scope
+of local 'a'".
+
+The fix is to mark a goto resolved as soon as the label it can actually reach is
+defined — i.e. compare the label's block id against the block chain the goto
+recorded, not against the nesting depth (two sibling blocks share a depth). An
+attempt to store that chain per goto and mark resolution there crashed with
+STATUS_HEAP_CORRUPTION on the truncated-file/syntax-error path, before the
+message was even formatted; that heap corruption is worth its own
+investigation before this is retried.
+
