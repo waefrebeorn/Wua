@@ -701,3 +701,15 @@ pm.lua: 148 -> 212, strings.lua: 51 -> 90+.
     "no match" and return the input unchanged).
 
 pm.lua: 212 -> the capture-index checks; strings.lua: 136 -> 165.
+
+73. **A lone `%` in a pattern or a replacement was silently literal.**
+    `string.find(s, "%")` must raise "malformed pattern (ends with '%')", and a
+    replacement escape that is not `%%`/`%1`-`%9` must raise "invalid use of '%'
+    in replacement string" (pm.lua:257).
+74. **`string.gsub` with no replacement returned nil** instead of raising
+    `bad argument #3 ... (string/function/table expected)` (pm.lua:269).
+75. **`%p` was not implemented in `string.format`.** Collectable values format as
+    their address, everything else as `(null)`, and the same object must give the
+    same string twice (strings.lua:165-174).
+
+pm.lua: 257 -> 290, strings.lua: 165 -> 176.

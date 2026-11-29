@@ -109,7 +109,13 @@ static int singlematch(matchstate *ms, const char *s, const char *p, const char 
     int c = (unsigned char)*s;
     switch (*p) {
     case '.': return 1;
-    case L_ESC: return match_class(c, (unsigned char)*(p + 1));
+    case L_ESC:
+        /* a '%' at the very end has nothing to escape */
+        if (p + 1 >= ms->p_end || p + 1 >= ep) {
+            wb_lv_error(ms->L, "malformed pattern (ends with '%%')");
+            return 0;
+        }
+        return match_class(c, (unsigned char)*(p + 1));
     case '[': return matchbracketclass(c, p, ep - 1);
     default: return ((unsigned char)*p == c);
     }
@@ -582,6 +588,23 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
             addquoted(L, &buf, &len, &cap, wb_lv_tostring_intern(L, a[arg++]));
             continue;
         }
+        case 'p': {
+            /* %p: collectable values format as their address, everything else
+             * (numbers, booleans, nil) as "(null)" (strings.lua:165). */
+            if (arg >= n) { free(buf); return wb_lv_nil(); }
+            wb_lv_value v = a[arg++];
+            const void *pp = NULL;
+            switch (v.t) {
+            case WB_LV_TABLE:    pp = v.as.tab; break;
+            case WB_LV_FUNCTION: pp = v.as.fn; break;
+            case WB_LV_CFUNCTION: pp = (const void *)(uintptr_t)v.as.cf.f; break;
+            case WB_LV_STR:      pp = v.as.s; break;
+            default: pp = NULL; break;
+            }
+            if (pp) snprintf(tmp, sizeof tmp, "0x%012llx", (unsigned long long)(uintptr_t)pp);
+            else snprintf(tmp, sizeof tmp, "(null)");
+            break;
+        }
         default:
             free(buf);
             return wb_lv_nil();
@@ -741,7 +764,11 @@ static int gsub_add_value(wb_lv *L, const char *s, const char *e,
 }
 
 static wb_lv_value s_gsub(wb_lv *L, wb_lv_value *a, int n) {
-    if (n < 3 || a[0].t != WB_LV_STR || a[1].t != WB_LV_STR) return wb_lv_nil();
+    if (n < 3 || a[0].t != WB_LV_STR || a[1].t != WB_LV_STR) {
+        /* a missing replacement is an error, not a nil return (pm.lua:269) */
+        if (n < 3) wb_lv_error(L, "bad argument #3 to 'gsub' (string/function/table expected)");
+        return wb_lv_nil();
+    }
     const char *src = a[0].as.s;
     size_t ls = a[0].slen;
     const char *pat = a[1].as.s;
@@ -775,9 +802,20 @@ static wb_lv_value s_gsub(wb_lv *L, wb_lv_value *a, int n) {
                  * PU helper, pm.lua:157). */
                 const char *rs = a[2].as.s, *re = a[2].as.s + a[2].slen;
                 for (const char *r = rs; r < re; r++) {
+                    if (*r == '%' && r + 1 >= re) {
+                        wb_lv_error(L, "invalid use of '%%' in replacement string");
+                        goto gsub_done;
+                    }
                     if (*r == '%' && r + 1 < re) {
                         r++;
                         if (*r == '%') { if (len + 2 > cap) { cap = cap*2+32; buf = (char*)realloc(buf, cap); } buf[len++] = '%'; }
+                        else if (!isdigit((unsigned char)*r)) {
+                            /* lstrlib's add_s: only %% and %1-%9 are meaningful in
+                             * a replacement; anything else is an error
+                             * (pm.lua:257 checkerror("invalid use of '%%'")). */
+                            wb_lv_error(L, "invalid use of '%%' in replacement string");
+                            goto gsub_done;
+                        }
                         else if (isdigit((unsigned char)*r)) {
                             int ci = *r - '0';
                             if (ci == 0) {                       /* %0 = whole */
