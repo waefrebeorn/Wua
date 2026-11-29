@@ -1612,3 +1612,35 @@ cstack.lua:108 (a 1000-deep chain of closes that must hit "C stack overflow").
 Attempted and reverted: saving the MAIN thread's interpreter state around the
 switch, which made locals.lua die of a stack overflow.
 
+## 146: a __close that raises is the value close() reports
+
+The unwind marker kept propagating through the same error slot, so a handler
+that raised during a close-unwind had its error overwritten by the marker:
+close() reported success. The handler's error is now recorded separately
+(L->has_close_err / close_errv) while the unwind is a close-unwind, and
+cfn_close reports it and clears it.
+
+coroutine.lua: 173 -> 218. The rules this passes, each verified against lua54ref:
+
+    handler raises            close -> false, that error        (:173, :205)
+    body died raising 100     close -> false, 100; again -> true (:184, :186)
+    clean close               handler sees err == nil            (:191)
+    two handlers, both raise  the LAST error is the one reported  (:217)
+    after a close             no error left                       (:220)
+
+Stopped at :218, and it is NOT a coroutine bug: `local x <close>` declared after
+the closure that writes `x` shadows the outer `x` at runtime, because a closure
+here resolves names when it RUNS against its captured env table instead of
+binding the declaration that was visible where it was CREATED. Measured:
+
+    local x = 0
+    local co = coroutine.create(function()
+      local y <close> = func2close(function() x = 200; error(200) end)
+      local x <close> = ...                      -- declared later, same block
+    end)
+    close -> false, 200      both agree
+    x after close            0 (lua54ref: 200)
+
+That is item 122 (a cell per declaration, not per name) showing up through a
+different door.
+

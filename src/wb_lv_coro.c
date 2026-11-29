@@ -400,6 +400,7 @@ static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
      * to-be-closed variables run. A __close that raises makes close return
      * false + that error (coroutine.lua, cstack.lua's 1000-deep close chain). */
     co->closing = 1;
+    L->has_close_err = 0; L->close_errv = wb_lv_nil();
     co->args = NULL; co->nargs = 0;
     co->resumer = current;
     co->resumer_fiber = current ? current->fiber : main_fiber;
@@ -420,6 +421,14 @@ static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     current = prev;
     if (prev) co_restore(prev, L);
     co->state = CO_DEAD;
+    if (L->has_close_err) {
+        /* a __close that raised during the unwind is what close() reports */
+        wb_lv_value v = L->close_errv;
+        L->has_close_err = 0; L->close_errv = wb_lv_nil();
+        co->has_err = 0; co->has_err_obj = 0; co->err[0] = 0;
+        wb_lv_value out[2]; out[0] = wb_lv_bool(0); out[1] = v;
+        return wb_lv_multi_value(L, out, 2);
+    }
     if (co_err && wb_lv_is_close_marker(co_errv)) {
         /* The unwind marker reached the closer instead of coro_entry: the close
          * itself succeeded (every <close> ran), so say so. */

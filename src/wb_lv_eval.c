@@ -1553,7 +1553,8 @@ static void env_run_close(wb_lv *L, env *e, int has_err, wb_lv_value errv) {
      * that is unwinding the fiber (coroutine.lua:191 asserts err == nil). Done
      * here, not in the caller: the handler is reached through more than one
      * unwind path and only this one sees them all. */
-    if (has_err && wb_lv_is_close_marker(errv)) { has_err = 0; errv = wb_lv_nil(); }
+    int close_unwind = (has_err && wb_lv_is_close_marker(errv));
+    if (close_unwind) { has_err = 0; errv = wb_lv_nil(); }
     
     while (e && e->nclose > 0) {
         wb_lv_value v = e->closev[--e->nclose];
@@ -1599,6 +1600,13 @@ static void env_run_close(wb_lv *L, env *e, int has_err, wb_lv_value errv) {
         }
         if (L->has_err) {
             L->close_err = 1; L->close_err_line = L->curline;
+            /* ... and it is what close() must report (coroutine.lua:173 expects
+             * the outer close to come back with the handler's error). */
+            if (close_unwind) {
+                L->has_close_err = 1;
+                L->close_errv = L->has_err_obj ? L->err_obj
+                               : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err)));
+            }
             /* the new error replaces the old one and is what the next __close
              * sees; copy it out of the reused message buffer */
             errv = L->has_err_obj ? L->err_obj : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err)));

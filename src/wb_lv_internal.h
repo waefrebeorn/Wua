@@ -97,6 +97,10 @@ struct wb_lv {
     char err[512]; int has_err;
     int has_err_obj;                /* error() raised a value, not a string */
     wb_lv_value err_obj;
+    /* A __close handler that raises while coroutine.close is unwinding must
+     * become the value close() reports. It is recorded here because the unwind
+     * marker itself keeps propagating through the same error slot. */
+    int has_close_err; wb_lv_value close_errv;
     int curline;                     /* line of the node being executed      */
     const char *chunkname;
     wb_lv_func *cur_fn;
