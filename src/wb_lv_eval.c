@@ -616,7 +616,13 @@ wb_lv_value wb_lv_len_value(wb_lv *L, wb_lv_value v) {
     if (v.t == WB_LV_TABLE) {
         wb_lv_table *m = wb_lv_getmetatable(L, v);
         wb_lv_value f = m ? wb_lv_table_get(L, m, wb_lv_str("__len")) : wb_lv_nil();
-        if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) return wb_lv_call(L, f, &v, 1);
+        if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) {
+            /* PUC passes a unary operand TWICE (luaT_callTMres(L, TM_LEN, rb, rb, ...)),
+             * so `__len = function (x, y) ... end` sees two arguments
+             * (events.lua's checkcap records both) */
+            wb_lv_value two[2]; two[0] = v; two[1] = v;
+            return wb_lv_call(L, f, two, 2);
+        }
         return wb_lv_integer((int64_t)wb_lv_table_len(v.as.tab));
     }
     wb_lv_error(L, "attempt to get length of a %s value (line %d)", wb_lv_type_name(v.t), L->curline);
@@ -629,7 +635,8 @@ int wb_lv_len(wb_lv *L, wb_lv_value v, size_t *out) {
         wb_lv_table *m = wb_lv_getmetatable(L, v);
         wb_lv_value f = m ? wb_lv_table_get(L, m, wb_lv_str("__len")) : wb_lv_nil();
         if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) {
-            wb_lv_value r = wb_lv_call(L, f, &v, 1);
+            wb_lv_value two[2]; two[0] = v; two[1] = v;   /* unary: operand twice */
+            wb_lv_value r = wb_lv_call(L, f, two, 2);
             *out = (size_t)wb_lv_tonumber(r, NULL);
             return 1;
         }
