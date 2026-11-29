@@ -282,6 +282,7 @@ struct wb_lv_func {
     int defline, endline;      /* debug.getinfo linedefined/lastlinedefined  */
     int *activelines; int nactivelines;   /* lines of code inside the function */
     const char *src;           /* chunk name where this function was defined */
+    const char *rawname;       /* getinfo().source: the name exactly as given */
     env *defining;
     int nparams;               /* number of param names                      */
     const char **params;

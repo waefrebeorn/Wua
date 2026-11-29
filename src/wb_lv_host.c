@@ -1114,6 +1114,8 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     if (n < 1) return wb_lv_nil();
     const char *src = NULL;
     size_t srclen = 0;                 /* chunks may contain NUL bytes */
+    /* load(chunk, name, mode, env): mode restricts text vs binary chunks */
+    const char *mode = (n >= 3 && args[2].t == WB_LV_STR) ? args[2].as.s : NULL;
     int binary = 0;   /* a string.dump() blob: loaded without line info */
     if (args[0].t == WB_LV_STR) {
         src = args[0].as.s; srclen = args[0].slen;
@@ -1140,8 +1142,17 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
             int nr = wb_lv_call_value(L, f, NULL, 0, &out);
             if (L->has_err) break;
             if (nr == 0 || out[0].t == WB_LV_NIL) break;
-            if (out[0].t != WB_LV_STR) break;
+            if (out[0].t != WB_LV_STR) {
+                /* a reader must yield strings or nil: anything else fails the
+                 * load rather than silently ending it (calls.lua:322) */
+                free(buf);
+                return load_syntax_error(L, "reader function must return a string");
+            }
             size_t l = out[0].slen ? out[0].slen : strlen(out[0].as.s);
+            /* an EMPTY piece means end of input (PUC's luaZ_fill returns EOZ for
+             * a zero-length read), so a reader that keeps returning "" past the
+             * last byte terminates instead of spinning (calls.lua's read1) */
+            if (l == 0) break;
             /* A reader that never returns nil must not grow the buffer forever:
              * PUC stops with "string length overflow" (heavy.lua feeds load()
              * 1 MB at a time, unbounded). */
@@ -1156,6 +1167,8 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         }
         src = buf ? buf : "";
         srclen = len;
+        if (mode && !strchr(mode, 't'))
+            return load_syntax_error(L, "attempt to load a text chunk (mode is 'b')");
         /* compile */
         wb_lv_pool_get(L);
         ex *root = NULL;
@@ -1164,14 +1177,18 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         if (err) return load_syntax_error(L, err);
         wb_lv_func *fn = WB_LV_ALLOC(wb_lv_func, L);
         fn->body = root; fn->name = "=chunk"; fn->defining = NULL;
-    fn->activelines = NULL; fn->nactivelines = 0;
-    fn->activelines = NULL; fn->nactivelines = 0;
+        fn->activelines = NULL; fn->nactivelines = 0;
         fn->nparams = 0; fn->params = NULL;
-    if (binary) { fn->defline = -1; fn->endline = -1; }
-    fn->src = L->chunkname;
+        if (binary) { fn->defline = -1; fn->endline = -1; }
+        fn->src = L->chunkname;
+        fn->rawname = (n >= 2 && args[1].t == WB_LV_STR && args[1].as.s && args[1].as.s[0])
+                        ? wb_lv_intern(L, args[1].as.s, strlen(args[1].as.s))
+                        : (srclen <= 256 ? wb_lv_intern(L, src, srclen) : fn->src);
         wb_lv_value r; r.t = WB_LV_FUNCTION; r.as.fn = fn;
         return r;
     }
+    if (mode && !strchr(mode, 't'))
+        return load_syntax_error(L, "attempt to load a text chunk (mode is 'b')");
     /* PUC names an anonymous chunk `[string "..."]` (first line, up to 60
      * bytes, "..." when cut); error messages are matched against that shape
      * (errors.lua's checksyntax). */
@@ -1211,6 +1228,9 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     if (n >= 4 && args[3].t == WB_LV_TABLE) fn->defining = wb_lv_env_for_table(L, args[3].as.tab);
     /* the chunk owns its name (chunkbuf is a stack local) */
     fn->src = wb_lv_intern(L, chunkname, strlen(chunkname));
+    fn->rawname = (n >= 2 && args[1].t == WB_LV_STR && args[1].as.s && args[1].as.s[0])
+                    ? wb_lv_intern(L, args[1].as.s, strlen(args[1].as.s))
+                    : (srclen <= 256 ? wb_lv_intern(L, src, srclen) : fn->src);
     if (!binary) {                 /* a dump has no lines at all */
         size_t k = srclen; int nl = 1;
         for (size_t q = 0; q < k; q++) if (src[q] == '\n') nl++;

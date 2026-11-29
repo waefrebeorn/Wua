@@ -1378,6 +1378,7 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (level < 0 && !by_value) return wb_lv_nil();
     if (level == 1 && !fn && !is_c) return wb_lv_nil();
     const char *rawname = (fn && is_c) ? "=[C]"
+                        : (fn && fn->rawname) ? fn->rawname
                         : (fn && fn->src) ? fn->src
                         : (L->chunkname ? L->chunkname : "?");
     /* PUC's luaO_chunkid: '=' names are used as-is, '@' names lose the
@@ -1399,7 +1400,10 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     /* srcbuf is a stack local: the value handed to Lua must own its bytes */
     if (src == srcbuf) src = wb_lv_intern(L, srcbuf, strlen(srcbuf));
     if (strchr(what, 'S')) {
-        wb_lv_table_set(L, t, wb_lv_str("source"), wb_lv_str(src));
+        /* `source` is the chunk name EXACTLY as given ("modname", "=x", "@f"),
+         * `short_src` is the shortened form (calls.lua:314) */
+        wb_lv_table_set(L, t, wb_lv_str("source"),
+                        wb_lv_str(wb_lv_intern(L, rawname, strlen(rawname))));
         wb_lv_table_set(L, t, wb_lv_str("short_src"), wb_lv_str((fn && is_c) ? "[C]" : src));
         wb_lv_table_set(L, t, wb_lv_str("what"), wb_lv_str((fn && !is_c) ? "Lua" : "C"));
         wb_lv_table_set(L, t, wb_lv_str("linedefined"),
