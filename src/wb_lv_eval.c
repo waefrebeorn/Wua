@@ -735,6 +735,8 @@ static wb_lv_value exec(wb_lv *L, ex *e, env *en, int *was_return) {
     return wb_lv_exec(L, e, en, was_return);
 }
 
+static void fire_line_hook(wb_lv *L, int line);
+
 static wb_lv_value eval(wb_lv *L, ex *e, env *en) {
     if (L->prof_on) L->prof.eval++;
     if (!e) return wb_lv_nil();
@@ -746,6 +748,7 @@ static wb_lv_value eval(wb_lv *L, ex *e, env *en) {
     }
     int save = L->curline;
     L->curline = e->line;
+    if (L->hook_mask & 4) fire_line_hook(L, e->line);   /* expressions too */
     if (L->nframes > 0 && L->nframes <= 512) L->flines[L->nframes - 1] = (unsigned short)(e->line > 65535 ? 0 : e->line);
     L->eval_depth++;
     wb_lv_value r = eval_impl(L, e, en);

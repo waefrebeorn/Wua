@@ -547,9 +547,11 @@ static ex *parse_stmt(parser *P) {
         s->t = N_IF;
         s->e1 = parse_expr(P);
         if (P->err) return s;
+        int thenline = P->cur.line;           /* the 'then' token's line */
         expect(P, T_THEN, "'then' expected");
         int m = 0;
         s->e2 = parse_block(P, &m);
+        if (s->e2) s->e2->line = thenline;    /* a line hook reports the jump line */
         /* chain elseif/else into a list: e3 = else block, list = elseif pairs */
         ex **branches = NULL; int nb = 0, cap = 0;
         while (m & U_ELSEIF) {
