@@ -1226,12 +1226,21 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     int argn = n;
     wb_lv_value *args = a;
     int64_t level = 1;
+    int by_value = 0;      /* 1 = getinfo(f) with a Lua function, 2 = C function */
     if (argn >= 1 && args[0].t == WB_LV_INT) level = args[0].as.i;
     else if (argn >= 1 && args[0].t == WB_LV_NUM) level = (int64_t)args[0].as.n;
-    else if (argn >= 1 && args[0].t == WB_LV_FUNCTION) level = -1;
+    else if (argn >= 1 && args[0].t == WB_LV_FUNCTION) { level = -1; by_value = 1; }
+    else if (argn >= 1 && args[0].t == WB_LV_CFUNCTION) { level = -2; by_value = 2; }
 
     const char *what = "flnSrtu";
     if (argn >= 2 && args[1].t == WB_LV_STR) what = args[1].as.s;
+    /* an unknown option letter is an error, not a silently ignored one
+     * (db.lua:33 pcall(debug.getinfo, print, "X") must fail) */
+    for (const char *q = what; *q; q++)
+        if (!strchr("flnSrtuL>", *q)) {
+            wb_lv_error(L, "bad argument #2 to 'getinfo' (invalid option '%.1s')", q);
+            return wb_lv_nil();
+        }
 
     wb_lv_table *t = wb_lv_table_new(L, 0, 16);
     wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = t;
@@ -1249,12 +1258,28 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         fn = L->frames[idx];
         is_c = L->cframes[idx] != 0;
         nm = L->fnames[idx];
-    } else if (level < -1) return wb_lv_nil();
+    } else if (level < -1) {
+        /* getinfo(print): describe the C function itself */
+        if (by_value == 2) {
+            wb_lv_table_set(L, t, wb_lv_str("source"), wb_lv_str("=[C]"));
+            wb_lv_table_set(L, t, wb_lv_str("short_src"), wb_lv_str("[C]"));
+            wb_lv_table_set(L, t, wb_lv_str("what"), wb_lv_str("C"));
+            wb_lv_table_set(L, t, wb_lv_str("currentline"), wb_lv_integer(-1));
+            wb_lv_table_set(L, t, wb_lv_str("linedefined"), wb_lv_integer(-1));
+            wb_lv_table_set(L, t, wb_lv_str("lastlinedefined"), wb_lv_integer(-1));
+            wb_lv_table_set(L, t, wb_lv_str("nups"), wb_lv_integer(0));
+            wb_lv_table_set(L, t, wb_lv_str("nparams"), wb_lv_integer(0));
+            wb_lv_table_set(L, t, wb_lv_str("isvararg"), wb_lv_bool(1));
+            wb_lv_table_set(L, t, wb_lv_str("func"), args[0]);
+            return r;
+        }
+        return wb_lv_nil();
+    }
     if (level == 1 && !fn && !is_c) return wb_lv_nil();
-    const char *src = L->chunkname ? L->chunkname : "?";
+    const char *src = (fn && is_c) ? "=[C]" : (L->chunkname ? L->chunkname : "?");
     if (strchr(what, 'S')) {
         wb_lv_table_set(L, t, wb_lv_str("source"), wb_lv_str(src));
-        wb_lv_table_set(L, t, wb_lv_str("short_src"), wb_lv_str(src));
+        wb_lv_table_set(L, t, wb_lv_str("short_src"), wb_lv_str((fn && is_c) ? "[C]" : src));
         wb_lv_table_set(L, t, wb_lv_str("what"), wb_lv_str((fn && !is_c) ? "Lua" : "C"));
         wb_lv_table_set(L, t, wb_lv_str("linedefined"),
                         wb_lv_integer(fn && fn->body ? fn->body->line : -1));
