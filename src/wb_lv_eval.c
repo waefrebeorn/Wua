@@ -751,8 +751,11 @@ static wb_lv_value eval(wb_lv *L, ex *e, env *en) {
     if (L->hook_mask & 4) {
         /* a block reports its OWN entry line (the 'then'/'else' the VM jumps to),
          * not the line of its first statement; the chunk root has neither */
-        if (e->t != N_BLOCK) fire_line_hook(L, e->line);
-        else if (e->op == 1) fire_line_hook(L, e->line);   /* then/elseif/else body */
+        switch (e->t) {
+        case N_BLOCK: if (e->op == 1) fire_line_hook(L, e->line); break;   /* jump target */
+        case N_FORNUM: case N_FORIN: case N_WHILE: case N_REPEAT: break;  /* per iteration */
+        default: fire_line_hook(L, e->line);
+        }
     }
     if (L->nframes > 0 && L->nframes <= 512) L->flines[L->nframes - 1] = (unsigned short)(e->line > 65535 ? 0 : e->line);
     L->eval_depth++;
@@ -1163,6 +1166,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
         if (!fn) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
         fn->defline = e->line;
         fn->endline = e->endline;
+
         fn->src = L->chunkname;
         /* A closure created inside a scope whose tables are refilled per
          * iteration must capture THIS iteration's values: snapshot the chain
@@ -1522,8 +1526,11 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
     if (L->hook_mask & 4) {
         /* a block reports its OWN entry line (the 'then'/'else' the VM jumps to),
          * not the line of its first statement; the chunk root has neither */
-        if (e->t != N_BLOCK) fire_line_hook(L, e->line);
-        else if (e->op == 1) fire_line_hook(L, e->line);   /* then/elseif/else body */
+        switch (e->t) {
+        case N_BLOCK: if (e->op == 1) fire_line_hook(L, e->line); break;   /* jump target */
+        case N_FORNUM: case N_FORIN: case N_WHILE: case N_REPEAT: break;  /* per iteration */
+        default: fire_line_hook(L, e->line);
+        }
     }
 
     switch (e->t) {
@@ -1718,7 +1725,9 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
             if (L->has_err) break;
             if (!wb_lv_truthy(c)) break;
             int wr = 0;
-            wb_lv_value r = exec(L, e->e2, en, &wr);
+                        /* a loop back to the same line is a new line event in PUC */
+            if (L->hook_mask & 4) L->hook_lastline = -1;
+wb_lv_value r = exec(L, e->e2, en, &wr);
             if (wr) { *was_return = 1; L->curline = save; return r; }
             if (L->has_err) break;
             if (L->has_goto) {
@@ -1846,7 +1855,13 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
                 if (!fe) break;
                 env_set(L, fe, e->names[0], wb_lv_integer(i));
                 int wr = 0;
+                /* the FOR instruction fires on every iteration, before the body */
+                /* the FOR instruction fires at the head of every iteration; the
+                 * line memory is cleared AFTER the body so a loop back to the
+                 * same line is a new event (PUC's FORLOOP) */
+                if (L->hook_mask & 4) fire_line_hook(L, e->line);
                 wb_lv_value r = exec(L, e->e4, fe, &wr);
+                if (L->hook_mask & 4 && k + 1 < niter) L->hook_lastline = -1;
                 /* Pop INSIDE the loop. The scope used to be pushed per iteration
                  * and popped once after the loop, so every iteration's scope
                  * stayed on the env stack -- rooted for the collector -- and a
@@ -1856,6 +1871,7 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
                 if (wr) { *was_return = 1; L->curline = save; return r; }
                 if (L->has_err) break;
                 if (L->has_goto) { if (L->goto_label == NULL) L->has_goto = 0; break; }
+            if (L->hook_mask & 4) fire_line_hook(L, e->line);   /* the FORLOOP that ends the loop; deduped by line */
             }
         } else {
             int ok1, ok2, ok3;
@@ -1937,7 +1953,10 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
                 env_set(L, fe, e->names[i], res[i]);
             }
             int wr = 0;
+            /* the iterator head fires every iteration, before the body */
+            if (L->hook_mask & 4) fire_line_hook(L, e->line);
             wb_lv_value r = exec(L, e->e1, fe, &wr);
+            if (L->hook_mask & 4) L->hook_lastline = -1;
             env_pop(L);                          /* per iteration -- see N_FORNUM */
             if (wr) { *was_return = 1; L->curline = save; return r; }
             if (L->has_err) break;
@@ -1945,6 +1964,7 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
                 if (L->goto_label == NULL) L->has_goto = 0;   /* break */
                 break;
             }
+            if (L->hook_mask & 4) { fire_line_hook(L, e->line); L->hook_lastline = e->line; }   /* the loop-back that ends it */
         }
         if (ls) env_run_close(L, ls, L->has_err != 0, L->has_err_obj ? L->err_obj : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err))));
         if (ls) env_pop(L);
