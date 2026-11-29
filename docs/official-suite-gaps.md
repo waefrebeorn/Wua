@@ -1862,3 +1862,22 @@ wua's line reader loses 31 lines of a 218 KB text file. That is the next thing t
 fix -- it also explains why the earlier trace comparisons kept disagreeing on
 "the same" chunk: the chunks after ~89 were being read from mangled input.
 
+## 156: io.lines reads whole lines now; the dbchunks count is still unexplained
+
+`iter_lines_call` used `fgets(buf, 4096)`, so a line longer than 4095 bytes came
+back as several fragments, each reported as its own line, each cut mid-text.
+`io.read("l")` had always grown its buffer; `io.lines` had not. It now reads with
+fgetc into a growing buffer and strips the newline (and a text-mode \r).
+
+Verified against lua54ref on synthetic input with 3000/5000/12000/20000-byte lines:
+
+    wua87: 2 2 2 2 2 12000 20000 60000 100000 2 2 2
+    ref  : 2 2 2 2 2 12000 20000 60000 100000 2 2 2      identical
+
+Still open, with numbers, and I do not have an explanation yet: the 266-line
+dbchunks.txt (223643 bytes, 265 newlines, no NUL or control bytes) reads back as
+234 lines with maxlen 2590, where lua54ref reads 266 with maxlen 4076. The reader
+itself handles 100 KB lines, so this is NOT line length -- something about THIS
+file stops the iterator early. Next step: bisect the file (first N lines) to find
+the byte that ends it.
+
