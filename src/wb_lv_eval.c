@@ -112,6 +112,10 @@ static wb_lv_value env_nil_marker(wb_lv *L) {
 static void env_set(wb_lv *L, env *e, const char *name, wb_lv_value v) { if (L->prof_on) L->prof.envs++;
     if (!e) return;
     wb_lv_table_set(L, e->t, wb_lv_str(name), (v.t == WB_LV_NIL) ? env_nil_marker(L) : v);
+    /* `_ENV = t` redirects every later unresolved name in this scope, exactly
+     * like `local _ENV = t` (events.lua:10 assigns the upvalue directly). */
+    if (name[0] == '_' && !strcmp(name, "_ENV") && v.t == WB_LV_TABLE && v.as.tab != L->nil_local)
+        e->envtbl = v.as.tab;
 }
 
 /* The table unresolved names belong to: the innermost `_ENV` visible in the
@@ -119,8 +123,14 @@ static void env_set(wb_lv *L, env *e, const char *name, wb_lv_value v) { if (L->
  * `do local _ENV = mt; A = 1 end` writes mt.A; the implicit per-call _ENV entry
  * keeps ordinary code talking to the real globals. */
 static wb_lv_table *env_envtbl(wb_lv *L, env *e) {
-    (void)L;
-    return (e && e->envtbl) ? e->envtbl : L->globals;
+    /* Walk the chain: `_ENV = t` (not just `local _ENV = t`) must redirect
+     * lookups made from scopes that already existed when it was assigned
+     * (events.lua:10-15), so a value cached at scope creation is wrong. */
+    for (env *c = e; c; c = c->parent) {
+        wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str("_ENV"));
+        if (r.t == WB_LV_TABLE && r.as.tab != L->nil_local) return r.as.tab;
+    }
+    return L->globals;
 }
 
 static wb_lv_value env_get(wb_lv *L, env *e, const char *name) { if (L->prof_on) L->prof.envg++;
@@ -134,7 +144,9 @@ static wb_lv_value env_get(wb_lv *L, env *e, const char *name) { if (L->prof_on)
      * unresolved names belong to that table (and are nil if absent). */
     for (env *c = e; c; c = c->parent)
         if (c->custom_env) return wb_lv_table_get(L, c->t, wb_lv_str(name));
-    return wb_lv_table_get(L, env_envtbl(L, e), wb_lv_str(name));
+    /* A global lives in _ENV, which may be a proxy with __index/_newindex
+     * (events.lua sets _ENV = setmetatable({}, {__index=_G})). */
+    return wb_lv_index(L, (wb_lv_value){ .t = WB_LV_TABLE, .as.tab = env_envtbl(L, e) }, wb_lv_str(name));
 }
 
 static void env_assign(wb_lv *L, env *e, const char *name, wb_lv_value v) {
@@ -152,7 +164,7 @@ static void env_assign(wb_lv *L, env *e, const char *name, wb_lv_value v) {
             wb_lv_table_set(L, c->t, wb_lv_str(name), v);
             return;
         }
-    wb_lv_table_set(L, env_envtbl(L, e), wb_lv_str(name), v);
+    wb_lv_setindex(L, (wb_lv_value){ .t = WB_LV_TABLE, .as.tab = env_envtbl(L, e) }, wb_lv_str(name), v);
 }
 
 static void env_push(wb_lv *L, env *e) {
@@ -377,8 +389,12 @@ wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
         case '&': r = x & y; break;
         case '|': r = x | y; break;
         case '~': r = x ^ y; break;
-        case T_SHL: r = (y >= 0 && y < 64) ? (int64_t)((uint64_t)x << y) : (y >= 64 ? 0 : (int64_t)((uint64_t)x >> -y)); break;
-        case T_SHR: r = (y >= 0 && y < 64) ? (int64_t)((uint64_t)x >> y) : (y >= 64 ? 0 : (int64_t)((uint64_t)x << -y)); break;
+        /* A shift of 64 or more in either direction is 0; negating the count
+         * would overflow for math.mininteger (luaV_shiftl). */
+        case T_SHL: r = (y >= 0) ? ((y < 64) ? (int64_t)((uint64_t)x << y) : 0)
+                                 : ((y > -64) ? (int64_t)((uint64_t)x >> -y) : 0); break;
+        case T_SHR: r = (y >= 0) ? ((y < 64) ? (int64_t)((uint64_t)x >> y) : 0)
+                                 : ((y > -64) ? (int64_t)((uint64_t)x << -y) : 0); break;
         }
         return wb_lv_integer(r);
     }
@@ -1855,6 +1871,12 @@ env *wb_lv_env_for_table(wb_lv *L, wb_lv_table *t) {
 wb_lv_value wb_lv_exec_root(wb_lv *L, ex *root) {
     env *top = new_env(L, NULL);
     if (!top) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
+    /* The main chunk has an _ENV upvalue too: without the entry, `_ENV = t`
+     * at top level wrote into _G instead of redirecting the chunk
+     * (events.lua:10-15). */
+    { wb_lv_value gv; gv.t = WB_LV_TABLE; gv.as.tab = L->globals;
+      wb_lv_table_set(L, top->t, wb_lv_str("_ENV"), gv);
+      top->envtbl = L->globals; }
     int wr = 0;
     exec(L, root, top, &wr);
     return wb_lv_nil();
