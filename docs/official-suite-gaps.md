@@ -1995,3 +1995,33 @@ What is still true from item 158: db.lua's chunks are extracted correctly (266 o
 them), and the loop/if/while line work (items 149-151) is confirmed by the same
 three-case table (the if and while cases match exactly).
 
+## 162: an oracle for PUC's per-instruction lines (no bytecode parser needed)
+
+Item 161 said the missing piece was PUC's instruction line table. It can be had from
+the reference interpreter itself, with a COUNT hook and debug.getinfo:
+
+    local function f (ev, line)
+      local i = debug.getinfo(2, "l")      -- count events carry no line
+      seq[#seq+1] = tostring(i and i.currentline or -1)
+    end
+    debug.sethook(f, "", 1)                -- every instruction
+    pcall(function() local fn = assert(load(s)) fn() end)
+    debug.sethook()
+
+Per chunk, the instruction lines (9 and 10 below are the harness's own lines):
+
+    A  a = 1 <nl> + <nl> 2       ... 3 3 ...            two instructions, both line 3
+    B  a = 1 <nl> + 2            ... 2 2 ...            both line 2
+    C  local b = {10} <nl> a = b[1] <nl> + <nl> b[1] <nl> b = 4
+                                 ... 1 1 1 3 4 3 4 5 5 ...
+
+Two rules fall straight out: an assignment's instructions carry the operands' lines
+(3 and 4 alternating in C -- NOT the statement's start line 2), and a declaration's
+carry its own line. Our single event at the statement start cannot express that
+shape, which is why every remaining db.lua mismatch is an assignment spanning
+lines.
+
+This is the missing oracle: it can be run over all 266 extracted chunks and any
+candidate rule can be scored mechanically instead of guessed. That is the next step
+for db.lua, and it is now a measurable loop rather than a hunt.
+
