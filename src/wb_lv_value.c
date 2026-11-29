@@ -163,8 +163,22 @@ static unsigned strhash(const char *s, size_t n) {
     return h;
 }
 
+/* Lua internalizes only SHORT strings (LUAI_MAXSHORTLEN = 40); a longer string
+ * is a fresh allocation, so two equal long strings are distinct objects --
+ * observable through string.format("%p", s) (strings.lua:194). Equality is
+ * content-based either way (keyeq/wb_lv_rawequal compare bytes), so the only
+ * cost is that long strings are no longer deduplicated. */
+#define WB_LV_MAXSHORTLEN 40
+
 const char *wb_lv_intern(wb_lv *L, const char *bytes, size_t len) {
     if (!L || !L->buckets) return "";
+    if (len > WB_LV_MAXSHORTLEN) {
+        char *p = (char *)wb_lv_arena_alloc(L, len + 1);
+        if (!p) return "";
+        memcpy(p, bytes, len);
+        p[len] = 0;
+        return p;
+    }
     unsigned h = strhash(bytes, len), b = h % L->nbuckets;
     for (istr *it = L->buckets[b]; it; it = it->next)
         if (it->len == len && memcmp(it->s, bytes, len) == 0) return it->s;

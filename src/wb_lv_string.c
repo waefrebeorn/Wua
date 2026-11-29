@@ -466,22 +466,28 @@ static wb_lv_value s_char(wb_lv *L, wb_lv_value *a, int n) {
 
 /* --------------------------------------------------------------- format */
 
-static void addquoted(wb_lv *L, char **buf, size_t *len, size_t *cap, const char *s) {
-    size_t l = strlen(s);
+static void addquoted(wb_lv *L, char **buf, size_t *len, size_t *cap, const char *s, size_t l) {
+    (void)L;
     while (*len + l + 3 > *cap) { *cap = *cap * 2 + 32; *buf = (char *)realloc(*buf, *cap); }
-    (*buf)[(*len)++] = '"';
+#define AQC(ch) do { if (*len + 2 > *cap) { *cap = *cap * 2 + 32; *buf = (char *)realloc(*buf, *cap); } (*buf)[(*len)++] = (ch); } while (0)
+    AQC('"');
     for (size_t i = 0; i < l; i++) {
-        char c = s[i];
-        if (c == '"' || c == '\\' || c == '\n') { (*buf)[(*len)++] = '\\'; (*buf)[(*len)++] = c; }
-        else if ((unsigned char)c < 32 || (unsigned char)c == 127) {
-            char tmp[8]; snprintf(tmp, sizeof tmp, "\\%d", (int)(unsigned char)c);
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"' || c == '\\' || c == '\n') { AQC('\\'); AQC((char)c); }
+        else if (c < 32 || c == 127) {
+            /* lstrlib: "\%d", or "\%03d" when a digit follows (so the escape
+             * cannot run into the next character). A NUL therefore prints as
+             * \0 (strings.lua:200). */
+            char tmp[8];
+            int nd = (i + 1 < l) && (s[i + 1] >= '0' && s[i + 1] <= '9');
+            snprintf(tmp, sizeof tmp, nd ? "\\%03d" : "\\%d", (int)c);
             size_t tl = strlen(tmp);
             while (*len + tl > *cap) { *cap = *cap * 2 + 32; *buf = (char *)realloc(*buf, *cap); }
             memcpy(*buf + *len, tmp, tl); *len += tl;
-        } else (*buf)[(*len)++] = c;
+        } else AQC((char)c);
     }
-    (*buf)[(*len)++] = '"';
-    (void)L;
+    AQC('"');
+#undef AQC
 }
 
 static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
@@ -616,7 +622,14 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
         }
         case 'q': {
             if (arg >= n) { free(buf); return wb_lv_nil(); }
-            addquoted(L, &buf, &len, &cap, wb_lv_tostring_intern(L, a[arg++]));
+            {
+                wb_lv_value qv = a[arg++];
+                if (qv.t == WB_LV_STR) addquoted(L, &buf, &len, &cap, qv.as.s, qv.slen);
+                else {
+                    const char *qs = wb_lv_tostring_intern(L, qv);
+                    addquoted(L, &buf, &len, &cap, qs, strlen(qs));
+                }
+            }
             continue;
         }
         case 'p': {
@@ -830,6 +843,7 @@ static wb_lv_value s_gsub(wb_lv *L, wb_lv_value *a, int n) {
     char *buf = NULL; size_t len = 0, cap = 0;
     const char *s = src;
     int64_t count = 0;
+    int changed = 0;            /* did any replacement actually go in? */
     const char *lastmatch = NULL;   /* end of last accepted match (Lua uses the
                                      * same for skipping empty re-matches) */
     matchstate ms;
@@ -843,7 +857,11 @@ static wb_lv_value s_gsub(wb_lv *L, wb_lv_value *a, int n) {
          * it and copies one character instead (a?/a* on 'abc' -> '#b#c#', not
          * '##b#c#') */
         if (e && e != lastmatch) {
+            /* lstrlib counts every MATCH in n, but 'changed' is only set when a
+             * replacement actually lands; a nil table value or false function
+             * result keeps the original text and does not set it. */
             count++;
+            if (a[2].t == WB_LV_STR) changed = 1;
             lastmatch = e;
             /* apply the replacement */
             if (a[2].t == WB_LV_STR) {
@@ -915,12 +933,15 @@ static wb_lv_value s_gsub(wb_lv *L, wb_lv_value *a, int n) {
                  * __index runs (pm.lua:290 replaces through a metatable) */
                 wb_lv_value rep = wb_lv_index(L, a[2], caps[0]);
                 if (L->has_err) goto gsub_done;
+                if (!(rep.t == WB_LV_NIL || (rep.t == WB_LV_BOOL && !rep.as.b))) changed = 1;
                 if (gsub_add_value(L, s, e, rep, &buf, &len, &cap) != 0) goto gsub_done;
             } else if (a[2].t == WB_LV_FUNCTION || a[2].t == WB_LV_CFUNCTION) {
                 wb_lv_value caps[MAXCAPTURES];
                 int nc = push_captures(L, &ms, s, e, caps);
                 if (nc == 0) { caps[0] = wb_lv_strl(wb_lv_intern(L, s, (size_t)(e - s)), (size_t)(e - s)); nc = 1; }
                 wb_lv_value rep = wb_lv_call(L, a[2], caps, nc);
+                if (L->has_err) goto gsub_done;
+                if (!(rep.t == WB_LV_NIL || (rep.t == WB_LV_BOOL && !rep.as.b))) changed = 1;
                 if (gsub_add_value(L, s, e, rep, &buf, &len, &cap) != 0) goto gsub_done;
             }
             if (e == s) {
@@ -945,6 +966,13 @@ gsub_done:
         if (count >= maxn) break;
     } while (s <= src + ls && !anchor && !L->has_err);
     if (L->has_err) { free(buf); return wb_lv_nil(); }   /* invalid capture etc. */
+    /* nothing changed: Lua returns the SUBJECT itself (identity preserved, which
+     * pm.lua:413 checks with %p) together with the match count. */
+    if (!changed) {
+        free(buf);
+        wb_lv_value o[2]; o[0] = a[0]; o[1] = wb_lv_integer(count);
+        return wb_lv_multi_value(L, o, 2);
+    }
     if (s <= src + ls) {
         size_t rem = (size_t)(src + ls - s);
         while (len + rem + 1 > cap) { cap = cap*2+32; buf = (char*)realloc(buf, cap); }

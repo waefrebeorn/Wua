@@ -728,3 +728,22 @@ pm.lua: 257 -> 290, strings.lua: 165 -> 176.
 
 pm.lua: 290 -> 436; strings.lua: 176 -> 194 (next: long strings are not
 internalized, see below).
+
+80. **Long strings are not internalized.** Lua internalizes only strings up to
+    LUAI_MAXSHORTLEN (40); a longer one is a fresh allocation, which is
+    observable through `string.format("%p", s)`: two equal long strings are
+    distinct objects (strings.lua:194). Equality stays content-based, so the only
+    cost is that long strings are no longer deduplicated.
+81. **`%q` was a C-string formatter.** It stopped at the first NUL and wrote
+    control characters as `\N`; lstrlib walks the value's LENGTH and writes
+    `\0` (or `\003` when a digit follows, so the escape cannot merge with the
+    next character).
+82. **`gsub`'s count was wrong in two directions.** lstrlib counts every MATCH in
+    `n`, but tracks a separate `changed` flag: a nil table value or a false
+    function result keeps the original text, does not set `changed`, and makes
+    gsub return the SUBJECT itself (so its identity survives a no-op gsub). Wua
+    counted only realized replacements (3 instead of 2 for
+    `gsub(s, "%w+", fn, 2)`) and returned a rebuilt string for a no-op, losing
+    the identity pm.lua:413 checks.
+
+pm.lua now **passes** (rc=0, "OK").
