@@ -803,7 +803,9 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
     wb_lv_table *m = wb_lv_getmetatable(L, fn);
     if (m) {
         wb_lv_value h = wb_lv_table_get(L, m, wb_lv_str("__call"));
-        if (h.t == WB_LV_FUNCTION || h.t == WB_LV_CFUNCTION) {
+        /* A __call may itself be a table with a __call: recurse until a real
+         * function is reached (calls.lua:181 builds a chain 100 deep). */
+        if (h.t != WB_LV_NIL) {
             wb_lv_value *a2 = (wb_lv_value *)malloc((size_t)(nargs + 1) * sizeof(*a2));
             if (!a2) { wb_lv_error(L, "out of memory"); return 0; }
             a2[0] = fn;
