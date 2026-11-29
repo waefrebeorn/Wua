@@ -1271,7 +1271,23 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
             int64_t i1 = v1.as.i, i2 = v2.as.i;
             int64_t i3 = e->e3 ? v3.as.i : 1;
             if (i3 == 0) { wb_lv_error(L, "'for' step is zero (line %d)", e->line); L->curline = save; return wb_lv_nil(); }
-            for (int64_t i = i1; !empty_loop && ((i3 > 0) ? (i <= i2) : (i >= i2)); i += i3) {
+            /* Count the iterations first (luaV_forprep) and derive each value
+             * with unsigned arithmetic. Comparing `i <= limit` and stepping with
+             * `i += step` overflows near the int64 ends, where Lua still stops:
+             * for i = math.mininteger, math.maxinteger, math.maxinteger must run
+             * exactly three times -- mininteger, -1, maxinteger-1
+             * (nextvar.lua:689). */
+            uint64_t niter = 0;
+            if (!empty_loop) {
+                if (i3 > 0) {
+                    if (i1 <= i2) niter = ((uint64_t)i2 - (uint64_t)i1) / (uint64_t)i3 + 1;
+                } else {
+                    uint64_t neg = ~(uint64_t)i3 + 1;
+                    if (i1 >= i2) niter = ((uint64_t)i1 - (uint64_t)i2) / neg + 1;
+                }
+            }
+            for (uint64_t k = 0; k < niter; k++) {
+                int64_t i = (int64_t)((uint64_t)i1 + k * (uint64_t)i3);
                 env *fe = new_env(L, en);
                 if (!fe) break;
                 env_set(L, fe, e->names[0], wb_lv_integer(i));

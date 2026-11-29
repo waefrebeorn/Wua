@@ -496,3 +496,16 @@ nextvar.lua: 519 -> 619.
     everything turned integer loops into float loops.
 
 nextvar.lua: 619 -> 682.
+
+
+## Integer `for` near the int64 ends: count the iterations
+
+42. **`i <= limit; i += step` overflows.** `for i = math.mininteger,
+    math.maxinteger, math.maxinteger` must run exactly three times
+    (mininteger, -1, maxinteger-1) and stop, where stepping wrapped and the
+    comparison decided on garbage. The loop now counts its iterations the way
+    `luaV_forprep` does (unsigned arithmetic, so INT64_MIN as a step is handled)
+    and derives each value as `start + k*step` in unsigned arithmetic, which is
+    the same modular result Lua produces.
+
+nextvar.lua now **passes** (rc=0, "OK").
