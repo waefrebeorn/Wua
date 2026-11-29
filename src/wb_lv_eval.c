@@ -24,11 +24,34 @@ void wb_lv_set_err(wb_lv *L, const char *fmt, ...) {
 
 /* Raise. If a pcall catch point is active, unwind to it; otherwise just mark
  * the state and let the eval loop stop at the next check. */
+/* Lua formats a runtime error as "chunkname:line: message". Wua's call sites
+ * already append " (line N)" to the text, so the formatter strips that suffix
+ * and hoists the position to the front, which is both what Lua prints and what
+ * the suite matches on (":1: attempt to assign to const variable 'x'"). */
+void wb_lv_format_err(char *out, size_t cap, const char *chunk, int line, const char *msg) {
+    if (!chunk || !*chunk) chunk = "?";
+    /* Already positioned (assert() re-raises the message it was given): do not
+     * prefix a second "chunk:line:" -- it printed twice otherwise. */
+    size_t cl = strlen(chunk);
+    if (!strncmp(msg, chunk, cl) && msg[cl] == ':') {
+        snprintf(out, cap, "%s", msg);
+        return;
+    }
+    size_t n = strlen(msg);
+    char tail[40];
+    snprintf(tail, sizeof tail, " (line %d)", line);
+    size_t tn = strlen(tail);
+    if (n >= tn && !strcmp(msg + n - tn, tail)) n -= tn;
+    snprintf(out, cap, "%s:%d: %.*s", chunk, line, (int)n, msg);
+}
+
 void wb_lv_error(wb_lv *L, const char *fmt, ...) {
     if (!L->has_err) {
+        char raw[512];
         va_list ap; va_start(ap, fmt);
-        vsnprintf(L->err, sizeof L->err, fmt, ap);
+        vsnprintf(raw, sizeof raw, fmt, ap);
         va_end(ap);
+        wb_lv_format_err(L->err, sizeof L->err, L->chunkname, L->curline, raw);
         L->has_err = 1;
     }
     if (L->njmp > 0) longjmp(L->jmp[L->njmp - 1], 1);

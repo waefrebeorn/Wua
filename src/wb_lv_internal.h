@@ -195,10 +195,16 @@ typedef struct {
     const char **label; int *ldep; int nlabel, clabel;   /* ::name:: declared */
     const char **gotol; int *gdep; int *gres;  int ngoto, cgoto; /* goto name */
     int nfunc;                                   /* function-body nesting     */
+    /* <const>/<close> tracking, so `local x <const> = 1; x = 2` is a COMPILE
+     * error (constructs.lua) instead of a runtime miss. Newest declaration wins,
+     * which gives shadowing for free. */
+    const char **cname; int *cdep; int *cflag;
+    int nconst, cconst; int blk;
 } parser;
 
 void wb_lv_set_err(wb_lv *L, const char *fmt, ...);
-void wb_lv_error(wb_lv *L, const char *fmt, ...);   /* raises: longjmps or sets */
+void wb_lv_error(wb_lv *L, const char *fmt, ...);
+void wb_lv_format_err(char *out, size_t cap, const char *chunk, int line, const char *msg);   /* raises: longjmps or sets */
 void wb_lv_error_value(wb_lv *L, wb_lv_value v); /* raises a value, as error(obj) does */
 const char *wb_lv_type_name(wb_lv_type t);
 void wb_lv_next_tok(parser *P);

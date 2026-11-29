@@ -646,6 +646,22 @@ static wb_lv_value cfn_dofile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     return wb_lv_multi_value(L, out, nr);
 }
 
+/* load() hands the syntax error back as a VALUE and then clears L->err. The
+ * message the driver returns IS L->err, so interning it before the clear left a
+ * string pointing at a buffer that was emptied a line later -- load("local x
+ * <XXX> = 10") returned an empty message (constructs.lua: checkload(..,
+ * "unknown attribute 'XXX'")). Copy first. */
+static wb_lv_value load_syntax_error(wb_lv *L, const char *err) {
+    /* wb_lv_str BORROWS the pointer, so the copy has to live in the arena --
+     * a stack buffer here came back as garbage bytes. */
+    size_t elen = strlen(err);
+    char *emsg = (char *)WB_LV_ALLOCN(char, elen + 1, L);
+    memcpy(emsg, err, elen + 1);
+    wb_lv_value all[2]; all[0] = wb_lv_nil(); all[1] = wb_lv_str(emsg);
+    L->has_err = 0; L->err[0] = 0;
+    return wb_lv_multi_value(L, all, 2);
+}
+
 static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     if (n < 1) return wb_lv_nil();
@@ -677,11 +693,7 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         ex *root = NULL;
         const char *err = wb_lv_parse_driver(L, src, L->pool, &root);
         free(buf);
-        if (err) {
-            wb_lv_value all[2]; all[0] = wb_lv_nil(); all[1] = wb_lv_str(err);
-            L->has_err = 0; L->err[0] = 0;
-            return wb_lv_multi_value(L, all, 2);
-        }
+        if (err) return load_syntax_error(L, err);
         wb_lv_func *fn = WB_LV_ALLOC(wb_lv_func, L);
         fn->body = root; fn->name = "=chunk"; fn->defining = NULL;
         fn->nparams = 0; fn->params = NULL;
@@ -691,11 +703,7 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     if (!L->pool) L->pool = WB_LV_ALLOC(pool, L);
     ex *root = NULL;
     const char *err = wb_lv_parse_driver(L, src, L->pool, &root);
-    if (err) {
-        wb_lv_value all[2]; all[0] = wb_lv_nil(); all[1] = wb_lv_str(err);
-        L->has_err = 0; L->err[0] = 0;
-        return wb_lv_multi_value(L, all, 2);
-    }
+    if (err) return load_syntax_error(L, err);
     wb_lv_func *fn = WB_LV_ALLOC(wb_lv_func, L);
     fn->body = root; fn->name = "=chunk"; fn->defining = NULL;
     fn->nparams = 0; fn->params = NULL;

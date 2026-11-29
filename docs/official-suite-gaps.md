@@ -509,3 +509,28 @@ nextvar.lua: 619 -> 682.
     the same modular result Lua produces.
 
 nextvar.lua now **passes** (rc=0, "OK").
+
+
+## Attributes, const enforcement, and the shape of an error message
+
+43. **Any attribute name was accepted.** `local x <XXX> = 10` is a syntax error in
+    Lua 5.4 ("unknown attribute 'XXX'"); Wua took the name and moved on.
+    `const` and `close` are now the only accepted names.
+44. **`<const>` was recorded but never enforced.** `local x <const> = 20; x = 10`
+    loads, then assigns. Lua rejects it at compile time. The parser keeps a
+    scoped list of locals with their attribute; an assignment whose target is a
+    bare name resolves to the newest declaration (so shadowing works) and raises
+    "attempt to assign to const variable 'x'" if that declaration is
+    `<const>`/`<close>` -- including from a nested function, as Lua does.
+45. **`load`'s error message came back empty or as garbage.** The driver returns
+    `L->err` itself; `load` interned that pointer and then cleared the buffer on
+    the next line, and `wb_lv_str` borrows rather than copies. The message is
+    copied into the arena before the clear.
+46. **Errors printed `message (line N)`, not `chunk:line: message`.** The suite
+    matches on the Lua shape (`checkload` looks for `:1: unknown attribute ...`).
+    `wb_lv_error` and `wb_lv_perr` now share one formatter that hoists the
+    position to the front and strips the old trailing suffix; a message that is
+    already positioned (an `assert` re-raising what it was given) is left alone
+    instead of being prefixed twice.
+
+constructs.lua: 10 -> 306, locals.lua: 82 -> 148.

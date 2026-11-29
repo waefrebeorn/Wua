@@ -22,6 +22,26 @@ static void expect(parser *P, int type, const char *what) {
 
 static ex *parse_expr(parser *P);
 static ex *parse_stmt(parser *P);
+/* Is `nm` a <const> local that is still in scope? */
+static int const_local(parser *P, const char *nm) {
+    for (int i = P->nconst - 1; i >= 0; i--)
+        /* <close> is const-like: Lua refuses to assign to it as well. */
+        if (!strcmp(P->cname[i], nm)) return P->cflag[i] != 0;
+    return 0;
+}
+
+static void push_local(parser *P, const char *nm, int attr) {
+    if (P->nconst >= P->cconst) {
+        int nc = P->cconst ? P->cconst * 2 : 32;
+        P->cname = (const char **)realloc(P->cname, (size_t)nc * sizeof(*P->cname));
+        P->cdep  = (int *)realloc(P->cdep, (size_t)nc * sizeof(*P->cdep));
+        P->cflag = (int *)realloc(P->cflag, (size_t)nc * sizeof(*P->cflag));
+        P->cconst = nc;
+    }
+    P->cname[P->nconst] = nm; P->cdep[P->nconst] = P->blk; P->cflag[P->nconst] = attr;
+    P->nconst++;
+}
+
 static ex *parse_block(parser *P, int *matched);
 static ex *parse_simple(parser *P);
 static ex *parse_prefix(parser *P);
@@ -595,7 +615,15 @@ static ex *parse_stmt(parser *P) {
             if (tok_is(P, '<')) {
                 wb_lv_next_tok(P);
                 if (tok_is(P, T_NAME)) {
+                    /* Lua 5.4 knows exactly two attributes; any other name is a
+                     * compile error, not a silently accepted annotation
+                     * (constructs.lua: checkload("local x <XXX> = 10",
+                     * "unknown attribute 'XXX'")). */
                     if (!strcmp(P->cur.str, "const")) attrs[nn - 1] |= 1;
+                    else if (!strcmp(P->cur.str, "close")) attrs[nn - 1] |= 2;
+                    else { char abuf[128];
+                           snprintf(abuf, sizeof abuf, "unknown attribute '%s'", P->cur.str);
+                           wb_lv_perr(P, abuf); }
                     wb_lv_next_tok(P);
                 }
                 expect(P, '>', "'>' expected");
@@ -603,6 +631,7 @@ static ex *parse_stmt(parser *P) {
             if (tok_is(P, ',')) { wb_lv_next_tok(P); continue; }
             break;
         }
+        for (int i = 0; i < nn; i++) push_local(P, names[i], attrs[i]);
         s->e3 = (ex *)(intptr_t)attrs;   /* per-name attribute flags */
         s->t = N_LOCAL;
         s->names = names; s->nlist = nn;      /* name count lives in nlist */
@@ -646,6 +675,14 @@ static ex *parse_stmt(parser *P) {
             if (P->err) break;
             targets[nt++] = t;
         }
+        for (int i = 0; i < nt; i++)
+            if (targets[i] && targets[i]->t == N_NAME && const_local(P, targets[i]->name)) {
+                char cbuf[160];
+                snprintf(cbuf, sizeof cbuf,
+                         "attempt to assign to const variable '%s'", targets[i]->name);
+                wb_lv_perr(P, cbuf);
+                break;
+            }
         expect(P, '=', "'=' expected");
         int n = 0;
         ex **vals = parse_explist(P, &n);
@@ -664,6 +701,8 @@ static ex *parse_stmt(parser *P) {
 /* --------------------------------------------------------------- blocks */
 
 static ex *parse_block_impl(parser *P, int until, int *matched) {
+    int nconst0 = P->nconst;
+    P->blk++;
     ex *b = espawn(P->pl);
     if (!b) { wb_lv_perr(P, "out of AST pool"); return NULL; }
     b->t = N_BLOCK; b->line = P->cur.line;
@@ -684,6 +723,8 @@ static ex *parse_block_impl(parser *P, int until, int *matched) {
         if (P->err) break;
     }
     b->list = stmts; b->nlist = ns;
+    P->blk--;
+    P->nconst = nconst0;          /* leaving a block ends its locals (shadowing) */
     return b;
 }
 
@@ -704,6 +745,7 @@ const char *wb_lv_parse_driver(wb_lv *L, const char *src, pool *pl, ex **out) {
     ex *root = parse_block(&P, &m);
     p_validate_gotos(&P);                    /* root-scope goto validation */
     free(P.label); free(P.ldep); free(P.gotol); free(P.gdep); free(P.gres);
+    free(P.cname); free(P.cdep); free(P.cflag);
     if (P.err || L->has_err) {
         if (!L->err[0]) snprintf(L->err, sizeof L->err, "parse error");
         return L->err;

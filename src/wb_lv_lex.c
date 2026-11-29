@@ -12,7 +12,7 @@
 
 void wb_lv_perr(parser *P, const char *msg) {
     if (!P->err) {
-        snprintf(P->L->err, sizeof P->L->err, "%s (line %d)", msg, P->line);
+        wb_lv_format_err(P->L->err, sizeof P->L->err, P->L->chunkname, P->line, msg);
         P->L->has_err = 1;
         P->err = 1;
     }
