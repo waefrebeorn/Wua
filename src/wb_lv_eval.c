@@ -1168,8 +1168,15 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
          * re-declaration overwrites its own key) without allocating an env per
          * iteration: doing that kept the live-set estimate climbing and made
          * gc.lua's "pace" loop -- which waits for count to fall -- run forever. */
-        env *be = new_env(L, en);
         int nst = (e->e2 && e->e2->t == N_BLOCK) ? e->e2->nlist : 0;
+        /* One body scope, refreshed per iteration. A fresh env per iteration is
+         * what Lua semantics want for closures created in the body (closure.lua
+         * reaches 253 instead of 193), but with it gc.lua HANGS: its "pace" loop
+         * waits for collectgarbage("count") to fall and never sees it. Both
+         * configurations leak no memory now (see N_FORNUM), so this is a
+         * collector-progress question, not a retention one; the shared scope is
+         * the safe side of that trade until it is understood. */
+        env *be = new_env(L, en);
         for (;;) {
             be->t = wb_lv_table_new(L, 0, 8);
             be->consts = wb_lv_table_new(L, 0, 4);
@@ -1225,6 +1232,12 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
                 env_set(L, fe, e->names[0], wb_lv_integer(i));
                 int wr = 0;
                 wb_lv_value r = exec(L, e->e4, fe, &wr);
+                /* Pop INSIDE the loop. The scope used to be pushed per iteration
+                 * and popped once after the loop, so every iteration's scope
+                 * stayed on the env stack -- rooted for the collector -- and a
+                 * loop that allocated locals leaked its whole history
+                 * (13.9 MB over 10k iterations before this). */
+                env_pop(L);
                 if (wr) { *was_return = 1; L->curline = save; return r; }
                 if (L->has_err) break;
                 if (L->has_goto) { if (L->goto_label == NULL) L->has_goto = 0; break; }
@@ -1245,6 +1258,7 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
                 env_set(L, fe, e->names[0], wb_lv_number(i));
                 int wr = 0;
                 wb_lv_value r = exec(L, e->e4, fe, &wr);
+                env_pop(L);                      /* per iteration -- see above */
                 if (wr) { *was_return = 1; L->curline = save; return r; }
                 if (L->has_err) break;
                 if (L->has_goto) { if (L->goto_label == NULL) L->has_goto = 0; break; }
@@ -1276,6 +1290,7 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
             }
             int wr = 0;
             wb_lv_value r = exec(L, e->e1, fe, &wr);
+            env_pop(L);                          /* per iteration -- see N_FORNUM */
             if (wr) { *was_return = 1; L->curline = save; return r; }
             if (L->has_err) break;
             if (L->has_goto) {
@@ -1283,7 +1298,6 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
                 break;
             }
         }
-        env_pop(L);
         L->curline = save;
         return wb_lv_nil();
     }

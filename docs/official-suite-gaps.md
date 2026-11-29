@@ -313,3 +313,44 @@ That deviation is real and measured: closure.lua reaches 253 with per-iteration
 scopes and 193 with the shared one. The next step there is to find what roots a
 popped env -- dead per-iteration scopes survived a collection, which is why the
 cheap fix was needed in the first place.
+
+
+## The loop-scope leak: `new_env` per iteration, `env_pop` once
+
+`N_FORNUM` (both branches) and `N_FORIN` pushed a scope for every iteration and
+popped exactly one after the loop. The env stack therefore grew by *N-1* entries
+per loop run, and the collector walks that stack as a root — so every iteration's
+scope, and everything in it, stayed reachable forever:
+
+    local function C() return collectgarbage("count")*1024 end
+    local a0 = C(); for k=1,10000 do local b={} end; collectgarbage()
+    print(C() - a0)      -- was 13,919,232 bytes (1.4 KB per iteration), now 0
+
+All three loops now pop inside the iteration. Measured after the fix: numeric
+`for`, generic `for`, `while` and `repeat` bodies all report 0 growth over 10k
+iterations.
+
+## What that exposed: loop temporaries stay on the value stack
+
+With the leak gone, gc.lua's weak-key section fails at line 261 instead of 314 —
+`for k,v in pairs(a) do assert(k==v or k..'#'==v)` concatenates a table, meaning a
+`{}` key created in an earlier `for` body survived the collection. Previously an
+automatic collection *inside* that loop advanced the mark epoch and made those
+keys dead by accident. They are still reachable through `L->stk`: the evaluator
+never unwinds the value stack at statement boundaries, because `L->sp` also
+carries state across statements.
+
+An attempt to reset `L->sp` after each statement in `N_BLOCK` broke far more than
+it fixed (gc.lua fell to 123, gengc.lua to 102, closure.lua to 9, and a plain
+arithmetic test errored), so that was reverted. The value stack needs its own
+discipline -- save/sp restore around a statement *and* a stack that has nothing
+else living on it -- before weak tables can be trusted.
+
+## repeat: shared body scope for now
+
+A fresh env per `repeat` iteration gives the right closure semantics
+(closure.lua reaches 253) but makes gc.lua hang: its "pace" loop waits for
+`count` to fall and never sees it. Both configurations leak nothing after the
+loop fix, so this is a collector-progress question rather than retention. The
+shared, per-iteration-refreshed scope is the safe side of that trade: gc.lua runs
+to 261 and closure.lua sits at 193 until the value-stack work lands.
