@@ -1296,8 +1296,17 @@ Ruled out: the load path. The same shape -- semicolon-separated, 263144 entries,
 here (probe: len 1730960, run true 0). So the source size, the env argument and
 the table literal are all fine.
 
-That leaves the yield: a global access inside the chunk must go through the
-__index metamethod and suspend there, and after the resume the metamethod's
-`return _G[n]` must deliver a value. Wua returns nil, i.e. the resume does not
-carry the metamethod's return back into the running chunk.
+That leaves the environment. Two defects, both now fixed:
 
+1. `load(s, nil, nil, env)` did not make the chunk's `_ENV` the very table given
+   -- inside the chunk `_ENV == env` was FALSE (lua54ref: true), so the chunk's
+   unresolved names read the wrapper the loader built instead of env, and the
+   metatable set on env afterwards never applied.
+2. A chunk with its own `_ENV` resolved names with a RAW table get/set, so
+   `__index`/`__newindex` on that table were never called (and so could never
+   yield).
+
+After the fix `_ENV == env` holds, a global read through `__index` yields and
+resumes with the metamethod's return value, and big.lua advances from chunk line
+3 to chunk line 47. A non-table `_ENV` (`load(s, nil, nil, 123)`, calls.lua:359)
+still behaves as before: it is carried as the scope's _ENV entry.

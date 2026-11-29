@@ -160,7 +160,9 @@ static wb_lv_value env_get(wb_lv *L, env *e, const char *name) { if (L->prof_on)
     /* A chunk loaded with an explicit _ENV must not see the real globals: its
      * unresolved names belong to that table (and are nil if absent). */
     for (env *c = e; c; c = c->parent)
-        if (c->custom_env) return wb_lv_table_get(L, c->t, wb_lv_str(name));
+        if (c->custom_env)   /* the chunk's own _ENV may have __index, and that
+                              * metamethod may yield (big.lua:29) */
+            return wb_lv_index(L, (wb_lv_value){ .t = WB_LV_TABLE, .as.tab = c->t }, wb_lv_str(name));
     /* A global lives in _ENV, which may be a proxy with __index/_newindex
      * (events.lua sets _ENV = setmetatable({}, {__index=_G})). */
     return wb_lv_index(L, (wb_lv_value){ .t = WB_LV_TABLE, .as.tab = env_envtbl(L, e) }, wb_lv_str(name));
@@ -177,8 +179,10 @@ static void env_assign(wb_lv *L, env *e, const char *name, wb_lv_value v) {
         }
     }
     for (env *c = e; c; c = c->parent)
-        if (c->custom_env) {           /* a chunk with its own _ENV writes there */
-            wb_lv_table_set(L, c->t, wb_lv_str(name), v);
+        if (c->custom_env) {           /* a chunk with its own _ENV writes there,
+                                        * through __newindex if it has one */
+            wb_lv_setindex(L, (wb_lv_value){ .t = WB_LV_TABLE, .as.tab = c->t },
+                           wb_lv_str(name), v);
             return;
         }
     wb_lv_setindex(L, (wb_lv_value){ .t = WB_LV_TABLE, .as.tab = env_envtbl(L, e) }, wb_lv_str(name), v);
@@ -1388,7 +1392,17 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
          * captured _ENV, not the real globals: a function defined inside
          * `do local _ENV = mt` writes its unresolved names to mt (locals.lua:166). */
         { wb_lv_value gv; gv.t = WB_LV_TABLE; gv.as.tab = L->globals;
-          for (env *c = fn->defining; c; c = c->parent) {
+          /* load(s, nil, nil, env): the chunk's _ENV IS that table, so
+           * `_ENV == env` holds and writes land in env */
+          if (fn->defining && fn->defining->custom_env) {
+              /* load(s, nil, nil, 123) wraps a non-table _ENV in a scope that
+               * carries it as the _ENV entry; a table env carries nothing and
+               * IS the table (calls.lua:359) */
+              wb_lv_value r = wb_lv_table_get(L, fn->defining->t, wb_lv_str("_ENV"));
+              if (r.t != WB_LV_NIL && r.as.tab != L->nil_local) gv = r;
+              else gv.as.tab = fn->defining->t;
+          }
+          else for (env *c = fn->defining; c; c = c->parent) {
               wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str("_ENV"));
               /* _ENV may be ANY value (calls.lua:359 loads a chunk with 123):
                * keep it as-is and only treat a table as the lookup table */
