@@ -1710,3 +1710,22 @@ statement that starts a new line". Firing from exec() alone was measured:
 one fewer event, because a block's closing `end` line is only reported when the
 block is a jump target (e->op == 1). That last line is the next thing to model.
 
+## 150: an if reports the line of its closing 'end'
+
+Item 149 left db.lua:28 short by exactly one event: after the taken branch, PUC's
+next instruction is at the closing `end`, and its line hook reports that line. The
+if node now carries the `end` token's line and fires it after the branch (and
+after an else / elseif branch).
+
+    chunk "if / math.sin(1) / then a=1 / else a=2 / end"   -> 2,3,4,7
+    lua54ref                                                -> 2,3,4,7
+
+db.lua still stops at :28, now for the LOOP traces, which have their own model:
+
+    repeat ... until   expected 1,3,4,3,4   -- we emit fewer (leftover 2)
+    while a<=3 do      expected 3,3,4 or 3,4 -- we report the body line where PUC
+                       reports the loop line, and one extra event at entry
+
+So the next piece is loop line events, not ifs. (A probe that printed every
+mismatch produced 151 KB of output; cap per-case printing.)
+

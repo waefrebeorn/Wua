@@ -800,6 +800,9 @@ static ex *parse_stmt(parser *P) {
             m = m3;
         }
         if (!(m & U_END)) perr_here(P, "'end' expected");
+        s->endline = P->endline;      /* line of the closing 'end': the jump
+                                       * target PUC's line hook reports after the
+                                       * taken branch (db.lua's {2,3,4,7}) */
         s->list = branches; s->nlist = nb;
         return s;
     }

@@ -1887,13 +1887,24 @@ end" -> 3) */
     case N_IF: {
         wb_lv_value c = eval(L, e->e1, en);
         if (L->has_err) { L->curline = save; return wb_lv_nil(); }
-        if (wb_lv_truthy(c)) { wb_lv_value r = exec(L, e->e2, en, was_return); L->curline = save; return r; }
+        if (wb_lv_truthy(c)) {
+            wb_lv_value r = exec(L, e->e2, en, was_return);
+            if ((L->hook_mask & 4) && e->endline && !*was_return) fire_line_hook(L, e->endline);
+            L->curline = save; return r;
+        }
         for (int i = 0; i < e->nlist; i++) {
             wb_lv_value cc = eval(L, e->list[i * 2], en);
             if (L->has_err) { L->curline = save; return wb_lv_nil(); }
-            if (wb_lv_truthy(cc)) { wb_lv_value r = exec(L, e->list[i * 2 + 1], en, was_return); L->curline = save; return r; }
+            if (wb_lv_truthy(cc)) {
+                wb_lv_value r = exec(L, e->list[i * 2 + 1], en, was_return);
+                if ((L->hook_mask & 4) && e->endline && !*was_return) fire_line_hook(L, e->endline);
+                L->curline = save; return r;
+            }
         }
         if (e->e3) { wb_lv_value r = exec(L, e->e3, en, was_return); L->curline = save; return r; }
+        /* the instruction after an if is at the closing 'end', and PUC's line
+         * hook reports it (db.lua's {2,3,4,7}) */
+        if ((L->hook_mask & 4) && e->endline && !*was_return) fire_line_hook(L, e->endline);
         L->curline = save;
         return wb_lv_nil();
     }
