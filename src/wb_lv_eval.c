@@ -2341,9 +2341,23 @@ void wb_lv_gc_collect(wb_lv *L) {
         L->gc_live_valid = 1;
     }
 
-    /* Drop the entries whose weak side did not survive this cycle. Runs before
-     * the finalizers so a __gc cannot resurrect a value that is already gone
-     * from the weak table. */
+    /* finalize unreachable tables that carry __gc */
+    for (int i = L->mtab_n - 1; i >= 0; i--) {        /* newest first, like Lua */
+        wb_lv_table *t = L->mtab[i];
+        if (!t || t->gc_done || !t->meta) continue;
+        if (t->gcgen == L->gc_epoch) continue;                 /* reachable */
+        wb_lv_value f = wb_lv_table_get(L, t->meta, wb_lv_str("__gc"));
+        if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) {
+            wb_lv_value self; self.t = WB_LV_TABLE; self.as.tab = t;
+            wb_lv_call(L, f, &self, 1);
+            t->gc_done = 1;
+        }
+    }
+    /* Weak VALUES are cleared before the finalizers, weak KEYS after them.
+     * Measured against lua54ref on gc.lua:312-315: for the SAME object it
+     * reports __mode='v' key == nil (that entry is gone) while the __mode='k'
+     * table still holds it. One pass in either order gets one of the two
+     * wrong. */
     for (int i = 0; i < g.wn; i++) {
         wb_lv_table *t = g.wk[i];
         int weak = gc_weakness(L, t);
@@ -2351,18 +2365,13 @@ void wb_lv_gc_collect(wb_lv *L) {
         for (size_t j = 0; j < t->cap; j++) {
             wb_lv_kv *kv = &t->e[j];
             if (!kv->used || kv->tomb) continue;
-            if (((weak & GC_WEAK_K) && gc_dead_this_cycle(L, kv->k)) ||
-                ((weak & GC_WEAK_V) && gc_dead_this_cycle(L, kv->v))) {
+            if ((weak & GC_WEAK_V) && gc_dead_this_cycle(L, kv->v)) {
                 /* Leave a TOMBSTONE, not an empty slot: lookups walk the probe
                  * chain and clearing `used` made iteration stop early -- a weak
-                 * table with 20 live keys reported 2 entries. Releasing the key
-                 * and value keeps them collectable. */
-                kv->used = 1;
-                kv->tomb = 1;
-                kv->k = wb_lv_nil();
-                kv->v = wb_lv_nil();
-                t->count--;
-                t->seq_dirty = 1;
+                 * table with 20 live keys reported 2 entries. */
+                kv->used = 1; kv->tomb = 1;
+                kv->k = wb_lv_nil(); kv->v = wb_lv_nil();
+                t->count--; t->seq_dirty = 1;
             }
         }
     }
@@ -2379,6 +2388,23 @@ void wb_lv_gc_collect(wb_lv *L) {
             t->gc_done = 1;
         }
     }
+
+    /* now the weak KEYS */
+    for (int i = 0; i < g.wn; i++) {
+        wb_lv_table *t = g.wk[i];
+        int weak = gc_weakness(L, t);
+        if (!weak || !t->e) continue;
+        for (size_t j = 0; j < t->cap; j++) {
+            wb_lv_kv *kv = &t->e[j];
+            if (!kv->used || kv->tomb) continue;
+            if ((weak & GC_WEAK_K) && gc_dead_this_cycle(L, kv->k)) {
+                kv->used = 1; kv->tomb = 1;
+                kv->k = wb_lv_nil(); kv->v = wb_lv_nil();
+                t->count--; t->seq_dirty = 1;
+            }
+        }
+    }
+
     free(g.wk);
     L->gc_running = 0;
 }

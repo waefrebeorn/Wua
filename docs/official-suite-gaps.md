@@ -1345,3 +1345,21 @@ Also fixed in the same pass: `loadfile` set the chunk's `src` from the restored
 `L->chunkname` (the CALLER's name), and `error("...")` prefixed messages with
 the raw `@file` marker instead of `file`.
 
+## 132: weak values clear before the finalizers, weak keys after
+
+Compiler of gc.lua:305-317, measured with a print at both points:
+
+    OUTSIDE (line 311): t=table  C.key=table
+    IN the __gc:        t=nil    C.key=nil  next(C1)=table     <- lua54ref
+    IN the __gc:        t=nil    C.key=table next(C1)=table    <- Wua
+
+So for the SAME object Lua drops the __mode='v' entry and keeps the __mode='k'
+one. One pass in either order gets one of the two wrong (clearing everything
+first failed gc.lua:314; clearing keys last failed 313). The collector now
+clears weak VALUES before the finalizers and weak KEYS after them.
+
+Still open: our weak-VALUE pass does not drop that entry, i.e. the object is
+still marked live at that moment. next(C1) is already correct, so the remaining
+difference is in what the mark phase considers reachable -- not in the clearing
+order.
+
