@@ -774,6 +774,29 @@ static void fire_hook(wb_lv *L, int mask_bit, const char *name) {
     if (L->nframes > fi) L->nframes = fi;
 }
 
+/* A line hook fires once per line CHANGE, before the statement runs, with the
+ * line as the second argument (PUC's luaD_hook "line"). */
+static void fire_line_hook(wb_lv *L, int line) {
+    if (L->in_hook || L->hook_fn.t == WB_LV_NIL || !(L->hook_mask & 4)) return;
+    if (line <= 0 || line == L->hook_lastline) return;
+    if (L->has_err) return;
+    int fi = L->nframes;
+    if (fi < 512) {
+        L->frames[fi] = NULL; L->cframes[fi] = 1;
+        L->fnames[fi] = "?";
+        L->nframes = fi + 1;
+    }
+    L->in_hook = 1;
+    L->hook_lastline = line;
+    wb_lv_value ev[2];
+    ev[0] = wb_lv_str("line");
+    ev[1] = wb_lv_integer(line);
+    wb_lv_value *out = NULL;
+    wb_lv_call_value(L, L->hook_fn, ev, 2, &out);
+    L->in_hook = 0;
+    if (L->nframes > fi) L->nframes = fi;
+}
+
 int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_lv_value **out) {
     *out = NULL;
     if (fn.t == WB_LV_CFUNCTION) {
@@ -1209,9 +1232,12 @@ int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int narg
     const char *save_chunk = L->chunkname;
     int save_line = L->curline;
     if (fn->src) { L->chunkname = fn->src; L->curline = fn->defline; }
+    int save_ll = L->hook_lastline;
+    L->hook_lastline = -1;                 /* a new function starts un-traced */
     int r = call_lua_results_inner(L, fn, args, nargs);
     L->cur_fn = save;
     L->chunkname = save_chunk;
+    L->hook_lastline = save_ll;
     /* curline is NOT restored: the line hook compares against it, and putting
      * the caller's line back makes its next statement fire a duplicate event */
     (void)save_line;
@@ -1471,6 +1497,10 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
     if (!e) return wb_lv_nil();
     int save = L->curline;
     L->curline = e->line;
+    /* PUC fires a line event whenever the VM moves to a new line, expressions
+     * included (db.lua's expected traces are per source line, not per
+     * statement); fire_line_hook ignores repeats. */
+    if (L->hook_mask & 4) fire_line_hook(L, e->line);
 
     switch (e->t) {
     case N_BLOCK: {

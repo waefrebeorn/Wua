@@ -962,3 +962,19 @@ Known gaps (documented, not fixed):
   so db.lua's trace tests (which assert on the exact line sequence) fail at
   the `assert(#l == 0)` inside its `test` helper.
 
+## 107: the line hook exists, its line numbers do not
+
+`sethook(f, "l")` now fires an event per line change, for expressions as well
+as statements, with the line as the second argument and one event per change
+(`hook_lastline`, reset per call). db.lua advances into its trace tests but
+still stops at `wrong trace!!`: for
+
+    if
+    math.sin(1)
+    then a=1 else a=2 end
+
+PUC emits 2,3,4,7 and Wua emits 1,4,12. The remaining work is parser line
+attribution for control-flow nodes: the block that owns the first statement
+carries the chunk's first (empty) line, and the condition and else-branch
+nodes report their parent's line instead of their own token.
+

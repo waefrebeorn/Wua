@@ -117,7 +117,7 @@ struct wb_lv {
     /* debug.sethook: bit 1 = call, 2 = return, 4 = line. Only "return" is
      * implemented; the hook sees a synthetic frame named after the function that
      * returned, so debug.getinfo(2).name works inside it. */
-    wb_lv_value hook_fn; int hook_mask; int in_hook;              /* function whose frame is executing     */
+    wb_lv_value hook_fn; int hook_mask; int in_hook; int hook_lastline;              /* function whose frame is executing     */
     /* operands of the expression being evaluated, for luaG's varinfo suffix
      * ("number has no integer representation (field 'huge')") */
     ex *cur_left, *cur_right; void *cur_env; int err_which;   /* env* */
