@@ -829,3 +829,19 @@ Measured against `tpack.lua` (now whole-file green). Divergences closed:
   end) and must lie in `[1, #s+1]`; a truncated subject raises
   `data string too short` instead of returning a short list.
 - **`packsize` is bounded by `INT_MAX`**: `format result too large`.
+
+## 81. table.unpack yields no values for an empty range; utf8 uses the byte length
+
+- **`table.unpack` returned one `nil` for an empty range.** Lua returns *no*
+  values: `select('#', table.unpack({}))` is 0, and a forwarded
+  `f(table.unpack(t))` must not gain an argument. This alone broke
+  `utf8.lua:43` (`utf8.char(table.unpack(t))` on the empty string) and every
+  similar forwarding idiom.
+- **The utf8 library measured strings with `strlen`.** `utf8.len("\0abc")` was 0
+  because the first byte is a NUL; `utf8.len`, `utf8.codepoint`, `utf8.offset`
+  and the `utf8.codes` state now use the string's stored length.
+- **`utf8.codes(s, lax)` passes the lax flag to its iterator.** Without it a
+  string holding raw 5/6-byte sequences raised `invalid UTF-8 code` inside the
+  iterator where Lua accepts them (`utf8.lua:75`).
+
+`utf8.lua` is whole-file green.

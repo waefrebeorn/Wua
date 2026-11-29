@@ -183,7 +183,10 @@ static wb_lv_value t_unpack(wb_lv *L, wb_lv_value *a, int n, void *ud) {
      * unpack(t, 0, math.maxinteger) or unpack(t, math.mininteger, math.maxinteger),
      * and the wrapped negative count made Wua return no values where Lua raises
      * "too many results" (sort.lua:48-52). */
-    if (j < i) return wb_lv_nil();                 /* empty range: no results */
+    /* An empty range yields NO values, not one nil: `select('#', table.unpack({}))`
+     * is 0 in Lua, and a forwarded `f(table.unpack(t))` must not gain an
+     * argument (utf8.lua:43). */
+    if (j < i) return wb_lv_multi_value(L, NULL, 0);
     uint64_t span = (uint64_t)j - (uint64_t)i;     /* count - 1, no overflow */
     if (span >= 4096u) { wb_lv_error(L, "too many results to unpack"); return wb_lv_nil(); }
     int cnt = (int)span + 1;
@@ -1271,7 +1274,7 @@ static wb_lv_value u_len(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 1 || a[0].t != WB_LV_STR) return wb_lv_nil();
     const unsigned char *s = (const unsigned char *)a[0].as.s;
-    size_t ls = strlen(a[0].as.s);
+    size_t ls = a[0].slen;
     int lax = (n >= 4) && wb_lv_truthy(a[3]);      /* nonstrict */
     int64_t i = u_posrelat((n >= 2) ? wb_lv_tointeger(a[1], NULL) : 1, ls);
     int64_t j = u_posrelat((n >= 3) ? wb_lv_tointeger(a[2], NULL) : (int64_t)ls, ls);
@@ -1349,7 +1352,7 @@ static wb_lv_value u_codepoint(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 1 || a[0].t != WB_LV_STR) return wb_lv_nil();
     const unsigned char *s = (const unsigned char *)a[0].as.s;
-    size_t ls = strlen(a[0].as.s);
+    size_t ls = a[0].slen;
     int lax = (n >= 4) && wb_lv_truthy(a[3]);      /* nonstrict */
     int64_t i = u_posrelat((n >= 2) ? wb_lv_tointeger(a[1], NULL) : 1, ls);
     int64_t j = u_posrelat((n >= 3) ? wb_lv_tointeger(a[2], NULL) : i, ls);
@@ -1387,7 +1390,7 @@ static wb_lv_value u_offset(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 2 || a[0].t != WB_LV_STR) return wb_lv_nil();
     const unsigned char *s = (const unsigned char *)a[0].as.s;
-    size_t ls = strlen(a[0].as.s);
+    size_t ls = a[0].slen;
     int64_t nreq = wb_lv_tointeger(a[1], NULL);
     int64_t i = u_posrelat((n >= 3) ? wb_lv_tointeger(a[2], NULL)
                                    : (nreq >= 0 ? 1 : (int64_t)ls + 1), ls);
@@ -1437,14 +1440,17 @@ static wb_lv_value u_offset(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     }
 }
 
-typedef struct { const char *s; size_t ls; int64_t pos; } ucodes_state;
+typedef struct { const char *s; size_t ls; int64_t pos; int lax; } ucodes_state;
 
 static wb_lv_value iter_ucodes(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)a; (void)n;
     ucodes_state *st = (ucodes_state *)ud;
     if (!st || st->pos >= (int64_t)st->ls) return wb_lv_nil();
     long cp;
-    int l = utf8_decode((const unsigned char *)st->s, st->ls, (size_t)st->pos, &cp);
+    /* utf8.codes(s, lax) passes the lax flag through to the iterator: without it
+     * a string with raw 5-byte sequences raised where Lua accepts them
+     * (utf8.lua:75). */
+    int l = utf8_decode_ex((const unsigned char *)st->s, st->ls, (size_t)st->pos, &cp, st->lax);
     /* utf8.codes must RAISE on a malformed byte (utf8.lua's errorcodes()
      * checks "ab\xFF" and "\u{110000}"); skipping the byte silently made the
      * loop finish normally. */
@@ -1460,7 +1466,8 @@ static wb_lv_value u_codes(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 1 || a[0].t != WB_LV_STR) return wb_lv_nil();
     ucodes_state *st = (ucodes_state *)calloc(1, sizeof *st);
-    st->s = a[0].as.s; st->ls = strlen(a[0].as.s); st->pos = 0;
+    st->s = a[0].as.s; st->ls = a[0].slen; st->pos = 0;
+    st->lax = (n >= 2) && wb_lv_truthy(a[1]);
     wb_lv_value it; it.t = WB_LV_CFUNCTION; it.as.cf.f = iter_ucodes; it.as.cf.ud = st;
     return wb_lv_multi_value(L, (wb_lv_value[]){ it, a[0], wb_lv_integer(0) }, 3);
 }
