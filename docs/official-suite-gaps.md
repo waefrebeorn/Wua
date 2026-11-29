@@ -372,3 +372,23 @@ to 261 and closure.lua sits at 193 until the value-stack work lands.
 
 Measured: `load('return a', nil, nil, {a=7})()` reads 7, `load('b=5', nil, nil,
 c)` writes `c.b` and leaves `_G.b` nil, and locals.lua advances 75 -> 148.
+
+
+## The extra pop that unrooted every enclosing local
+
+The per-iteration fix above left `N_FORNUM`'s original trailing `env_pop(L)` in
+place, so every numeric `for` loop popped one scope too many -- and that pop hit
+the *enclosing* scope. Chunk-level locals stopped being GC roots the moment any
+`for` loop had run, which is why weak tables silently stopped being swept after
+a loop and a `{}` key inserted in a loop body survived every collection:
+
+    local A = {}; setmetatable(A, {__mode='k'})
+    for i=1,10 do A[{}] = i end
+    collectgarbage()
+    -- before: 10 entries survive, and [gc] debug showed weak=0 (A never marked)
+    -- now:    0 entries survive
+
+With that pop removed, gc.lua's weak-table sections pass again (314) *and* the
+loop leak stays fixed, so both halves of the scope work are in place. Measured
+with a temporary `[gc] epoch/tables/weak/dropped` trace, since "the keys survive"
+has three plausible causes and only the trace distinguishes them.

@@ -1015,8 +1015,13 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
              * a complete root set. This is what lets a weak table lose its
              * entries without an explicit collectgarbage(). */
             wb_lv_gc_maybe(L);
+            int sp0 = L->sp;          /* the value stack is the return channel:
+                * a statement's own temporaries are dead once it finishes, but
+                * a `return` must keep what it pushed -- so the reset below runs
+                * only after the return check. */
             wb_lv_value r = exec(L, e->list[i], be, &wr);
             if (wr) { *was_return = 1; L->curline = save; return r; }
+            L->sp = sp0;
             if (L->has_err) { L->curline = save; return wb_lv_nil(); }
             if (L->has_goto) {
                 /* A goto whose label is in THIS block jumps; anything else
@@ -1273,7 +1278,9 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
                 if (L->has_goto) { if (L->goto_label == NULL) L->has_goto = 0; break; }
             }
         }
-        env_pop(L);
+        /* each iteration popped its own scope: no trailing pop, or the
+         * ENCLOSING scope is removed and every local of the enclosing block
+         * silently stops being a GC root (weak tables then stop being swept). */
         L->curline = save;
         return wb_lv_nil();
     }
