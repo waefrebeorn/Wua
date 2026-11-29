@@ -25,6 +25,11 @@ static int64_t check_int(wb_lv *L, wb_lv_value v, const char *who, int n) {
  * common case. */
 static int has_meta_t(wb_lv_table *t) { return t && t->meta; }
 
+/* Dispatch through the metamethods whenever a metatable is present, raw memory
+ * otherwise. Deliberately unconditional: filtering by raw presence (Lua's own
+ * rule that __newindex only fires for absent keys) made table.remove on a proxy
+ * silently fail to clear the backing table, and the callers here are library
+ * operations, not user assignments -- they want the proxy's view either way. */
 static wb_lv_value tgeti(wb_lv *L, wb_lv_table *t, int64_t i) {
     wb_lv_value k; k.t = WB_LV_INT; k.as.i = i;
     if (!has_meta_t(t)) return wb_lv_table_get(L, t, k);

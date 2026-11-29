@@ -446,3 +446,13 @@ nextvar.lua: 456 -> 488.
     path otherwise.
 
 nextvar.lua: 488 -> 519 through the proxy section.
+
+
+A note on the proxy helpers: they dispatch **unconditionally** when a metatable is
+present. Lua's own rule is narrower (`__index` only for an absent key,
+`__newindex` only when the table does not already hold the key), and applying
+that rule here made `table.remove` on an all-virtual proxy silently fail to clear
+the backing table (`#t` stayed 10 where nextvar.lua:500 wants 2). These helpers
+serve library operations, not user assignments, so they take the proxy's view
+either way; the cost is visible at nextvar.lua:519, which counts `__newindex`
+calls and sees more than the 10 real inserts.
