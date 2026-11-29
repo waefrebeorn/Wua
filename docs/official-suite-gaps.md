@@ -1796,3 +1796,40 @@ Wua's coroutines are OS fibers, so the chain simply does not recurse on the C
 stack. Making the file pass would mean adding an artificial depth limit to a path
 that works; that is not parity, it is copying a limitation. Left as divergent.
 
+## 154: state after the hook and matcher work, with the ground truth for db.lua
+
+Sweep on the current engine: PASS 21 / 31. Fails, with the line each file stops at:
+
+    big        :56   PUC-identical (attempt to yield from outside a coroutine)
+    calls      :405  needs an upvalue cell for debug.setupvalue  (item 122)
+    closure    :266  needs upvaluejoin cells                    (item 122)
+    coroutine  :218  closure created before a shadowing `local` (item 122)
+    cstack     :108  DIVERGENT: our fibers close a 1000-chain PUC cannot (item 153)
+    db         :25   expression-continuation line events        (below)
+    errors     :30   error-message wording (upvalue vs local, and 2 stale names)
+    files      :220  mark-phase root omission                    (item 126)
+    gc         :463  count cannot see strings                    (item 138)
+    goto       :203  cells per declaration                       (item 122)
+
+db.lua's `test` function refused every instrumentation I tried (a print at its top
+never fired), so I reproduced its chunk by hand instead. The exact case is i=j=1:
+
+    local s = [[
+     local b = {10}
+     a = b[1] X + Y b[1]
+     b = 4
+    ]]                        with X = Y = "\n"
+
+    lua54ref: 1,3,4,3,4,5      wua: 1,2,5,6
+
+So the reference reports the statement's start line 3, the continuation line 4,
+then 3 and 4 again (the second operand) -- one event per line the VM crosses. We
+report the `local` line twice-ish and then the assignment at its LAST line (5).
+Two things to fix, in this order:
+
+  1. the assignment statement's reported line is its last line, not its first;
+  2. sub-expressions on a different line from their statement must fire too.
+
+Both are in the statement/expression hook path; the ground truth above is what to
+test against.
+
