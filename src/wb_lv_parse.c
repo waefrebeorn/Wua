@@ -110,11 +110,27 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method);
  * enclosing block (forward labels resolve when the scope closes). Scopes are
  * function-local (labels do not cross functions). */
 
+/* A label stays visible only while its block is on the entry chain: siblings are
+ * gone, enclosing blocks are live (goto.lua:17 rejects ::l1:: do ::l1:: end,
+ * :77 reuses a name in a sibling block). */
+static int label_visible(parser *P, int id) {
+    for (int i = 0; i < P->nblkstk; i++) if (P->blkstk[i] == id) return 1;
+    return 0;
+}
+
 static void p_label(parser *P, const char *name, int line) {
-    /* NOTE: PUC rejects a label repeated in the same block, but Wua's block
-     * identity (P->blk) does not yet match PUC's visibility rules: enabling this
-     * rejects legal programs (goto.lua:77 reuses a name in a nested block), so
-     * the record keeps the line and the check stays off (docs item 112). */
+    /* a label whose block is still on the entry chain is a duplicate, and PUC
+     * names the line of the first definition (errors.lua:78, goto.lua:17) */
+    for (int i = 0; i < P->nlabel; i++)
+        if (!strcmp(P->label[i], name) && label_visible(P, P->lblk[i])) {
+            char m[200];
+            snprintf(m, sizeof m, "label '%s' already defined on line %d", name, P->lline[i]);
+            int svline = P->line;
+            P->line = line;
+            wb_lv_perr(P, m);
+            P->line = svline;
+            return;
+        }
     if (P->nlabel >= P->clabel) {
         int nc = P->clabel ? P->clabel * 2 : 8;
         P->label = (const char **)realloc(P->label, (size_t)nc * sizeof(char *));
@@ -124,7 +140,7 @@ static void p_label(parser *P, const char *name, int line) {
         P->clabel = nc;
     }
     P->label[P->nlabel] = name; P->ldep[P->nlabel] = P->depth;
-    P->lline[P->nlabel] = line; P->lblk[P->nlabel] = P->blk; P->nlabel++;
+    P->lline[P->nlabel] = line; P->lblk[P->nlabel] = P->blkid; P->nlabel++;
 }
 
 static void p_goto(parser *P, const char *name) {
@@ -860,7 +876,13 @@ static ex *parse_stmt(parser *P) {
 
 static ex *parse_block_impl(parser *P, int until, int *matched) {
     int nconst0 = P->nconst;
-    P->blk++;
+    P->blk++; P->blkid++;
+    if (P->nblkstk >= P->cblkstk) {
+        int nc = P->cblkstk ? P->cblkstk * 2 : 16;
+        int *nv = (int *)realloc(P->blkstk, (size_t)nc * sizeof(int));
+        if (nv) { P->blkstk = nv; P->cblkstk = nc; }
+    }
+    if (P->nblkstk < P->cblkstk) P->blkstk[P->nblkstk++] = P->blkid;
     ex *b = espawn(P->pl);
     if (!b) { perr_here(P, "out of AST pool"); return NULL; }
     b->t = N_BLOCK; b->line = P->cur.line; b->op = 0;   /* op==1 marks a jump target */
@@ -882,6 +904,7 @@ static ex *parse_block_impl(parser *P, int until, int *matched) {
     }
     b->list = stmts; b->nlist = ns;
     P->blk--;
+    if (P->nblkstk > 0) P->nblkstk--;
     P->nconst = nconst0;          /* leaving a block ends its locals (shadowing) */
     return b;
 }

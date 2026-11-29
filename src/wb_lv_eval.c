@@ -912,7 +912,16 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
         }
     }
     if (getenv("WUA_TRACE")) fprintf(stderr, "CALLNIL fn type=%d at %s:%d\n", (int)fn.t, L->chunkname ? L->chunkname : "?", L->curline);
-    wb_lv_error(L, "attempt to call a %s value (line %d)", wb_lv_type_name(fn.t), L->curline);
+    /* PUC names the variable when it can: "attempt to call a number value
+     * (global 'bbbb')" -- errors.lua checks for the name */
+    {
+        const char *vn = L->pending_name;
+        if (vn && *vn) {
+            const char *kind = L->pending_what ? L->pending_what : "global";
+            wb_lv_error(L, "attempt to call a %s value (%s '%s')", wb_lv_type_name(fn.t), kind, vn);
+        }
+        wb_lv_error(L, "attempt to call a %s value (line %d)", wb_lv_type_name(fn.t), L->curline);
+    }
     return 0;
 }
 

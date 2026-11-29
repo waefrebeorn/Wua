@@ -228,6 +228,8 @@ typedef struct {
     const char *src; size_t len, p; int line;   /* len: source may hold NULs */
     tok cur;
     int endline;                     /* line of the last consumed 'end'      */
+    int blkid;                       /* monotonic block identity (labels)    */
+    int *blkstk; int nblkstk, cblkstk;   /* active block ids (visibility)     */
     wb_lv *L; pool *pl; int err;
     int depth;
     int loop_depth;                /* enclosing loop count (break validity)  */

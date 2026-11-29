@@ -1066,3 +1066,23 @@ Remaining blocker in calls.lua: `debug.getupvalue(x, 2) == '_ENV'`. Wua models
 a closure's upvalues as its defining environment, not as a list, so there is
 nothing to enumerate in the order PUC reports.
 
+## 116: label visibility is per entry chain; arithmetic errors still lack varinfo
+
+A label is a duplicate only while its block is on the current entry chain, so
+`::l1:: do ::l1:: end` is rejected while a sibling block may reuse the name
+(goto.lua:17 vs :77). Block identity is a monotonic id (`P->blkid`) — not
+`P->blk`, which is the nesting DEPTH and is decremented on exit, so siblings
+share it. The id stack must be reset per function body and restored after;
+without that, an inner function's blocks stay "visible" and goto.lua dies with
+an access violation.
+
+Call errors carry the call site's name again: "attempt to call a number value
+(global 'bbbb')", "(local 't')", "(method 'f')".
+
+Blocker in errors.lua:30: "attempt to perform arithmetic on a nil value
+(field 'x')". Adding the same varinfo there CRASHES goto.lua — `pending_name`
+can point at a value the arena has since reused, and the arithmetic path is
+taken far more often than the call path. The name must be interned (or copied
+into an L-owned buffer) at the point it is recorded, before the arithmetic
+message can use it.
+
