@@ -766,3 +766,19 @@ pm.lua now **passes** (rc=0, "OK").
     "'__tostring' must return a string" (strings.lua:253).
 
 strings.lua: 176 -> the %a/%A block.
+
+88. **`string.format` handed any specification to `snprintf`.** lstrlib validates
+    it first: a specification longer than ~20 characters is "invalid format (too
+    long)", each conversion admits only its own flags (`d`/`i` take `-+0 `, `s`
+    takes `-` plus a precision, `c`/`p` take `-` and no precision), a width cannot
+    start with `0`, an unknown conversion (`%t`, `%F`) raises "invalid conversion
+    specification", `%q` takes no modifiers at all, and a missing argument is
+    "no value" rather than nil (strings.lua:371-385).
+89. **`table.concat` moved a C string, not bytes.** A separator or element holding
+    NULs was cut, and the result was rebuilt with `wb_lv_str` (strlen), so
+    `table.concat({'\0'}, '.\0.')` lost everything after the first NUL.
+90. **`table.concat`'s loop incremented the key.** `for (k=i; k<=j; k++)` wraps at
+    maxinteger, so `table.concat(t, "-", maxinteger-1, maxinteger)` walked into
+    mininteger and errored on a missing element. The loop counts items now.
+
+strings.lua: 194 -> 436 (the locale block).

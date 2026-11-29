@@ -511,7 +511,7 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
         while (i < fl && sp < 60 && (isdigit((unsigned char)fmt[i]) || fmt[i] == '*')) {
             if (fmt[i] == '*') {
                 i++;
-                if (arg >= n) { free(buf); return wb_lv_nil(); }
+                if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
                 int w = (int)wb_lv_tointeger(a[arg++], NULL);
                 char wb[24]; snprintf(wb, sizeof wb, "%d", w);
                 for (char *q = wb; *q && sp < 60; q++) spec[sp++] = *q;
@@ -522,7 +522,7 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
             while (i < fl && sp < 60 && (isdigit((unsigned char)fmt[i]) || fmt[i] == '*')) {
                 if (fmt[i] == '*') {
                     i++;
-                    if (arg >= n) { free(buf); return wb_lv_nil(); }
+                    if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
                     int w = (int)wb_lv_tointeger(a[arg++], NULL);
                     char wb[24]; snprintf(wb, sizeof wb, "%d", w);
                     for (char *q = wb; *q && sp < 60; q++) spec[sp++] = *q;
@@ -532,11 +532,66 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
         char conv = (i < fl) ? fmt[i] : 0;
         if (sp < 62) spec[sp++] = conv;   /* the conversion char IS part of the spec */
         spec[sp] = 0;
+        /* lstrlib validates the specification instead of handing it to snprintf:
+         * a width longer than two digits, a flag the conversion does not accept,
+         * a precision on %c/%s/%p, or an unknown conversion is an ERROR. Without
+         * this, "%100.3d" formatted happily and "%t" printed garbage. */
+        if (sp >= 22) {
+            wb_lv_error(L, "invalid format (too long)");
+            free(buf);
+            return wb_lv_nil();
+        }
+        {
+            const char *okflags = NULL;
+            int prec_ok = 0;
+            switch (conv) {
+            case 'a': case 'A': case 'e': case 'E': case 'f': case 'g': case 'G':
+                okflags = "-+#0 "; prec_ok = 1; break;
+            case 'o': case 'x': case 'X': okflags = "-#0"; prec_ok = 1; break;
+            case 'd': case 'i': okflags = "-+0 "; prec_ok = 1; break;
+            case 'u': okflags = "-0"; prec_ok = 1; break;
+            case 's': okflags = "-"; prec_ok = 1; break;   /* %s takes a precision */
+            case 'c': case 'p': okflags = "-"; prec_ok = 0; break;
+            case 'q': okflags = ""; prec_ok = 0; break;
+            default: okflags = NULL; break;
+            }
+            /* %q takes no modifiers at all: "%10q" is an error, not a padded
+             * literal (strings.lua:384) */
+            if (conv == 'q' && sp > 2) {
+                wb_lv_error(L, "specifier '%%q' cannot have modifiers");
+                free(buf);
+                return wb_lv_nil();
+            }
+            if (!okflags) {
+                wb_lv_error(L, "invalid conversion specification: '%s'", spec);
+                free(buf);
+                return wb_lv_nil();
+            }
+            const char *q = spec + 1;
+            q += strspn(q, okflags);
+            if (*q != '0') {
+                if (isdigit((unsigned char)*q)) q++;
+                if (isdigit((unsigned char)*q)) q++;
+                if (*q == '.') {
+                    q++;
+                    if (prec_ok) {
+                        if (isdigit((unsigned char)*q)) q++;
+                        if (isdigit((unsigned char)*q)) q++;
+                    }
+                }
+            }
+            if (!isalpha((unsigned char)*q)) {
+                if (conv == 'q') wb_lv_error(L, "specifier '%%q' cannot have modifiers");
+                else wb_lv_error(L, "invalid conversion specification: '%s'", spec);
+                free(buf);
+                return wb_lv_nil();
+            }
+        }
         char tmp[512];
         switch (conv) {
         case 'd': case 'i':
         case 'u': case 'o': case 'x': case 'X': {
-            if (arg >= n) { free(buf); return wb_lv_nil(); }
+            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
             wb_lv_value av = a[arg++];
             int ok = 0;
             int64_t v = wb_lv_tointeger(av, &ok);
@@ -565,13 +620,13 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
             break;
         }
         case 'c': {
-            if (arg >= n) { free(buf); return wb_lv_nil(); }
+            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
             int v = (int)wb_lv_tointeger(a[arg++], NULL);
             snprintf(tmp, sizeof tmp, spec, v);
             break;
         }
         case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': {
-            if (arg >= n) { free(buf); return wb_lv_nil(); }
+            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
             double v = wb_lv_tonumber(a[arg++], NULL);
             snprintf(tmp, sizeof tmp, spec, v);
             /* Lua prints %a with no precision as the SHORTEST form: 1.0 is
@@ -592,7 +647,7 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
             break;
         }
         case 's': {
-            if (arg >= n) { free(buf); return wb_lv_nil(); }
+            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
             wb_lv_value sv = a[arg++];
             wb_lv_table *sm = (sv.t == WB_LV_STR) ? L->string_meta : wb_lv_getmetatable(L, sv);
             if (sm) {
@@ -643,7 +698,7 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
             }
         }
         case 'q': {
-            if (arg >= n) { free(buf); return wb_lv_nil(); }
+            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
             {
                 wb_lv_value qv = a[arg++];
                 char lit[64];
@@ -681,7 +736,7 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
         case 'p': {
             /* %p: collectable values format as their address, everything else
              * (numbers, booleans, nil) as "(null)" (strings.lua:165). */
-            if (arg >= n) { free(buf); return wb_lv_nil(); }
+            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
             wb_lv_value v = a[arg++];
             const void *pp = NULL;
             switch (v.t) {

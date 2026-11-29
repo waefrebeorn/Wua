@@ -137,24 +137,34 @@ static wb_lv_value t_concat(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 1 || a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'concat' (table expected)"); return wb_lv_nil(); }
     const char *sep = (n >= 2 && a[1].t == WB_LV_STR) ? a[1].as.s : "";
+    size_t sepl = (n >= 2 && a[1].t == WB_LV_STR) ? a[1].slen : 0;   /* NUL-bearing
+        * separators are legal: table.concat({'\0'}, '.\0.') keeps every byte
+        * (strings.lua:397) */
     int64_t i = (n >= 3) ? check_int(L, a[2], "concat", 3) : 1;
     int64_t j = (n >= 4) ? check_int(L, a[3], "concat", 4) : tlen(L, a[0]);
     char *buf = NULL; size_t len = 0, cap = 0;
-    for (int64_t k = i; k <= j; k++) {
+    /* count the items instead of incrementing the key: `k++` wraps at maxinteger
+     * and the loop then never ends (table.concat(t, "-", maxinteger-1,
+     * maxinteger) errored on index mininteger, strings.lua:408). */
+    uint64_t span = (i <= j) ? ((uint64_t)j - (uint64_t)i) : 0;
+    for (uint64_t c = 0; i <= j && c <= span; c++) {
+        int64_t k = (int64_t)((uint64_t)i + c);
         wb_lv_value v = tgeti(L, a[0].as.tab, k);
         if (v.t != WB_LV_STR && v.t != WB_LV_INT && v.t != WB_LV_NUM) {
             free(buf);
             wb_lv_error(L, "invalid value (at index %lld) in table for 'concat'", (long long)k);
             return wb_lv_nil();
         }
-        const char *s = wb_lv_tostring_intern(L, v);
-        size_t sl = strlen(s);
-        if (len + sl + strlen(sep) + 1 > cap) { cap = cap * 2 + sl + strlen(sep) + 1; buf = (char *)realloc(buf, cap); }
-        memcpy(buf + len, s, sl); len += sl;
-        if (k < j) { size_t sepl = strlen(sep); memcpy(buf + len, sep, sepl); len += sepl; }
+        const char *sv = wb_lv_tostring_intern(L, v);
+        size_t sl = (v.t == WB_LV_STR) ? v.slen : strlen(sv);
+        if (len + sl + sepl + 1 > cap) { cap = cap * 2 + sl + sepl + 1; buf = (char *)realloc(buf, cap); }
+        memcpy(buf + len, sv, sl); len += sl;
+        if (c < span) { memcpy(buf + len, sep, sepl); len += sepl; }
     }
     if (buf) buf[len] = 0;
-    wb_lv_value r = wb_lv_str(wb_lv_intern(L, buf ? buf : "", len));
+    /* keep the byte count: wb_lv_str would recompute it with strlen and cut the
+     * result at the first NUL */
+    wb_lv_value r = wb_lv_strl(wb_lv_intern(L, buf ? buf : "", len), len);
     free(buf);
     return r;
 }
