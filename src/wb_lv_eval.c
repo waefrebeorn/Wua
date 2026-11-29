@@ -983,6 +983,13 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
         wb_lv_value r; r.t = WB_LV_FUNCTION; r.as.fn = fn;
         return r;
     }
+    case N_VARARG:
+        /* `...` in a position that wants ONE value takes its first argument:
+         * t[...] as an index, f(..., 1), `local x = ...`. Without this case the
+         * default branch called exec() -> eval() again and the depth guard fired
+         * with "expression nested too deeply" for `t[...]` (vararg.lua:48). */
+        if (L->nva <= 0) return wb_lv_nil();
+        return L->va[0];
     default:
         /* statements and calls reach here only when used as expressions */
         return exec(L, e, en, &(int){0});

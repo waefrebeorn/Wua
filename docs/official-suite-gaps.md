@@ -845,3 +845,14 @@ Measured against `tpack.lua` (now whole-file green). Divergences closed:
   iterator where Lua accepts them (`utf8.lua:75`).
 
 `utf8.lua` is whole-file green.
+
+## 82. `...` in a single-value position
+
+`eval_impl` had no `N_VARARG` case, so it fell into the `default:` branch that
+calls `exec()`, which re-enters `eval()` — the same node forever. The depth
+guard then reported `expression nested too deeply (limit 2000)` for
+`t[...]`, which is simply a vararg used as an index (`vararg.lua:48`).
+
+Lua adjusts a non-final `...` to one value: `t[...]` keys on the first
+argument, `local x = ...` binds the first. The case now returns `L->va[0]`
+(or nil when no arguments were passed).
