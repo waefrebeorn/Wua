@@ -93,6 +93,21 @@ static int cur_blk(parser *P) {
     return P->nblkstk ? P->blkstk[P->nblkstk - 1] : P->blkid;
 }
 
+/* the SCOPED local stack: pushed per declaration, popped at block exit, so a
+ * name resolves exactly as Lua does at that point. (The goto analysis above
+ * deliberately uses a list that never rewinds; this one must.) */
+static void scope_push(parser *P, const char *nm) {
+    if (P->nsc >= P->csc) {
+        int nc = P->csc ? P->csc * 2 : 32;
+        const char **nn = (const char **)realloc(P->scname, (size_t)nc * sizeof(*nn));
+        int *nb = (int *)realloc(P->scblk, (size_t)nc * sizeof(*nb));
+        int *nf = (int *)realloc(P->scfn, (size_t)nc * sizeof(*nf));
+        if (!nn || !nb || !nf) return;
+        P->scname = nn; P->scblk = nb; P->scfn = nf; P->csc = nc;
+    }
+    P->scname[P->nsc] = nm; P->scblk[P->nsc] = cur_blk(P); P->scfn[P->nsc] = P->fnid; P->nsc++;
+}
+
 static void push_local(parser *P, const char *nm, int attr) {
     if (P->nconst >= P->cconst) {
         int nc = P->cconst ? P->cconst * 2 : 32;
@@ -104,6 +119,7 @@ static void push_local(parser *P, const char *nm, int attr) {
     }
     P->cname[P->nconst] = nm; P->cdep[P->nconst] = P->blk; P->cflag[P->nconst] = attr;
     P->vblk[P->nconst] = cur_blk(P);
+    scope_push(P, nm);
     /* this list never rewinds, so a goto can compare against it across blocks */
     if (P->nall >= P->call) {
         int na = P->call ? P->call * 2 : 32;
@@ -429,11 +445,51 @@ static void al_walk(parser *P, ex *e, int **v, int *n, int *cap) {
     }
 }
 
+/* ---- upvalue discovery ---------------------------------------------------
+ * A name reference is resolved as it is parsed: bound by a local of THIS
+ * function (nothing to do), bound by a local of an enclosing one (an upvalue
+ * here and in every function in between, as PUC propagates it), or unbound
+ * (a global, reached through _ENV, which becomes an upvalue too). The order is
+ * first use, which is the order Lua reports from debug.getupvalue.
+ */
+static void up_add(parser *P, int f, const char *nm) {
+    if (f < 0 || f >= P->nups) return;
+    struct uplist *u = &P->ups[f];
+    for (int i = 0; i < u->n; i++) if (!strcmp(u->names[i], nm)) return;
+    if (u->n >= u->cap) {
+        int nc = u->cap ? u->cap * 2 : 4;
+        const char **nv = (const char **)realloc(u->names, (size_t)nc * sizeof(*nv));
+        if (!nv) return;
+        u->names = nv; u->cap = nc;
+    }
+    u->names[u->n++] = nm;
+}
+
+static void note_name(parser *P, const char *nm) {
+    int owner = -1;
+    for (int i = P->nsc - 1; i >= 0; i--)
+        if (!strcmp(P->scname[i], nm)) { owner = P->scfn[i]; break; }
+    if (owner == P->fnid) return;                       /* a local of this one */
+    if (owner < 0) {                                    /* unbound: a global */
+        for (int f = 0; f <= P->fnid; f++) up_add(P, f, "_ENV");
+        return;
+    }
+    for (int f = owner + 1; f <= P->fnid; f++) up_add(P, f, nm);
+}
+
 static ex *parse_funcbody(parser *P, const char *name, int is_method) {
     int line = P->cur.line;
     ex *f = espawn(P->pl);
     if (!f) { perr_here(P, "out of AST pool"); return NULL; }
     f->t = N_FUNC; f->name = name; f->line = line; f->is_method = is_method;
+    if (P->nups >= P->cups) {
+        int nc = P->cups ? P->cups * 2 : 8;
+        struct uplist *nv = (struct uplist *)realloc(P->ups, (size_t)nc * sizeof(*nv));
+        if (nv) { P->ups = nv; memset(P->ups + P->cups, 0, (size_t)(nc - P->cups) * sizeof(*nv)); P->cups = nc; }
+    }
+    int myfn = P->nups < P->cups ? P->nups++ : -1;
+    int save_fnid = P->fnid;
+    if (myfn >= 0) P->fnid = myfn;
     expect(P, '(', "'(' expected");
     const char **params = NULL; int np = 0, cap = 0;
     if (is_method) {
@@ -462,6 +518,8 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method) {
     }
     expect(P, ')', "')' expected");
     f->names = params; f->nlist = np;
+    int save_nsc = P->nsc;
+    for (int i = 0; i < np; i++) scope_push(P, params[i]);
     /* labels/gotos are function-local: save the enclosing scope, give this
      * function a fresh one, and validate+free it when the body closes */
     const char **sL = P->label; int *sD = P->ldep; int *sLL = P->lline; int *sBK = P->lblk; int sN = P->nlabel, sC = P->clabel;
@@ -493,6 +551,15 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method) {
     P->label = sL; P->ldep = sD; P->lline = sLL; P->lblk = sBK; P->nlabel = sN; P->clabel = sC;
     P->gotol = sG; P->gdep = sGD; P->gres = sGR; P->ngoto = sGN; P->cgoto = sGC;
     P->gline = sGL; P->gidx = sGI; P->gseq = sGS;
+    P->nsc = save_nsc;                 /* the parameters go out of scope */
+    P->fnid = save_fnid;
+    if (myfn >= 0) {                   /* the body's upvalues belong to f */
+        struct uplist *u = &P->ups[myfn];
+        f->nup = u->n;
+        f->upname = u->n ? (const char **)wb_lv_arena_alloc(P->L, (size_t)u->n * sizeof(char *)) : NULL;
+        for (int i = 0; i < u->n; i++) ((const char **)f->upname)[i] = u->names[i];
+        free(u->names); u->names = NULL; u->n = u->cap = 0;
+    }
     return f;
 }
 
@@ -534,6 +601,7 @@ static ex *parse_prefix(parser *P) {
         e = espawn(P->pl);
         if (!e) { perr_here(P, "out of AST pool"); return NULL; }
         e->t = N_NAME; e->name = P->cur.str; e->line = line;
+        note_name(P, e->name);
         wb_lv_next_tok(P);
     } else {
         e = parse_simple(P);

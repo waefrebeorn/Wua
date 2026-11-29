@@ -1156,3 +1156,23 @@ Label rules that followed from goto.lua:
 - the block-end test needs the token AFTER the label, so it is computed after
   the closing '::' is consumed, not while the parser still sits on the name.
 
+## 121: upvalues are discovered at parse time
+
+Wua resolves names through an environment chain at run time, so a closure had
+no upvalue list to report. The parser now keeps a SCOPED local stack (pushed per
+declaration, popped when its block closes -- the goto analysis deliberately uses
+a different list that never rewinds) and classifies every name reference as it
+is parsed: bound here (nothing), bound by an enclosing function (an upvalue of
+this function and of every function in between, as PUC propagates), or unbound
+(a global, reached through _ENV, which is an upvalue too). The order is first
+use, which is the order Lua reports.
+
+debug.getupvalue/setupvalue read that list; debug.upvalueid gives one identity
+per (scope, name), which in this model is exactly one cell per variable, so two
+closures sharing a variable compare equal and a different variable does not.
+debug.upvaluejoin stays a stub: it would need real cells, and pretending
+otherwise would be a lie.
+
+A chunk's single upvalue is _ENV (locals.lua:75), and the _ENV value an env
+holds is the env's own table when the scope was built for a table (locals.lua:82).
+

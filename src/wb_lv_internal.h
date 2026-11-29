@@ -49,6 +49,7 @@ typedef struct ex {
     const char *label;               /* goto / label name                    */
     int is_method;
     int endline;                     /* N_FUNC: line of the closing 'end'     */
+    const char **upname; int nup;    /* N_FUNC: upvalues, in first-use order  */
     int *activelines; int nactivelines;   /* N_FUNC: lines that hold code      */
 } ex;
 
@@ -86,7 +87,11 @@ struct wb_lv {
     struct istr **buckets; size_t nbuckets;
     wb_lv_table *globals;
     wb_lv_table *string_meta;        /* metatable for the string type        */
-    wb_lv_table *type_meta[8];       /* per-TYPE metatables (debug.setmetatable) */
+    wb_lv_table *type_meta[8];
+    /* identity cells for debug.upvalueid: one table per (scope, name), so two
+     * closures sharing a variable report the same id, as Lua's cells do */
+    struct wb_lv_upid { const void *scope; const char *nm; wb_lv_table *t; } *upids;
+    int nupids, cupids;       /* per-TYPE metatables (debug.setmetatable) */
     wb_lv_table *nil_local;          /* sentinel standing for a local whose value is nil */
     char err[512]; int has_err;
     int has_err_obj;                /* error() raised a value, not a string */
@@ -228,11 +233,15 @@ typedef struct {
     const char *src; size_t len, p; int line;   /* len: source may hold NULs */
     tok cur;
     int endline;                     /* line of the last consumed 'end'      */
+    const char **upname; int nup;    /* a function node's upvalues, first-use */
     int blkid;                       /* monotonic block identity (labels)    */
     int *blkstk; int nblkstk, cblkstk;   /* active block ids (visibility)     */
     int *gidx;                       /* locals declared when a goto saw it   */
     int *vblk;                       /* block identity of each local         */
-    const char **allname; int *allblk; int nall, call;   /* every local, ever  */
+    const char **allname; int *allblk; int *allfn; int nall, call;  /* every local, ever */
+    int fnid;                        /* which function we are parsing        */
+    struct uplist { const char **names; int n, cap; } *ups; int nups, cups;
+    const char **scname; int *scblk; int *scfn; int nsc, csc;  /* scoped locals */
     int *gseq;                       /* locals declared when a goto ran      */
     wb_lv *L; pool *pl; int err;
     int depth;
@@ -289,6 +298,7 @@ struct wb_lv_func {
     int *activelines; int nactivelines;   /* lines of code inside the function */
     const char *src;           /* chunk name where this function was defined */
     const char *rawname;       /* getinfo().source: the name exactly as given */
+    const char **upname; int nup;   /* upvalues in first-use order (PUC's order) */
     env *defining;
     int nparams;               /* number of param names                      */
     const char **params;

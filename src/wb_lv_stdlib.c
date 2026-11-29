@@ -1511,34 +1511,101 @@ static wb_lv_value d_setmetatable(wb_lv *L, wb_lv_value *a, int n, void *ud) {
  * chunk's `_ENV`, which is the only upvalue a top-level function has in Lua 5.4.
  * locals.lua checks exactly that (`getenv(load"a=3") == _G`). Anything else
  * honestly reports "no upvalue" (nil) instead of inventing a name. */
+/* the scope's _ENV, as this closure captured it */
+static wb_lv_value captured_env(wb_lv *L, wb_lv_func *fn) {
+    for (env *c = fn->defining; c; c = c->parent) {
+        wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str("_ENV"));
+        if (r.t == WB_LV_TABLE) return r;
+        /* a scope built by wb_lv_env_for_table IS its environment: the table is
+         * the _ENV the chunk was loaded with (locals.lua:82) */
+        if (c->custom_env && c->t) { wb_lv_value t; t.t = WB_LV_TABLE; t.as.tab = c->t; return t; }
+    }
+    wb_lv_value g; g.t = WB_LV_TABLE; g.as.tab = L->globals; return g;
+}
+
+/* the value an upvalue currently holds: looked up in the closure's scope */
+static wb_lv_value upvalue_value(wb_lv *L, wb_lv_func *fn, const char *nm) {
+    if (!strcmp(nm, "_ENV")) return captured_env(L, fn);
+    for (env *c = fn->defining; c; c = c->parent) {
+        wb_lv_value v = wb_lv_table_get(L, c->t, wb_lv_str(nm));
+        if (v.t != WB_LV_NIL && v.as.tab != L->nil_local) return v;
+    }
+    return wb_lv_nil();
+}
+
+static wb_lv_table *upvalue_cell(wb_lv *L, const void *scope, const char *nm) {
+    for (int i = 0; i < L->nupids; i++)
+        if (L->upids[i].scope == scope && !strcmp(L->upids[i].nm, nm)) return L->upids[i].t;
+    if (L->nupids >= L->cupids) {
+        int nc = L->cupids ? L->cupids * 2 : 16;
+        struct wb_lv_upid *nv = (struct wb_lv_upid *)realloc(L->upids, (size_t)nc * sizeof(*nv));
+        if (!nv) return NULL;
+        L->upids = nv; L->cupids = nc;
+    }
+    wb_lv_table *t = wb_lv_table_new(L, 0, 0);
+    L->upids[L->nupids].scope = scope; L->upids[L->nupids].nm = nm;
+    L->upids[L->nupids].t = t; L->nupids++;
+    return t;
+}
+
+/* debug.getupvalue(f, n): (name, value) for the function's nth upvalue, in
+ * first-use order, as recorded by the parser (NULL past the end). */
 static wb_lv_value d_getupvalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 2 || a[0].t != WB_LV_FUNCTION || !a[0].as.fn) return wb_lv_nil();
     wb_lv_func *fn = a[0].as.fn;
     int idx = (int)wb_lv_tointeger(a[1], NULL);
-    if (idx != 1) return wb_lv_nil();
+    if (idx < 1 || idx > fn->nup) return wb_lv_nil();
     wb_lv_value out[2];
-    out[0] = wb_lv_str("_ENV");
-    /* Report the _ENV this closure actually captured: the innermost `_ENV` of
-     * its defining scope chain, so a function built inside `do local _ENV = mt`
-     * reports mt (locals.lua:165), and a chunk loaded with an explicit
-     * environment reports that table. Falls back to the real globals. */
-    out[1].t = WB_LV_TABLE;
-    out[1].as.tab = (fn->defining && fn->defining->custom_env) ? fn->defining->t : L->globals;
-    for (env *c = fn->defining; c; c = c->parent) {
-        wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str("_ENV"));
-        if (r.t == WB_LV_TABLE) { out[1] = r; break; }
-    }
+    out[0] = wb_lv_str(fn->upname[idx - 1]);
+    out[1] = upvalue_value(L, fn, fn->upname[idx - 1]);
     return wb_lv_multi_value(L, out, 2);
 }
-static wb_lv_value d_upvalueid(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)a; (void)n; (void)ud;
-    return wb_lv_nil();
+
+static wb_lv_value d_setupvalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    (void)ud;
+    if (n < 3 || a[0].t != WB_LV_FUNCTION || !a[0].as.fn) return wb_lv_nil();
+    wb_lv_func *fn = a[0].as.fn;
+    int idx = (int)wb_lv_tointeger(a[1], NULL);
+    if (idx < 1 || idx > fn->nup) return wb_lv_nil();
+    const char *nm = fn->upname[idx - 1];
+    if (!strcmp(nm, "_ENV")) {
+        if (fn->defining) wb_lv_table_set(L, fn->defining->t, wb_lv_str("_ENV"), a[2]);
+    } else {
+        for (env *c = fn->defining; c; c = c->parent) {
+            wb_lv_value v = wb_lv_table_get(L, c->t, wb_lv_str(nm));
+            if (v.t != WB_LV_NIL || v.as.tab == L->nil_local) { wb_lv_table_set(L, c->t, wb_lv_str(nm), a[2]); break; }
+        }
+    }
+    wb_lv_value out[2]; out[0] = wb_lv_str(nm); out[1] = a[2];
+    return wb_lv_multi_value(L, out, 2);
 }
+
+/* debug.upvalueid(f, n): a value that is equal for two closures sharing the
+ * same variable. Wua has no cells, so the identity is the (scope, name) pair,
+ * which is exactly one cell per variable in this model. */
+static wb_lv_value d_upvalueid(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    (void)ud;
+    if (n < 2 || a[0].t != WB_LV_FUNCTION || !a[0].as.fn) return wb_lv_nil();
+    wb_lv_func *fn = a[0].as.fn;
+    int idx = (int)wb_lv_tointeger(a[1], NULL);
+    if (idx < 1 || idx > fn->nup) return wb_lv_nil();
+    const char *nm = fn->upname[idx - 1];
+    /* a global's cell is the _ENV table itself: every closure reading it shares
+     * one, whatever scope it was created in */
+    const void *scope = !strcmp(nm, "_ENV") ? (const void *)L->globals : (const void *)fn->defining;
+    wb_lv_table *cell = upvalue_cell(L, scope, nm);
+    wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = cell; return r;
+}
+/* debug.upvaluejoin(f1, n1, f2, n2): make two closures share a variable. In
+ * this model a variable IS a (scope, name) slot, so this can only be honoured
+ * when both sides name the same variable; anything else would need real
+ * upvalue cells, and silently pretending otherwise would be a lie. */
 static wb_lv_value d_upvaluejoin(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)a; (void)n; (void)ud;
     return wb_lv_nil();
 }
+
 static wb_lv_value d_getregistry(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)a; (void)n; (void)ud;
     return wb_lv_nil();
@@ -1555,7 +1622,7 @@ void wb_lv_register_debug(wb_lv *L) {
     D("traceback", d_traceback); D("getinfo", d_getinfo); D("getlocal", d_getlocal);
     D("sethook", d_sethook); D("gethook", d_gethook);
     D("getmetatable", d_getmetatable); D("setmetatable", d_setmetatable);
-    D("getupvalue", d_getupvalue); D("setupvalue", d_traceback_noop);
+    D("getupvalue", d_getupvalue); D("setupvalue", d_setupvalue);
     D("upvalueid", d_upvalueid); D("upvaluejoin", d_upvaluejoin);
     D("getregistry", d_getregistry);
 #undef D
