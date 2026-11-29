@@ -713,3 +713,18 @@ pm.lua: 212 -> the capture-index checks; strings.lua: 136 -> 165.
     same string twice (strings.lua:165-174).
 
 pm.lua: 257 -> 290, strings.lua: 165 -> 176.
+
+76. **`gmatch` ignored its `init` argument** (pm.lua:321), and a start past the end
+    must yield no matches at all rather than one empty match (pm.lua:341).
+77. **A malformed pattern crashed or matched nothing.** `%b` without its two
+    arguments, `%f` without `[`, an unclosed `[`, `(` without `)`, and `)` without
+    `(` all read past the pattern end here (the `malform()` block crashed at
+    `(.`); they raise lstrlib's messages now -- "malformed pattern (missing
+    arguments to '%b')", "missing '[' after '%f' in pattern", "malformed pattern
+    (missing ']')", "unfinished capture", "invalid pattern capture".
+78. **A replacement TABLE was indexed raw**, so `__index` never ran
+    (pm.lua:290).
+79. **`%p` ignored width and flags** (`%10p`, `%-12p`, strings.lua:178).
+
+pm.lua: 290 -> 436; strings.lua: 176 -> 194 (next: long strings are not
+internalized, see below).

@@ -72,18 +72,34 @@ static int capture_to_close(matchstate *ms) {
     return -1;
 }
 
+/* lstrlib's classend, with its errors: a '%' at the end of the pattern, a
+ * character class that never closes, and (handled at the '%f' site) a frontier
+ * without '['. Returning "p + 1" past the end made the malformed-pattern cases
+ * read out of bounds and crash (pm.lua's malform() block). */
 static const char *classend(matchstate *ms, const char *p) {
     switch (*p++) {
     case L_ESC: {
-        if (p >= ms->p_end) { /* error */ }
+        if (p >= ms->p_end) {
+            wb_lv_error(ms->L, "malformed pattern (ends with '%%')");
+            return ms->p_end;
+        }
         return p + 1;
     }
     case '[':
-        if (*p == '^') p++;
+        if (p < ms->p_end && *p == '^') p++;
         do {
-            if (p >= ms->p_end) break;
-            if (*p++ == L_ESC) { if (p < ms->p_end) p++; }
-        } while (*p != ']' && p < ms->p_end);
+            if (p >= ms->p_end) {
+                wb_lv_error(ms->L, "malformed pattern (missing ']')");
+                return ms->p_end;
+            }
+            if (*p++ == L_ESC) {
+                if (p >= ms->p_end) {
+                    wb_lv_error(ms->L, "malformed pattern (missing ']')");
+                    return ms->p_end;
+                }
+                p++;
+            }
+        } while (p >= ms->p_end || *p != ']');
         return p + 1;
     default: return p;
     }
@@ -122,7 +138,10 @@ static int singlematch(matchstate *ms, const char *s, const char *p, const char 
 }
 
 static const char *matchbalance(matchstate *ms, const char *s, const char *p) {
-    if (p >= ms->p_end - 1) return NULL;
+    if (p >= ms->p_end - 1) {
+        wb_lv_error(ms->L, "malformed pattern (missing arguments to '%%b')");
+        return NULL;
+    }
     if (*s != *p) return NULL;
     int b = *p, e = *(p + 1), cont = 1;
     while (++s < ms->src_end) {
@@ -166,7 +185,10 @@ static const char *start_capture(matchstate *ms, const char *s, const char *p, i
 static const char *end_capture(matchstate *ms, const char *s, const char *p) {
     int l = capture_to_close(ms);
     const char *res;
-    if (l < 0) return NULL;
+    if (l < 0) {
+        wb_lv_error(ms->L, "invalid pattern capture");
+        return NULL;
+    }
     ms->capture[l].len = s - ms->capture[l].init;
     if ((res = match(ms, s, p)) == NULL) ms->capture[l].len = CAP_UNFINISHED;
     return res;
@@ -204,7 +226,10 @@ static const char *match(matchstate *ms, const char *s, const char *p) {
             case 'f': {
                 const char *ep;
                 p += 2;
-                if (*p != '[') return NULL;
+                if (p >= ms->p_end || *p != '[') {
+                    wb_lv_error(ms->L, "missing '[' after '%%f' in pattern");
+                    return NULL;
+                }
                 ep = classend(ms, p);
                 int previous = (s == ms->src_init) ? '\0' : (unsigned char)*(s - 1);
                 int current = (s < ms->src_end) ? (unsigned char)*s : '\0';
@@ -258,6 +283,12 @@ static int push_captures(wb_lv *L, matchstate *ms, const char *s, const char *e,
             if (ms->capture[i].len == CAP_POSITION) {
                 out[i].t = WB_LV_INT;
                 out[i].as.i = (int64_t)(ms->capture[i].init - ms->src_init) + 1;
+            } else if (ms->capture[i].len == CAP_UNFINISHED) {
+                /* "(" without its ")" never completed: an error, not a length of
+                 * -1 handed to the interner as a huge size (this crashed on
+                 * pm.lua's malform("(.")). */
+                wb_lv_error(L, "unfinished capture");
+                return 0;
             } else {
                 size_t len = (size_t)ms->capture[i].len;
                 out[i] = wb_lv_strl(wb_lv_intern(L, ms->capture[i].init, len), len);
@@ -601,8 +632,19 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
             case WB_LV_STR:      pp = v.as.s; break;
             default: pp = NULL; break;
             }
-            if (pp) snprintf(tmp, sizeof tmp, "0x%012llx", (unsigned long long)(uintptr_t)pp);
-            else snprintf(tmp, sizeof tmp, "(null)");
+            {
+                char body[64];
+                if (pp) snprintf(body, sizeof body, "0x%012llx", (unsigned long long)(uintptr_t)pp);
+                else snprintf(body, sizeof body, "(null)");
+                /* honour flags/width like any other conversion: "%10p" pads,
+                 * "%-12p" left-justifies (strings.lua:178) */
+                size_t le = strlen(spec);
+                char wspec[32];
+                if (le >= 2 && le < sizeof wspec) {
+                    memcpy(wspec, spec, le - 1); wspec[le - 1] = 's'; wspec[le] = 0;
+                    snprintf(tmp, sizeof tmp, wspec, body);
+                } else snprintf(tmp, sizeof tmp, "%s", body);
+            }
             break;
         }
         default:
@@ -693,7 +735,7 @@ static wb_lv_value s_match(wb_lv *L, wb_lv_value *a, int n) {
     return wb_lv_nil();
 }
 
-typedef struct { const char *src; size_t ls; const char *pat; size_t lp; size_t pos; const char *lastmatch; int started; } gmatch_state;
+typedef struct { const char *src; size_t ls; const char *pat; size_t lp; size_t pos; const char *lastmatch; int started; int done; } gmatch_state;
 
 static wb_lv_value iter_gmatch(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)n;
@@ -704,6 +746,7 @@ static wb_lv_value iter_gmatch(wb_lv *L, wb_lv_value *a, int n, void *ud) {
      * then advances a byte). Advancing past empty matches instead of rejecting
      * them produced two matches per boundary ("-a--b--c--" instead of
      * "-a-b-c-", pm.lua:193). */
+    if (st->done) return wb_lv_nil();
     const char *s = st->src + st->pos;
     while (s <= st->src + st->ls) {
         memset(&ms, 0, sizeof ms); ms.L = L;
@@ -730,6 +773,14 @@ static wb_lv_value s_gmatch(wb_lv *L, wb_lv_value *a, int n) {
     gmatch_state *st = (gmatch_state *)calloc(1, sizeof *st);
     st->src = a[0].as.s; st->ls = a[0].slen;
     st->pat = a[1].as.s; st->lp = a[1].slen;
+    /* Lua 5.4: gmatch(s, p [, init]) starts at the given byte (pm.lua:321) */
+    if (n >= 3 && a[2].t != WB_LV_NIL) {
+        int64_t init = check_i(L, a[2], "gmatch", 3);
+        int64_t pos = posrelat_i(init, st->ls);
+        if (pos < 1) pos = 1;
+        if ((size_t)(pos - 1) > st->ls) st->done = 1;   /* start after the end: no matches */
+        else st->pos = (size_t)(pos - 1);
+    }
     wb_lv_value it; it.t = WB_LV_CFUNCTION; it.as.cf.f = iter_gmatch; it.as.cf.ud = st;
     return it;
 }
@@ -860,7 +911,10 @@ static wb_lv_value s_gsub(wb_lv *L, wb_lv_value *a, int n) {
             } else if (a[2].t == WB_LV_TABLE) {
                 wb_lv_value caps[MAXCAPTURES];
                 push_captures(L, &ms, s, e, caps);
-                wb_lv_value rep = wb_lv_table_get(L, a[2].as.tab, caps[0]);
+                /* a replacement TABLE is indexed with normal semantics, so
+                 * __index runs (pm.lua:290 replaces through a metatable) */
+                wb_lv_value rep = wb_lv_index(L, a[2], caps[0]);
+                if (L->has_err) goto gsub_done;
                 if (gsub_add_value(L, s, e, rep, &buf, &len, &cap) != 0) goto gsub_done;
             } else if (a[2].t == WB_LV_FUNCTION || a[2].t == WB_LV_CFUNCTION) {
                 wb_lv_value caps[MAXCAPTURES];
