@@ -1226,11 +1226,10 @@ adds events elsewhere, so it was reverted rather than kept.
 
 `f` opened at files.lua:208 is already "file (closed)" by :220. Nothing between
 those lines closes it, a live handle survives a forced collectgarbage (checked),
-and a plain open/write/close works, so the cause is the `<close>` variables
-earlier in the file: they register the NAME in the scope and, at scope exit,
-close whatever that name currently holds -- including a handle a later statement
-put there. Lua closes the value the variable held when it was created.
+plain open/write/close works, and a `<close>` variable inside a `do` block does
+NOT close a later handle opened outside it -- all three were tested and all
+three are fine, so the cause is still unidentified. Do not guess at it: bisect
+files.lua between :200 and :208 with handle types printed.
 
 Second divergence found on the way: closing an already-closed file returns true
 in Wua where Lua raises "attempt to use a closed file".
-
