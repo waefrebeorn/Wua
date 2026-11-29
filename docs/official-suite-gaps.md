@@ -992,3 +992,11 @@ so the boundary assertions at db.lua:43 fail even though every trace test
 passes. Next step: confirm the parser's P->endline survives a body whose last
 statement is itself an `end`-terminated construct.
 
+## 109: db.lua's remaining trace failure depends on the hook body
+
+With the official `test` helper untouched, db.lua reports `wrong trace!!`; with
+the helper's hook rewritten to use a fresh local name (`x` instead of a
+shadowing `local l`) every trace test passes. So the lines are right and the
+suspect is the shadowing local inside a running hook (a scope is opened while
+`in_hook` is set, and the next traced line is attributed to the wrong scope).
+
