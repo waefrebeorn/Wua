@@ -1101,12 +1101,26 @@ static int p_option_size(char c, const char **digits, char **endptr_out);
 
 /* reader primitives -- read/write an integer/floating value at off */
 static void putint(unsigned char *out, uint64_t v, size_t n, int little) {
-    for (size_t i = 0; i < n; i++)
+    /* An integer field may be up to 16 bytes wide; only the low 8 carry the value
+     * and the rest are zero. Shifting by 8*i for i >= 8 is undefined and wrote a
+     * stray byte at index 8 (pack("<I9", 0xAA), tpack.lua:67). */
+    memset(out, 0, n);
+    size_t k = n < 8 ? n : 8;
+    for (size_t i = 0; i < k; i++)
         out[little ? i : n - 1 - i] = (unsigned char)((v >> (8 * i)) & 0xFF);
+    if (n > 8) {
+        /* sign-extend a negative value into the extra bytes: pack("i16", -1) is
+         * sixteen 0xFF bytes (tpack.lua:61) */
+        unsigned char fill = ((v >> 63) & 1u) ? 0xFFu : 0x00u;
+        for (size_t i = 8; i < n; i++) out[little ? i : n - 1 - i] = fill;
+    }
 }
 static uint64_t getint(const unsigned char *p, size_t n, int little) {
     uint64_t v = 0;
-    for (size_t i = 0; i < n; i++) {
+    /* only the low 8 bytes carry the value; shifting by 8*i >= 64 is undefined
+     * and produced garbage for wide fields (tpack.lua:84) */
+    size_t k = n < 8 ? n : 8;
+    for (size_t i = 0; i < k; i++) {
         unsigned char b = p[little ? i : n - 1 - i];
         v |= ((uint64_t)b) << (8 * i);
     }
@@ -1123,10 +1137,42 @@ static size_t align_next(size_t off, size_t a) {
 
 /* parse an option char at *fp (already skipped over the option); consumes any
  * trailing digit string and returns the option's value length (0 = variable). */
-static size_t read_size_arg(const char **fp, const char *fe) {
+static size_t read_size_arg(wb_lv *L, const char **fp, const char *fe) {
     size_t n = 0;
-    while (*fp < fe && **fp >= '0' && **fp <= '9') { n = n * 10 + (size_t)(**fp - '0'); (*fp)++; }
+    while (*fp < fe && **fp >= '0' && **fp <= '9') {
+        size_t d = (size_t)(**fp - '0');
+        /* getnum's overflow check: "c1" followed by 40 zeros is an invalid
+         * format, not a wrapped size (tpack.lua:136) */
+        if (n > (SIZE_MAX - d) / 10) {
+            wb_lv_error(L, "invalid format");
+            return 0;
+        }
+        n = n * 10 + d;
+        (*fp)++;
+    }
     return n;
+}
+
+/* lstrlib: an explicit integral size must be in [1,16]; "i0", "i17" and "s100"
+ * are errors, not silently clamped ("integral size (%d) out of limits [1,16]"). */
+/* lstrlib: the effective alignment of a field (min(size, maxalign)) must be a
+ * power of two when it is greater than one -- pack("!4i3", 0) is an error, while
+ * plain "i3" (alignment 1) is fine. */
+static int p_align_ok(wb_lv *L, size_t sz, int maxalign) {
+    size_t al = maxalign ? (sz < (size_t)maxalign ? sz : (size_t)maxalign) : 1;
+    if (al > 1 && (al & (al - 1))) {
+        wb_lv_error(L, "format asks for alignment not power of 2");
+        return 0;
+    }
+    return 1;
+}
+
+static int p_size_ok(wb_lv *L, size_t n) {
+    if (n < 1 || n > 16) {
+        wb_lv_error(L, "integral size (%d) out of limits [1,16]", (int)n);
+        return 0;
+    }
+    return 1;
 }
 
 static size_t p_intsize(char c, size_t nice) {
@@ -1140,9 +1186,52 @@ static size_t p_intsize(char c, size_t nice) {
     return 0;
 }
 
+/* 'X': pad to the alignment of the FOLLOWING option, which is consumed for that
+ * alignment only and never packed (ltablib's Kpaddalign). An option with no
+ * fixed size ('c', 's', 'z') or the end of the format is an error. */
+static size_t p_align_for_x(wb_lv *L, const char **fp, const char *fe, int maxalign) {
+    const char *f = *fp;
+    /* No whitespace skipping: 'X' looks at the IMMEDIATELY next character, so
+     * "X i" is invalid while "XI" is fine (tpack.lua:258 vs 288). */
+    if (f >= fe) return 0;
+    char c = *f++;
+    size_t n = 0;
+    while (f < fe && *f >= '0' && *f <= '9') { n = n * 10 + (size_t)(*f - '0'); f++; }
+    size_t sz;
+    switch (c) {
+    case 'b': case 'B': sz = 1; break;
+    case 'h': case 'H': sz = 2; break;
+    case 'l': case 'L': sz = 4; break;
+    case 'j': case 'J': case 'T': sz = sizeof(int64_t); break;
+    case 'i': case 'I': sz = n ? n : sizeof(int); break;   /* getnumlimit's default */
+    case 'f': sz = 4; break;
+    case 'd': case 'n': sz = 8; break;
+    case 'x': sz = 1; break;
+    default: return 0;
+    }
+    if ((int)c == 'i' || (int)c == 'I') {
+        if (!p_size_ok(L, sz)) return 0;
+    }
+    *fp = f;
+    /* WITHOUT a '!' the default alignment is 1, so 'X' pads nothing:
+     * packsize(" b b Xd b Xb x") is 4, not 12 (tpack.lua:269) */
+    if (!maxalign) sz = 1;
+    else if (sz > (size_t)maxalign) sz = (size_t)maxalign;
+    return sz ? sz : 1;
+}
+
 static unsigned char *p_grow(const unsigned char *b, size_t *cap, size_t need) {
     while (*cap < need) *cap = *cap ? *cap * 2 : 64;
     return (unsigned char *)realloc((void *)b, *cap);
+}
+
+/* padding produced by alignment must be ZERO: realloc leaves it uninitialised and
+ * the packed bytes then contain garbage (tpack.lua:254 compares them) */
+static unsigned char *p_align_zero(unsigned char *buf, size_t *cap, size_t from, size_t to) {
+    if (to <= from) return buf;
+    buf = p_grow(buf, cap, to);
+    memset(buf + from, 0, to - from);
+    return buf;
 }
 
 static wb_lv_value s_pack(wb_lv *L, wb_lv_value *a, int n) {
@@ -1158,12 +1247,29 @@ static wb_lv_value s_pack(wb_lv *L, wb_lv_value *a, int n) {
         if (c == '<') { st.little = 1; continue; }
         if (c == '>') { st.little = 0; continue; }
         if (c == '=') { st.little = 1; continue; }
-        if (c == '!') { st.maxalign = (int)read_size_arg(&f, fe); if (st.maxalign < 1 || st.maxalign > 16) { free(buf); wb_lv_error(L, "integral size out of limits"); return wb_lv_nil(); } continue; }
-        if (c == 'x') { st.off++; continue; }
+        if (c == 'X') {
+            size_t al = p_align_for_x(L, &f, fe, st.maxalign);
+            if (!al) {
+                if (!L->has_err) wb_lv_error(L, "invalid next option for option 'X'");
+                free(buf);
+                return wb_lv_nil();
+            }
+            size_t nw = align_next(st.off, al);
+            buf = p_align_zero(buf, &cap, st.off, nw);
+            st.off = nw;
+            continue;
+        }
+        if (c == '!') { const char *b0 = f; st.maxalign = (int)read_size_arg(L, &f, fe); if (f == b0) st.maxalign = 1; if (st.maxalign < 1 || st.maxalign > 16 || (st.maxalign & (st.maxalign - 1))) { free(buf); wb_lv_error(L, "integral size (%d) out of limits [1,16]", st.maxalign); return wb_lv_nil(); } continue; }
+        if (c == 'x') { buf = p_align_zero(buf, &cap, st.off, st.off + 1); st.off++; continue; }
         if (c == 'b' || c == 'B' || c == 'h' || c == 'H' || c == 'l' || c == 'L' ||
             c == 'j' || c == 'J' || c == 'T' || c == 'i' || c == 'I') {
-            size_t sz = p_intsize(c, read_size_arg(&f, fe));
-            st.off = align_next(st.off, st.maxalign ? (sz < (size_t)st.maxalign ? sz : (size_t)st.maxalign) : 1);
+            const char *n0 = f;
+            size_t argn = read_size_arg(L, &f, fe);
+            if (f > n0 && !p_size_ok(L, argn)) { free(buf); return wb_lv_nil(); }
+            size_t sz = p_intsize(c, argn);
+            if (!p_align_ok(L, sz, st.maxalign)) { free(buf); return wb_lv_nil(); }
+            { size_t nw = align_next(st.off, st.maxalign ? (sz < (size_t)st.maxalign ? sz : (size_t)st.maxalign) : 1);
+              buf = p_align_zero(buf, &cap, st.off, nw); st.off = nw; }
             if (arg >= n) { free(buf); wb_lv_error(L, "bad argument #%d to 'pack' (value expected)", arg + 1); return wb_lv_nil(); }
             wb_lv_value v = a[arg++];
             int64_t sv = wb_lv_tointeger(v, NULL);
@@ -1188,7 +1294,8 @@ static wb_lv_value s_pack(wb_lv *L, wb_lv_value *a, int n) {
         }
         if (c == 'f' || c == 'd' || c == 'n') {
             size_t sz = (c == 'f') ? 4 : 8;
-            st.off = align_next(st.off, st.maxalign ? (sz < (size_t)st.maxalign ? sz : (size_t)st.maxalign) : 1);
+            { size_t nw = align_next(st.off, st.maxalign ? (sz < (size_t)st.maxalign ? sz : (size_t)st.maxalign) : 1);
+              buf = p_align_zero(buf, &cap, st.off, nw); st.off = nw; }
             if (arg >= n) { free(buf); wb_lv_error(L, "bad argument #%d to 'pack' (value expected)", arg + 1); return wb_lv_nil(); }
             double dv = wb_lv_tonumber(a[arg++], NULL);
             buf = p_grow(buf, &cap, st.off + sz); memset(buf + st.off, 0, sz);
@@ -1204,13 +1311,21 @@ static wb_lv_value s_pack(wb_lv *L, wb_lv_value *a, int n) {
             wb_lv_value v = a[arg++];
             const char *ss = (v.t == WB_LV_STR) ? v.as.s : wb_lv_tostring_intern(L, v);
             size_t sl = (v.t == WB_LV_STR) ? v.slen : strlen(ss);
+            /* a zero-terminated field cannot carry a zero (tpack.lua:205) */
+            if ((v.t == WB_LV_STR ? v.slen : strlen(ss)) != strlen(ss)) {
+                free(buf);
+                wb_lv_error(L, "bad argument #%d to 'pack' (string contains zeros)", arg);
+                return wb_lv_nil();
+            }
             buf = p_grow(buf, &cap, st.off + sl + 1);
             memcpy(buf + st.off, ss, sl); buf[st.off + sl] = 0;
             st.off += sl + 1;
             continue;
         }
         if (c == 'c') {
-            size_t sz = read_size_arg(&f, fe); if (!sz) sz = 1;
+            const char *cn0 = f;
+            size_t sz = read_size_arg(L, &f, fe);
+            if (f == cn0) { free(buf); wb_lv_error(L, "missing size for format option 'c'"); return wb_lv_nil(); }
             if (arg >= n) { free(buf); wb_lv_error(L, "bad argument #%d to 'pack' (value expected)", arg + 1); return wb_lv_nil(); }
             wb_lv_value v = a[arg++];
             const char *ss = (v.t == WB_LV_STR) ? v.as.s : wb_lv_tostring_intern(L, v);
@@ -1218,22 +1333,36 @@ static wb_lv_value s_pack(wb_lv *L, wb_lv_value *a, int n) {
             buf = p_grow(buf, &cap, st.off + sz);
             if (st.off + sz > cap) { /* grown above */ }
             unsigned char *dst = buf + st.off;
+            /* a fixed-size field may be padded with zeros but never truncated
+             * ("string longer than given size", tpack.lua:236) */
+            if (sl > sz) {
+                free(buf);
+                wb_lv_error(L, "bad argument #%d to 'pack' (string longer than given size)", arg);
+                return wb_lv_nil();
+            }
             size_t take = sl < sz ? sl : sz;
             memset(dst, 0, sz); if (take) memcpy(dst, ss, take);
             st.off += sz;
             continue;
         }
         if (c == 's') {
-            size_t sz = read_size_arg(&f, fe);   /* sz = length-prefix bytes */
+            size_t sz = read_size_arg(L, &f, fe);   /* sz = length-prefix bytes */
+            if (sz && !p_size_ok(L, sz)) { free(buf); return wb_lv_nil(); }
             if (arg >= n) { free(buf); wb_lv_error(L, "bad argument #%d to 'pack' (value expected)", arg + 1); return wb_lv_nil(); }
             wb_lv_value v = a[arg++];
             const char *ss = (v.t == WB_LV_STR) ? v.as.s : wb_lv_tostring_intern(L, v);
             size_t sl = (v.t == WB_LV_STR) ? v.slen : strlen(ss);
+            /* A prefix may be up to 16 bytes wide (tpack.lua:209 packs "s16"). */
             size_t pfb = (sz == 0) ? sizeof(size_t) : sz;
-            if (pfb > sizeof(size_t)) pfb = sizeof(size_t);
-            if (sl < (1ULL << (8 * pfb)) ? 0 : 1) { }
+            /* the length must fit in pfb bytes ("string length does not fit in
+             * given size", tpack.lua:203) */
+            if (pfb < sizeof(size_t) && sl >= ((size_t)1 << (8 * pfb))) {
+                free(buf);
+                wb_lv_error(L, "bad argument #%d to 'pack' (string length does not fit in given size)", arg);
+                return wb_lv_nil();
+            }
             buf = p_grow(buf, &cap, st.off + pfb + sl);
-            for (size_t k = 0; k < pfb; k++) putint(buf + st.off, (uint64_t)sl, pfb, st.little);
+            putint(buf + st.off, (uint64_t)sl, pfb, st.little);
             memcpy(buf + st.off + pfb, ss, sl);
             st.off += pfb + sl;
             continue;
@@ -1253,7 +1382,18 @@ static wb_lv_value s_unpack(wb_lv *L, wb_lv_value *a, int n) {
     const char *f = a[0].as.s; const char *fe = f + a[0].slen;   /* fmt first */
     const unsigned char *src = (const unsigned char *)a[1].as.s;  /* data second */
     size_t slen = a[1].slen;
-    pstate st; st.off = (n >= 3) ? (size_t)wb_lv_tointeger(a[2], NULL) : 1; st.off--;
+    pstate st;
+    {   /* pos follows string.sub's relative indexing: -1 is the last byte, and
+         * a position past the end is "initial position out of string" */
+        int64_t pos = (n >= 3) ? (int64_t)wb_lv_tointeger(a[2], NULL) : 1;
+        if (pos < 0) pos = (int64_t)slen + pos + 1;
+        else if (pos == 0) pos = 1;
+        if (pos < 1 || (size_t)pos > slen + 1) {
+            wb_lv_error(L, "initial position out of string");
+            return wb_lv_nil();
+        }
+        st.off = (size_t)pos - 1;
+    }
     st.little = 1; st.maxalign = 0; st.err = 0;
     wb_lv_value out[256]; int no = 0;
     int failed = 0;
@@ -1263,14 +1403,46 @@ static wb_lv_value s_unpack(wb_lv *L, wb_lv_value *a, int n) {
         if (c == '>') { st.little = 0; continue; }
         if (c == '=') { st.little = 1; continue; }
         if (c == ' ') { continue; }
-        if (c == '!') { st.maxalign = (int)read_size_arg(&f, fe); if (st.maxalign < 1 || st.maxalign > 16) { failed = 1; break; } continue; }
+        if (c == '!') { const char *b0 = f; st.maxalign = (int)read_size_arg(L, &f, fe); if (f == b0) st.maxalign = 1; if (st.maxalign < 1 || st.maxalign > 16) { failed = 1; break; } continue; }
+        if (c == 'X') {
+            size_t al = p_align_for_x(L, &f, fe, st.maxalign);
+            if (!al) {
+                if (!L->has_err) wb_lv_error(L, "invalid next option for option 'X'");
+                return wb_lv_nil();
+            }
+            st.off = align_next(st.off, al);
+            continue;
+        }
         if (c == 'x') { st.off++; continue; }
         if (c == 'b' || c == 'B' || c == 'h' || c == 'H' || c == 'l' || c == 'L' ||
             c == 'j' || c == 'J' || c == 'T' || c == 'i' || c == 'I') {
-            size_t sz = p_intsize(c, read_size_arg(&f, fe));
+            const char *n0 = f;
+            size_t argn = read_size_arg(L, &f, fe);
+            if (f > n0 && !p_size_ok(L, argn)) return wb_lv_nil();
+            size_t sz = p_intsize(c, argn);
+            if (!p_align_ok(L, sz, st.maxalign)) return wb_lv_nil();
             st.off = align_next(st.off, st.maxalign ? (sz < (size_t)st.maxalign ? sz : (size_t)st.maxalign) : 1);
             if (st.off + sz > slen) { failed = 1; break; }
+            /* A field wider than 8 bytes only fits a Lua integer when its extra
+             * bytes are zero (unpackint's check): unpack("<I9", "\0"*8.."\1")
+             * raises "%d-byte integer does not fit into Lua Integer"
+             * (tpack.lua:89). */
             uint64_t u = getint(src + st.off, sz, st.little);
+            if (sz > sizeof(uint64_t)) {
+                /* The extra bytes must be a consistent sign extension of the low
+                 * 64 bits: unpack("i16", "\xff"*16) is -1, but "\xff"*8 ..
+                 * "\0"*8 does not fit (tpack.lua:61-90, measured against the
+                 * reference). */
+                int issigned = !(c == 'B' || c == 'H' || c == 'L' || c == 'J' || c == 'I' || c == 'T');
+                unsigned char want = (issigned && ((u >> 63) & 1u)) ? 0xFFu : 0x00u;
+                size_t extra = sz - sizeof(uint64_t);
+                const unsigned char *base = src + st.off + (st.little ? sizeof(uint64_t) : 0);
+                for (size_t k = 0; k < extra; k++)
+                    if (base[k] != want) {
+                        wb_lv_error(L, "%d-byte integer does not fit into Lua Integer", (int)sz);
+                        return wb_lv_nil();
+                    }
+            }
             st.off += sz;
             if (c == 'B' || c == 'H' || c == 'L' || c == 'J' || c == 'I' || c == 'T')
                 out[no++] = wb_lv_integer((int64_t)u);
@@ -1298,22 +1470,28 @@ static wb_lv_value s_unpack(wb_lv *L, wb_lv_value *a, int n) {
         if (c == 'z') {
             if (st.off >= slen) { failed = 1; break; }
             const unsigned char *end = (const unsigned char *)memchr(src + st.off, 0, slen - st.off);
-            if (!end) { failed = 1; break; }
+            if (!end) {
+                wb_lv_error(L, "unfinished string for format 'z'");
+                return wb_lv_nil();
+            }
             size_t l = (size_t)(end - (src + st.off));
             out[no++] = wb_lv_strl(wb_lv_intern(L, (const char *)src + st.off, l), l);
             st.off += l + 1;
             continue;
         }
         if (c == 'c') {
-            size_t sz = read_size_arg(&f, fe); if (!sz) sz = 1;
+            const char *cn0 = f;
+            size_t sz = read_size_arg(L, &f, fe);
+            if (f == cn0) { wb_lv_error(L, "missing size for format option 'c'"); return wb_lv_nil(); }
             if (st.off + sz > slen) { failed = 1; break; }
             out[no++] = wb_lv_strl(wb_lv_intern(L, (const char *)src + st.off, sz), sz);
             st.off += sz;
             continue;
         }
         if (c == 's') {
-            size_t pfb = read_size_arg(&f, fe); if (!pfb) pfb = sizeof(size_t);
-            if (pfb > sizeof(size_t)) pfb = sizeof(size_t);
+            size_t pfb = read_size_arg(L, &f, fe);
+            if (pfb && !p_size_ok(L, pfb)) return wb_lv_nil();
+            if (!pfb) pfb = sizeof(size_t);
             if (st.off + pfb > slen) { failed = 1; break; }
             uint64_t l = getint(src + st.off, pfb, st.little);
             st.off += pfb;
@@ -1323,6 +1501,12 @@ static wb_lv_value s_unpack(wb_lv *L, wb_lv_value *a, int n) {
             continue;
         }
         failed = 1;
+    }
+    /* a truncated subject is an ERROR, not a short result list: unpack("c5",
+     * "abcd") raises "data string too short" (tpack.lua:218) */
+    if (failed) {
+        wb_lv_error(L, "data string too short");
+        return wb_lv_nil();
     }
     out[no++] = wb_lv_integer((int64_t)st.off + 1);   /* next read position */
     return wb_lv_multi_value(L, out, no);
@@ -1338,7 +1522,16 @@ static wb_lv_value s_packsize(wb_lv *L, wb_lv_value *a, int n) {
         size_t optarg = 0;
         size_t sz;
         if (c == '<' || c == '>' || c == '=') { little_skip: st.little = (c != '>') ? 1 : 0; continue; }
-        if (c == '!') { st.maxalign = (int)read_size_arg(&f, fe); continue; }
+        if (c == '!') { const char *b0 = f; st.maxalign = (int)read_size_arg(L, &f, fe); if (f == b0) st.maxalign = 1; continue; }
+        if (c == 'X') {
+            size_t al = p_align_for_x(L, &f, fe, st.maxalign);
+            if (!al) {
+                if (!L->has_err) wb_lv_error(L, "invalid next option for option 'X'");
+                return wb_lv_nil();
+            }
+            st.off = align_next(st.off, al);
+            continue;
+        }
         if (c == 'x') { st.off++; continue; }
         if (c == 'z' || c == 's') { wb_lv_error(L, "variable-length format to 'packsize'"); return wb_lv_nil(); }
         sz = 0;
@@ -1347,16 +1540,34 @@ static wb_lv_value s_packsize(wb_lv *L, wb_lv_value *a, int n) {
         case 'h': case 'H': sz = 2; break;
         case 'l': case 'L': sz = 4; break;
         case 'j': case 'J': case 'T': sz = sizeof(int64_t); break;
-        case 'i': case 'I': sz = read_size_arg(&f, fe); if (!sz) sz = 4; break;
+        case 'i': case 'I': {
+            const char *n0 = f;
+            sz = read_size_arg(L, &f, fe);
+            if (f > n0 && !p_size_ok(L, sz)) return wb_lv_nil();
+            if (!sz) sz = 4;
+            break;
+        }
         case 'f': sz = 4; break;
         case 'd': case 'n': sz = 8; break;
-        case 'c': sz = read_size_arg(&f, fe); if (!sz) sz = 1; break;
+        case 'c': {
+            const char *cn0 = f;
+            sz = read_size_arg(L, &f, fe);
+            if (f == cn0) { wb_lv_error(L, "missing size for format option 'c'"); return wb_lv_nil(); }
+            break;
+        }
         default: wb_lv_error(L, "invalid format option '%c' to 'packsize'", c); return wb_lv_nil();
         }
         if (c == 'i' || c == 'I' || c == 'b' || c == 'B' || c == 'h' || c == 'H' || c == 'l' || c == 'L' ||
-            c == 'j' || c == 'J' || c == 'T' || c == 'f' || c == 'd' || c == 'n')
+            c == 'j' || c == 'J' || c == 'T' || c == 'f' || c == 'd' || c == 'n') {
+            if (!p_align_ok(L, sz, st.maxalign)) return wb_lv_nil();
             st.off = align_next(st.off, st.maxalign ? (sz < (size_t)st.maxalign ? sz : (size_t)st.maxalign) : 1);
+        }
         st.off += sz;
+        /* the total must fit an int: "format result too large" (tpack.lua:140) */
+        if (st.off > (size_t)INT_MAX) {
+            wb_lv_error(L, "format result too large");
+            return wb_lv_nil();
+        }
     }
     return wb_lv_integer((int64_t)st.off);
 }

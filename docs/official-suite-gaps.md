@@ -795,3 +795,37 @@ strings.lua: 194 -> 436 (the locale block).
     (strings.lua:436).
 
 strings.lua now **passes** (rc=0, "OK").
+
+## 80. string.pack / unpack / packsize: widths, alignment, and the error surface
+
+Measured against `tpack.lua` (now whole-file green). Divergences closed:
+
+- **Wide fields read past the word.** `getint` shifted by `8*i` for *every* byte
+  of an `i16` field, so bytes 9-16 shifted by >= 64 (undefined) and `u` was
+  garbage. Only the low 8 bytes carry the value; the rest are checked as a sign
+  extension. `putint` mirrors it (zero fill, then sign extend).
+- **Sizes are validated, not clamped.** `i0`, `i17`, `s100`, `!0`, `!17` raise
+  `integral size (N) out of limits [1,16]`, and a digit string that overflows
+  `size_t` (`"c1"` + 40 zeros) is `invalid format` (`getnum`'s overflow check).
+- **Alignment is a display of `min(size, maxalign)`, and must be a power of two**
+  when greater than one: `pack("!4i3", 0)` is
+  `format asks for alignment not power of 2`.
+- **`!` without a number means alignment 1**, and with no `!` at all the default
+  alignment is 1, so `X` pads nothing (`packsize(" b b Xd b Xb x") == 4`).
+- **`X` looks at the immediately following character** — no whitespace skip —
+  so `unpack("XI", ...)` is legal (size defaults to `sizeof(int)`) while
+  `unpack("X i", ...)` is `invalid next option for option 'X'`.
+- **Padding is zeroed.** realloc leaves alignment gaps uninitialised and the
+  packed string then compares unequal to Lua's.
+- **`s` prefixes may be up to 16 bytes** (`pack("s16", s)` writes a 16-byte
+  length), and the length must fit: `pack("s1", 3000-byte string)` is
+  `string length does not fit in given size`.
+- **`c` fields**: a missing size is `missing size for format option 'c'`, a
+  longer value is `string longer than given size`, a shorter one is
+  zero-padded.
+- **`z` fields**: a value containing a zero is `string contains zeros`; an
+  unterminated subject is `unfinished string for format 'z'`.
+- **`unpack` positions are relative** (`string.sub` rules, `-4` counts from the
+  end) and must lie in `[1, #s+1]`; a truncated subject raises
+  `data string too short` instead of returning a short list.
+- **`packsize` is bounded by `INT_MAX`**: `format result too large`.
