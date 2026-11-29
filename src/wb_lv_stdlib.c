@@ -1749,6 +1749,17 @@ static wb_lv_value d_setupvalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
  * which is exactly one cell per variable in this model. */
 static wb_lv_value d_upvalueid(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
+    /* A C closure has one upvalue in Lua 5.4 and it has an id (closure.lua:262
+     * asks for string.gmatch's iterator's upvalue). The state pointer is its
+     * identity. */
+    if (a[0].t == WB_LV_CFUNCTION) {
+        if (wb_lv_tointeger(a[1], NULL) != 1) return wb_lv_nil();
+        char k[96];
+        snprintf(k, sizeof k, "cfn|%p|%p", (const void *)a[0].as.cf.f,
+                 a[0].as.cf.ud);
+        wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = upvalue_cell(L, k, "1");
+        return r;
+    }
     if (n < 2 || a[0].t != WB_LV_FUNCTION || !a[0].as.fn) return wb_lv_nil();
     wb_lv_func *fn = a[0].as.fn;
     int idx = (int)wb_lv_tointeger(a[1], NULL);

@@ -1481,3 +1481,12 @@ carry -- `const char *` plus length, no header, and C string literals flow
 through the same code path, so writing a header in front of every string is not
 safe. Left as a documented divergence with the measurement.
 
+## 139: a C closure has an upvalue id
+
+closure.lua:262 asks for `debug.upvalueid(string.gmatch("x","x"), 1)`. Wua
+answered nil for every C function: the guard rejected anything that was not a
+Lua function before the C case could be considered (getinfo reported nups = 0
+for them as well). A C closure's one upvalue is now identified by its state
+pointer. closure.lua moves from 262 to 266, where `debug.upvaluejoin` would need
+real per-activation upvalue cells -- item 122, still open.
+
