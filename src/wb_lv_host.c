@@ -1101,7 +1101,12 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     L->chunkname = save_chunk;
     free(src);
     if (err) {
-        wb_lv_value all[2]; all[0] = wb_lv_nil(); all[1] = wb_lv_str(err);
+        /* COPY the message before clearing L->err: `err` points into it, and a
+         * value holding that pointer showed a NUL where its first byte used to
+         * be ("\0" .. "1.lua:1: unexpected symbol near '='"). */
+        size_t ml = strlen(err);
+        const char *copy = wb_lv_intern(L, err, ml);
+        wb_lv_value all[2]; all[0] = wb_lv_nil(); all[1] = wb_lv_strl(copy, ml);
         L->has_err = 0; L->err[0] = 0;
         return wb_lv_multi_value(L, all, 2);
     }
@@ -1127,7 +1132,12 @@ static wb_lv_value cfn_dofile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         /* load failed: error on the message */
         const char *m = (chunk.t == WB_LV_MULTI && chunk.as.multi && chunk.as.multi->n >= 2)
                         ? wb_lv_tostring_intern(L, chunk.as.multi->v[1]) : "cannot open file";
-        wb_lv_error(L, "%s", m);
+        /* raise the message AS IS: wb_lv_error would prefix the caller's
+         * "file:line:", and pcall(dofile, "x.lua") printed
+         * "e3.lua:2: e1.lua:1: unexpected symbol near '='" (lua54ref prints
+         * only the loadfile text). */
+        wb_lv_value ev; ev.t = WB_LV_STR; ev.as.s = m; ev.slen = strlen(m);
+        wb_lv_error_value(L, ev);
         wb_lv_value all[2]; all[0] = wb_lv_bool(0); all[1] = wb_lv_str(m);
         return wb_lv_multi_value(L, all, 2);
     }

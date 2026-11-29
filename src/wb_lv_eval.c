@@ -37,13 +37,19 @@ void wb_lv_format_err(char *out, size_t cap, const char *chunk, int line, const 
     /* Already positioned (assert() re-raises the message it was given): do not
      * prefix a second "chunk:line:" -- it printed twice otherwise. */
     size_t cl = strlen(chunk);
+    /* `out` is usually the very buffer `msg` points into (L->err), so these
+     * copies must be overlap-safe: snprintf("%s", msg + 1) onto itself produced
+     * a NUL followed by "1.lua:1: ..." -- the first byte eaten, the rest
+     * shifted. memmove is defined for that. */
     if (marked && (msg[0] == '@' || msg[0] == '=') &&
         !strncmp(msg + 1, chunk, cl) && msg[cl + 1] == ':') {
-        snprintf(out, cap, "%s", msg + 1);      /* already carries the name */
+        size_t m = strlen(msg + 1) + 1;
+        if (m > cap) m = cap;
+        memmove(out, msg + 1, m);               /* already carries the name */
         return;
     }
     if (!strncmp(msg, chunk, cl) && msg[cl] == ':') {
-        snprintf(out, cap, "%s", msg);
+        if (out != msg) snprintf(out, cap, "%s", msg);
         return;
     }
     size_t n = strlen(msg);

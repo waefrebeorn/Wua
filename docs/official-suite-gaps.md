@@ -1534,3 +1534,24 @@ Fixed by making it two passes: mark from the roots first, then separate. Measure
 after: 2000 io.write calls -> 30 577 bytes in the file and nothing on stdout;
 verybig.lua PASS ("testing large programs (>64k) ... OK").
 
+## 143: a message that points into L->err must be copied before the clear
+
+loadfile's syntax-error message came back as NUL followed by everything from the
+second byte on ("\0" .. "1.lua:1: unexpected symbol near '='"). The value held a
+raw pointer into L->err, and the very next line cleared that buffer.
+
+Two related fixes in the same path:
+
+  - cfn_loadfile interns the message BEFORE `L->err[0] = 0`.
+  - cfn_dofile raises the loadfile text with wb_lv_error_value instead of
+    wb_lv_error("%s", ...), which prefixed the caller's position:
+    "e3.lua:2: e1.lua:1: unexpected symbol near '='" where lua54ref prints
+    only "e1.lua:1: unexpected symbol near '='".
+  - wb_lv_format_err copies with memmove: its destination is usually the same
+    buffer its argument points into, and snprintf("%s", msg + 1) onto itself is
+    undefined.
+
+Measured: `local f, e = loadfile("e1.lua")` -> len 36, "e1.lua:1: unexpected
+symbol near '='", identical to lua54ref; `pcall(dofile, "e1.lua")` -> false,
+same text.
+
