@@ -1324,3 +1324,24 @@ Related, same pass: an index error names the BASE expression. `t.x` with a nil
 `t` is `(local 't')`, `t.a.b` is `(field 'a')` -- it used to name the access or
 nothing at all. Fixing that is what makes big.lua's `global 'X'` check pass.
 
+## 131: the suite has a real harness, and Wua can now run it
+
+`all.lua` starts with `#!../lua`; a file whose first byte is '#' has a shebang
+line and Lua skips it (luaL_loadfilex). Wua took the '#' for an operator and
+never got past line 1, which is why every measurement so far was a per-file
+sweep. With the shebang skipped (both in `wb_lv_run` and in `loadfile`),
+`all.lua` runs: it prints the seed, the package.path and then walks the files in
+order, inside a coroutine, with its own `_soft`/`_port` switches.
+
+Run it with `_port = true` (scratch `wua/run_all.lua`, driven by `wua/all.sh`):
+that skips main.lua's body, which tests a stand-alone interpreter -- it spawns
+arg[0] and checks exit statuses -- not the language. Everything else runs.
+
+This is the metric that matters from here: files run one at a time can fail for
+reasons the harness does not have (big.lua yields at its own top level and fails
+identically under lua54ref; it is now at parity standalone).
+
+Also fixed in the same pass: `loadfile` set the chunk's `src` from the restored
+`L->chunkname` (the CALLER's name), and `error("...")` prefixed messages with
+the raw `@file` marker instead of `file`.
+

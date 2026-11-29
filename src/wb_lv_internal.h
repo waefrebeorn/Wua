@@ -106,6 +106,8 @@ struct wb_lv {
     wb_lv_func *frames[512];
     const char *fnames[512];
     const char *fwhats[512];
+    const char *fchunks[512];   /* the chunk each frame is running, for tracebacks */
+                                /* (flines below is the per-frame current line) */
     unsigned char cframes[512];     /* 1 = this level is a C function */
     unsigned short flines[512];     /* last line executed in that frame */
     int nframes;

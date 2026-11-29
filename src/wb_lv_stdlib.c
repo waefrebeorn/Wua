@@ -1453,12 +1453,21 @@ static wb_lv_value d_traceback(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         int idx = L->nframes - 1 - lvl;
         if (idx < 0) break;
         const char *nm = L->fnames[idx] ? L->fnames[idx] : "?";
+        /* each frame carries the chunk and line it is at: using the CURRENT
+         * chunk for every level attributed whole tracebacks to the function
+         * that happened to raise (big.lua:52, errors.lua metamethod tests) */
+        const char *fc = L->fchunks[idx] ? L->fchunks[idx] : chunk;
+        if (fc[0] == '@') fc++;                    /* PUC prints the path, not '@path' */
+        int fl = L->flines[idx] ? L->flines[idx] : L->curline;
+        const char *what = L->fwhats[idx];
         if (L->cframes[idx])
-            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t[C]: in function '%s'", nm);
+            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s: in function '%s'", "[C]", nm);
+        else if (what && !strcmp(what, "metamethod"))
+            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in metamethod '%s'", fc, fl, nm);
         else if (!strcmp(nm, "close"))
-            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in metamethod 'close'", chunk, L->curline);
+            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in metamethod 'close'", fc, fl);
         else
-            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in function '%s'", chunk, L->curline, nm);
+            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in function '%s'", fc, fl, nm);
     }
     if (L->close_err && o < sizeof buf - 96)
         o += (size_t)snprintf(buf + o, sizeof buf - o,

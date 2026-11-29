@@ -76,6 +76,19 @@ void wb_lv_set_global(wb_lv *L, const char *name, wb_lv_value v) {
 
 const char *wb_lv_run(wb_lv *L, const char *src, const char *chunkname) {
     L->has_err = 0; L->err[0] = 0; L->has_err_obj = 0;
+    /* a file starting with '#' has a shebang line, which Lua skips
+     * (luaL_loadfilex). Blank it out so the remaining line numbers are the ones
+     * an editor shows -- all.lua's first line is "#!../lua". */
+    char *shebang = NULL;
+    if (src[0] == '#') {
+        size_t n = strlen(src);
+        shebang = (char *)malloc(n + 1);
+        if (shebang) {
+            memcpy(shebang, src, n + 1);
+            for (size_t i = 0; i < n && shebang[i] != '\n'; i++) shebang[i] = ' ';
+            src = shebang;
+        }
+    }
     /* a bare name is a file name: PUC's '@' prefix makes short_src drop the
      * marker instead of wrapping it in [string "..."] */
     if (chunkname && chunkname[0] != '=' && chunkname[0] != '@') {
@@ -91,9 +104,12 @@ const char *wb_lv_run(wb_lv *L, const char *src, const char *chunkname) {
     }
 
     ex *root = NULL;
-    if (wb_lv_parse_driver(L, src, L->pool, &root))
+    if (wb_lv_parse_driver(L, src, L->pool, &root)) {
+        free(shebang);
         return L->err[0] ? L->err : "parse error";
+    }
     wb_lv_exec_root(L, root);
+    free(shebang);
     return L->has_err ? L->err : NULL;
 }
 
@@ -464,9 +480,10 @@ static wb_lv_value cfn_error(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         else if (n >= 2 && args[1].t == WB_LV_NUM) level = (int64_t)args[1].as.n;
         if (level > 0) {
             char buf[768];
-            snprintf(buf, sizeof buf, "%s:%d: %s",
-                     L->chunkname && L->chunkname[0] ? L->chunkname : "?",
-                     L->curline, args[0].as.s);
+            /* '@' and '=' are source markers: Lua prints the name, not the marker */
+            const char *cn = (L->chunkname && L->chunkname[0]) ? L->chunkname : "?";
+            if (cn[0] == '@' || cn[0] == '=') cn++;
+            snprintf(buf, sizeof buf, "%s:%d: %s", cn, L->curline, args[0].as.s);
             wb_lv_error_value(L, wb_lv_str(wb_lv_intern(L, buf, strlen(buf))));
             return wb_lv_nil();
         }
@@ -1061,14 +1078,22 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         all[1] = wb_lv_strl(wb_lv_intern(L, "cannot open file", 16), 16);
         return wb_lv_multi_value(L, all, 2);
     }
+    /* A file whose first byte is '#' starts with a shebang line and Lua skips
+     * it (luaL_loadfilex). Blank the line out rather than deleting it so the
+     * line numbers of the rest still match what an editor shows (all.lua's
+     * first line is "#!../lua"). */
+    if (len > 0 && src[0] == '#') {
+        for (size_t i = 0; i < len && src[i] != '\n'; i++) src[i] = ' ';
+    }
     wb_lv_pool_get(L);
     ex *root = NULL;
     /* the file names its own chunk ("@path"), before parsing so that syntax
      * errors carry the file name */
     char fnamebuf[1024];
     snprintf(fnamebuf, sizeof fnamebuf, "@%s", args[0].as.s);   /* PUC's file prefix */
+    const char *chunkname = wb_lv_intern(L, fnamebuf, strlen(fnamebuf));
     const char *save_chunk = L->chunkname;
-    L->chunkname = wb_lv_intern(L, fnamebuf, strlen(fnamebuf));
+    L->chunkname = chunkname;
     const char *err = wb_lv_parse_driver(L, src, L->pool, &root);
     L->chunkname = save_chunk;
     free(src);
@@ -1086,7 +1111,7 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     }
     fn->nparams = 0; fn->params = NULL;
     if (n >= 4) fn->defining = wb_lv_env_for_value(L, args[3]);   /* _ENV may be any value */
-    fn->src = L->chunkname;
+    fn->src = chunkname;      /* the FILE's name: L->chunkname is restored above */
     wb_lv_value r; r.t = WB_LV_FUNCTION; r.as.fn = fn;
     return r;
 }

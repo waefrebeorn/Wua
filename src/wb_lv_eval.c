@@ -297,6 +297,16 @@ static const char *arith_event(int op) {
     return NULL;
 }
 
+static wb_lv_value call_meta_named(wb_lv *L, wb_lv_value f, wb_lv_value a, wb_lv_value b,
+                                   const char *mm) {
+    wb_lv_value args[2]; args[0] = a; args[1] = b;
+    const char *sn = L->pending_name, *sw = L->pending_what;
+    if (mm) { L->pending_name = mm + 2; L->pending_what = "metamethod"; }
+    wb_lv_value r = wb_lv_call(L, f, args, 2);
+    L->pending_name = sn; L->pending_what = sw;
+    return r;
+}
+
 static wb_lv_value call_meta(wb_lv *L, wb_lv_value f, wb_lv_value a, wb_lv_value b) {
     wb_lv_value args[2]; args[0] = a; args[1] = b;
     return wb_lv_call(L, f, args, 2);
@@ -390,7 +400,8 @@ wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
             wb_lv_table *mb = wb_lv_getmetatable(L, b);
             wb_lv_value f = ma ? wb_lv_table_get(L, ma, wb_lv_str(ev)) : wb_lv_nil();
             if (f.t == WB_LV_NIL && mb) f = wb_lv_table_get(L, mb, wb_lv_str(ev));
-            if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) return call_meta(L, f, a, b);
+            if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION)
+                return call_meta_named(L, f, a, b, arith_event(op));
             if (f.t != WB_LV_NIL)
                 wb_lv_error(L, "attempt to call a %s value (metamethod '%s')", wb_lv_type_name(f.t), ev + 2);
         }
@@ -596,7 +607,7 @@ wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
     wb_lv_value f = mx ? wb_lv_table_get(L, mx, wb_lv_str(ev)) : wb_lv_nil();
     if (f.t == WB_LV_NIL && my) f = wb_lv_table_get(L, my, wb_lv_str(ev));
     if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) {
-        wb_lv_value r = call_meta(L, f, x, y);
+        wb_lv_value r = call_meta_named(L, f, x, y, ev);
         return wb_lv_bool(wb_lv_truthy(r));
     }
     if (f.t != WB_LV_NIL)   /* present but not callable: name the handler */
@@ -611,7 +622,7 @@ wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
         wb_lv_value f2 = mx2 ? wb_lv_table_get(L, mx2, wb_lv_str("__lt")) : wb_lv_nil();
         if (f2.t == WB_LV_NIL && my2) f2 = wb_lv_table_get(L, my2, wb_lv_str("__lt"));
         if (f2.t == WB_LV_FUNCTION || f2.t == WB_LV_CFUNCTION) {
-            wb_lv_value r = call_meta(L, f2, x2, y2);
+            wb_lv_value r = call_meta_named(L, f2, x2, y2, "__lt");
             return wb_lv_bool(!wb_lv_truthy(r));
         }
     }
@@ -707,7 +718,8 @@ wb_lv_value wb_lv_concat(wb_lv *L, wb_lv_value a, wb_lv_value b) {
     wb_lv_table *mb = wb_lv_getmetatable(L, b);
     wb_lv_value f = ma ? wb_lv_table_get(L, ma, wb_lv_str("__concat")) : wb_lv_nil();
     if (f.t == WB_LV_NIL && mb) f = wb_lv_table_get(L, mb, wb_lv_str("__concat"));
-    if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) return call_meta(L, f, a, b);
+    if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION)
+        return call_meta_named(L, f, a, b, "__concat");
     wb_lv_error(L, "attempt to concatenate a %s value (line %d)",
                 wb_lv_type_name(an ? b.t : a.t), L->curline);
     return wb_lv_nil();
@@ -725,8 +737,7 @@ wb_lv_value wb_lv_index(wb_lv *L, wb_lv_value obj, wb_lv_value key) {
             wb_lv_value h = wb_lv_table_get(L, m, wb_lv_str("__index"));
             if (h.t == WB_LV_NIL) return wb_lv_nil();
             if (h.t == WB_LV_FUNCTION || h.t == WB_LV_CFUNCTION) {
-                wb_lv_value args[2]; args[0] = obj; args[1] = key;
-                return wb_lv_call(L, h, args, 2);
+                return call_meta_named(L, h, obj, key, "__index");
             }
             obj = h;                     /* __index is a table: repeat */
             continue;
@@ -739,8 +750,7 @@ wb_lv_value wb_lv_index(wb_lv *L, wb_lv_value obj, wb_lv_value key) {
                 wb_lv_value v = wb_lv_table_get(L, h.as.tab, key);
                 if (v.t != WB_LV_NIL) return v;
             } else if (h.t == WB_LV_FUNCTION || h.t == WB_LV_CFUNCTION) {
-                wb_lv_value args[2]; args[0] = obj; args[1] = key;
-                return wb_lv_call(L, h, args, 2);
+                return call_meta_named(L, h, obj, key, "__index");
             }
         }
         wb_lv_error(L, "attempt to index a %s value%s", wb_lv_type_name(obj.t), wb_lv_varinfo(L, 0));
@@ -762,8 +772,11 @@ void wb_lv_setindex(wb_lv *L, wb_lv_value obj, wb_lv_value key, wb_lv_value v) {
             if (m) {
                 wb_lv_value h = wb_lv_table_get(L, m, wb_lv_str("__newindex"));
                 if (h.t == WB_LV_FUNCTION || h.t == WB_LV_CFUNCTION) {
-                    wb_lv_value args[3]; args[0] = obj; args[1] = key; args[2] = v;
-                    wb_lv_call(L, h, args, 3);
+                    { wb_lv_value args[3]; args[0] = obj; args[1] = key; args[2] = v;
+                      const char *sn = L->pending_name, *sw = L->pending_what;
+                      L->pending_name = "newindex"; L->pending_what = "metamethod";
+                      wb_lv_call(L, h, args, 3);
+                      L->pending_name = sn; L->pending_what = sw; }
                     return;
                 }
                 if (h.t == WB_LV_TABLE) { obj = h; continue; }
@@ -1379,6 +1392,8 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
             L->frames[L->nframes] = fn;
             L->fnames[L->nframes] = L->pending_name ? L->pending_name : fn->name;
             L->fwhats[L->nframes] = L->pending_what;
+            L->fchunks[L->nframes] = L->chunkname;
+            L->flines[L->nframes] = (unsigned short)L->curline;
             L->nframes++;
         }
         env *e = new_env(L, fn->defining);
