@@ -1504,3 +1504,16 @@ count is capped (2^27) so the byte arithmetic cannot wrap. Measured:
     before: 3221225477 at ~16 M entries
     after:  "tm.lua:1: not enough memory", len = 23 656 097, rc 0
 
+## 141: the arena raises when it cannot allocate
+
+Item 140 taught the table's slot array to fail politely, but the arena itself
+still returned NULL to every other caller -- interning a string, a closure's
+environment, a slab. heavy.lua's earlier sections fill gigabytes with interned
+strings, so the crash simply moved: still 139, now at 22 M entries.
+
+wb_lv_arena_alloc now raises "not enough memory" at the point of failure, before
+returning, so the longjmp unwinds through whatever pcall the program has.
+
+heavy.lua: FAIL(139, timeout kill at 57 s) -> PASS, exit 0, 60 s,
+"expected error: heavy.lua:151: not enough memory", size 23 664 966.
+

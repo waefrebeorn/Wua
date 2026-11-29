@@ -25,7 +25,13 @@ void *wb_lv_arena_alloc(wb_lv *L, size_t n) {
          * waste a whole 64K block. */
         size_t sz = need > WB_LV_SLAB ? need : WB_LV_SLAB;
         slab = (anode *)calloc(1, sizeof(anode) + sz);
-        if (!slab) return NULL;
+        if (!slab) {
+            /* The arena never reclaims, so this is the only place the whole
+             * engine can run out: raise where every caller can catch it rather
+             * than handing NULL up to a write (heavy.lua) and losing the reason. */
+            wb_lv_error(L, "not enough memory");
+            return NULL;
+        }
         slab->cap = sz; slab->used = 0;
         slab->next = L->root; L->root = slab;
         L->arena_slab = slab;
