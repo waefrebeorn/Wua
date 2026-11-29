@@ -97,10 +97,12 @@ struct wb_lv {
      * C functions (getinfo, pcall, ...) do not push. */
     wb_lv_func *frames[512];
     const char *fnames[512];
+    const char *fwhats[512];
     unsigned char cframes[512];     /* 1 = this level is a C function */
     unsigned short flines[512];     /* last line executed in that frame */
     int nframes;
-    const char *pending_name;        /* callee name of the call in flight */
+    const char *pending_name;
+    const char *pending_what;      /* "local" / "global" / "field" / "method" */        /* callee name of the call in flight */
     /* A `local x` that redeclares a name already living in the current scope
      * table must SHADOW it: a closure made before the redeclaration keeps the
      * old variable (locals.lua:301 vs 309). N_LOCAL creates the child scope and

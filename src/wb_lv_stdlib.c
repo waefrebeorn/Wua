@@ -1303,6 +1303,8 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         snprintf(srcbuf, sizeof srcbuf, "[string \"%.45s\"]", rawname);
         src = srcbuf;
     }
+    /* srcbuf is a stack local: the value handed to Lua must own its bytes */
+    if (src == srcbuf) src = wb_lv_intern(L, srcbuf, strlen(srcbuf));
     if (strchr(what, 'S')) {
         wb_lv_table_set(L, t, wb_lv_str("source"), wb_lv_str(src));
         wb_lv_table_set(L, t, wb_lv_str("short_src"), wb_lv_str((fn && is_c) ? "[C]" : src));
@@ -1316,7 +1318,17 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         wb_lv_table_set(L, t, wb_lv_str("currentline"), wb_lv_integer(fn ? L->curline : -1));
     if (strchr(what, 'n')) {
         wb_lv_table_set(L, t, wb_lv_str("name"), nm ? wb_lv_str(nm) : wb_lv_nil());
-        wb_lv_table_set(L, t, wb_lv_str("namewhat"), wb_lv_str(nm ? (fn ? "local" : "") : ""));
+        {
+            const char *nw = "";
+            if (nm) {
+                if (level >= 1) {
+                    int ix = L->nframes - 1 - (int)level;
+                    if (ix >= 0 && ix < L->nframes && L->fwhats[ix]) nw = L->fwhats[ix];
+                    else nw = fn ? "local" : "";
+                } else nw = L->pending_what ? L->pending_what : (fn ? "local" : "");
+            }
+            wb_lv_table_set(L, t, wb_lv_str("namewhat"), wb_lv_str(nw));
+        }
     }
     if (strchr(what, 'u')) {
         wb_lv_table_set(L, t, wb_lv_str("nups"), wb_lv_integer(fn ? 1 : 0));

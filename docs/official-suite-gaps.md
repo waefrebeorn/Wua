@@ -944,3 +944,21 @@ Known gaps (documented, not fixed):
   handling" limits, not just a depth counter.
 - `debug.sethook` implements only the return event; `debug.getinfo` reports
   one line per frame, not exact ones.
+
+## 106: chunk names, call-site names, and the line hook
+
+- A chunk runs with its own name and a fresh line counter; the tail-call path
+  sets them too (it enters the call loop directly). Error prefixes strip the
+  '@file' / '=name' markers, and an already-positioned message is not
+  prefixed twice.
+- `debug.getinfo(f).short_src` follows PUC's luaO_chunkid: '=' verbatim, '@'
+  loses the prefix and truncates at the front to "...<tail>", anything else
+  wraps as `[string "..."]`; an empty explicit name is `[string ""]` and a
+  chunk starting with a line break is `[string "..."]`. The formatted name is
+  interned — it was pointing into getinfo's stack frame and Lua read garbage.
+- `namewhat` is tracked per call site: local vs global (by checking the scope
+  chain), "field" for `t.x()`, "method" for `t:x()`.
+- STILL OPEN: `debug.sethook(f, "l")` fires no line events for a loaded chunk,
+  so db.lua's trace tests (which assert on the exact line sequence) fail at
+  the `assert(#l == 0)` inside its `test` helper.
+

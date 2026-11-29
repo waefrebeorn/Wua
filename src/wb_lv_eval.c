@@ -901,15 +901,26 @@ wb_lv_value wb_lv_eval_multi(wb_lv *L, ex *e, env *en, wb_lv_value **out, int *n
                         q->envtbl ? (int)wb_lv_table_get(L, q->envtbl, wb_lv_str("setmetatable")).t : -1);
         }
         const char *save_pn = L->pending_name;   /* nested calls restore it */
+        const char *save_pw = L->pending_what;
         if (e->t == N_CALL) {
-            if (e->e1 && e->e1->t == N_NAME) L->pending_name = e->e1->name;
-            else if (e->e1 && e->e1->t == N_INDEX && e->e1->e2 && e->e1->e2->t == N_STR)
+            if (e->e1 && e->e1->t == N_NAME) {
+                L->pending_name = e->e1->name;
+                /* a local shadows the global: db.lua:91 checks the distinction */
+                const char *w = "global";
+                for (env *q = en; q; q = q->parent)
+                    if (wb_lv_table_get(L, q->t, wb_lv_str(e->e1->name)).t != WB_LV_NIL) { w = "local"; break; }
+                L->pending_what = w;
+            } else if (e->e1 && e->e1->t == N_INDEX && e->e1->e2 && e->e1->e2->t == N_STR) {
                 L->pending_name = e->e1->e2->str;
+                L->pending_what = "field";
+            }
         } else if (e->e1 && e->e1->e2 && e->e1->e2->t == N_STR) {
             L->pending_name = e->e1->e2->str;      /* method name */
+            L->pending_what = "method";
         }
         int nr = wb_lv_call_value(L, callee, args, na, out);
         L->pending_name = save_pn;
+        L->pending_what = save_pw;
         free(args);
         if (L->has_err) return wb_lv_nil();
         *nout = nr;
@@ -1201,7 +1212,9 @@ int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int narg
     int r = call_lua_results_inner(L, fn, args, nargs);
     L->cur_fn = save;
     L->chunkname = save_chunk;
-    L->curline = save_line;
+    /* curline is NOT restored: the line hook compares against it, and putting
+     * the caller's line back makes its next statement fire a duplicate event */
+    (void)save_line;
     return r;
 }
 
@@ -1231,6 +1244,7 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
             L->cframes[L->nframes] = 0;
             L->frames[L->nframes] = fn;
             L->fnames[L->nframes] = L->pending_name ? L->pending_name : fn->name;
+            L->fwhats[L->nframes] = L->pending_what;
             L->nframes++;
         }
         env *e = new_env(L, fn->defining);
