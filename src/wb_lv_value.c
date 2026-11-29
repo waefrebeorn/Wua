@@ -96,7 +96,12 @@ const char *wb_lv_tostring_intern(wb_lv *L, wb_lv_value v) {
         if (!strpbrk(buf, ".eEnN")) strncat(buf, ".0", sizeof buf - strlen(buf) - 1);
         return wb_lv_intern(L, buf, strlen(buf));
     case WB_LV_STR:   return v.as.s;
-    case WB_LV_TABLE: snprintf(buf, sizeof buf, "table: %p", (void *)v.as.tab); return wb_lv_intern(L, buf, strlen(buf));
+    case WB_LV_TABLE:
+        /* A coroutine handle prints as "thread: 0x...", like Lua. */
+        snprintf(buf, sizeof buf, "%s: %p",
+                 (v.as.tab && v.as.tab->is_thread) ? "thread" : "table",
+                 (void *)v.as.tab);
+        return wb_lv_intern(L, buf, strlen(buf));
     case WB_LV_FUNCTION: snprintf(buf, sizeof buf, "function: %p", (void *)v.as.fn); return wb_lv_intern(L, buf, strlen(buf));
     case WB_LV_CFUNCTION: snprintf(buf, sizeof buf, "function: %p", (void *)v.as.cf.f); return wb_lv_intern(L, buf, strlen(buf));
     case WB_LV_MULTI: return wb_lv_intern(L, "(multi)", 8);
@@ -125,6 +130,14 @@ const char *wb_lv_tostring(wb_lv_value v) {
     case WB_LV_CFUNCTION: snprintf(fb, sizeof fb, "function: %p", (void *)v.as.cf.f); return fb;
     default: return "(?)";
     }
+}
+
+/* Type name as Lua reports it, for a VALUE. Differs from wb_lv_type_name()
+ * only for coroutine handles, which are tables internally: Lua calls them
+ * "thread". */
+const char *wb_lv_type_name_of(wb_lv_value v) {
+    if (v.t == WB_LV_TABLE && v.as.tab && v.as.tab->is_thread) return "thread";
+    return wb_lv_type_name(v.t);
 }
 
 const char *wb_lv_type_name(wb_lv_type t) {

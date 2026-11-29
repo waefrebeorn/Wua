@@ -125,6 +125,11 @@ struct wb_lv_table {
     int seq_dirty;
     unsigned gcgen;                  /* last mark generation (0 = none)     */
     int gc_done;                     /* __gc already ran                     */
+    /* A coroutine handle. Los Wua represents a coroutine as a table with a
+     * hidden `_co` pointer, so `type(co)` said "table" while Lua says
+     * "thread" -- coroutine.lua asserts on that in its first lines. The flag
+     * keeps the internal representation and fixes what Lua sees. */
+    int is_thread;
 };
 
 /* --------------------------------------------------------------- parser */

@@ -163,7 +163,7 @@ static wb_lv_value cfn_type(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     /* Lua raises "bad argument #1 to 'type' (value expected)" when called with
      * no argument -- pcall(type) must be false, not return "nil". */
     if (n < 1) { wb_lv_error(L, "bad argument #1 to 'type' (value expected)"); return wb_lv_nil(); }
-    return wb_lv_str(wb_lv_type_name(args[0].t));
+    return wb_lv_str(wb_lv_type_name_of(args[0]));
 }
 
 static wb_lv_value cfn_tostring(wb_lv *L, wb_lv_value *args, int n, void *ud) {

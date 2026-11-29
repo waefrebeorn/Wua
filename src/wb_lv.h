@@ -54,6 +54,8 @@ struct wb_lv_value {
 #define wb_lv_str(S)     ((wb_lv_value){.t=WB_LV_STR,  .as.s=(S), .slen=(S)?(size_t)strlen(S):0})
 #define wb_lv_strl(S,N) ((wb_lv_value){.t=WB_LV_STR,  .as.s=(S), .slen=(size_t)(N)})
 
+const char *wb_lv_type_name(wb_lv_type t);
+const char *wb_lv_type_name_of(wb_lv_value v);   /* Lua-visible: coroutine => "thread" */
 int    wb_lv_truthy(wb_lv_value v);
 int    wb_lv_equal(wb_lv *L, wb_lv_value a, wb_lv_value b);
 int    wb_lv_rawequal(wb_lv_value a, wb_lv_value b);

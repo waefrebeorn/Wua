@@ -426,7 +426,18 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
         case 'd': case 'i':
         case 'u': case 'o': case 'x': case 'X': {
             if (arg >= n) { free(buf); return wb_lv_nil(); }
-            int64_t v = wb_lv_tointeger(a[arg++], NULL);
+            wb_lv_value av = a[arg++];
+            int ok = 0;
+            int64_t v = wb_lv_tointeger(av, &ok);
+            /* Lua 5.4 requires an EXACTLY representable integer here:
+             * string.format("%d", 3.5) raises "number has no integer
+             * representation". Wua truncated it to 3, silently. */
+            if (av.t == WB_LV_NUM && (!ok || av.as.n != (double)v)) ok = 0;
+            if (!ok && av.t != WB_LV_INT) {
+                wb_lv_error(L, "bad argument #%d to 'format' (number has no integer representation)", arg);
+                free(buf);
+                return wb_lv_nil();
+            }
             /* Lua injects its integer length modifier (LUA_INTEGER_FRMLEN,
              * "ll" on this platform) before the conversion so the width
              * matches a 64-bit lua_Integer, and casts to the matching width.
@@ -452,6 +463,21 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
             if (arg >= n) { free(buf); return wb_lv_nil(); }
             double v = wb_lv_tonumber(a[arg++], NULL);
             snprintf(tmp, sizeof tmp, spec, v);
+            /* Lua prints %a with no precision as the SHORTEST form: 1.0 is
+             * "0x1p+0", not C's "0x1.0000000000000p+0" (which is what
+             * string.format("%a", 1.0) produced here and why math.lua's float
+             * formatting block diverged). Drop trailing mantissa zeros when
+             * the caller gave no precision. */
+            if ((conv == 'a' || conv == 'A') && !strchr(spec, '.')) {
+                char *dot = strchr(tmp, '.');
+                char *expo = strpbrk(tmp, (conv == 'a') ? "p" : "P");
+                if (dot && expo) {
+                    char *t = expo;
+                    while (t > dot + 1 && t[-1] == '0') t--;
+                    if (t == dot + 1) t = dot;         /* no fraction left */
+                    memmove(t, expo, strlen(expo) + 1);
+                }
+            }
             break;
         }
         case 's': {

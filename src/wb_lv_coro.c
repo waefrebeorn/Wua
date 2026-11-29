@@ -57,6 +57,14 @@ static void *main_fiber;
 #endif
 static wb_lv_coro *current;          /* the running coroutine, NULL for main */
 
+/* Is v a coroutine handle that has no C-side coroutine behind it -- i.e. the
+ * MAIN thread, which Lua models as a real thread object? */
+static int is_main_thread_value(wb_lv *L, wb_lv_value v) {
+    if (v.t != WB_LV_TABLE || !v.as.tab || !v.as.tab->is_thread) return 0;
+    wb_lv_value h = wb_lv_table_get(L, v.as.tab, wb_lv_str("_co"));
+    return h.t != WB_LV_INT;
+}
+
 static wb_lv_coro *co_from_value(wb_lv *L, wb_lv_value v) {
     if (v.t != WB_LV_TABLE) return NULL;
     wb_lv_value h = wb_lv_table_get(L, v.as.tab, wb_lv_str("_co"));
@@ -140,6 +148,14 @@ static wb_lv_value cfn_yield(wb_lv *L, wb_lv_value *args, int n, void *ud) {
 static wb_lv_value cfn_resume(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     wb_lv_coro *co = co_from_value(L, (n >= 1) ? args[0] : wb_lv_nil());
+    if (!co && n >= 1 && is_main_thread_value(L, args[0])) {
+        /* The main thread is a thread (type() says so), so resuming it is not
+         * an argument error -- it returns false + a message. coroutine.lua
+         * asserts exactly that on line 12. */
+        wb_lv_value out[2]; out[0] = wb_lv_bool(0);
+        out[1] = wb_lv_str(wb_lv_intern(L, "cannot resume non-suspended coroutine", 36));
+        return wb_lv_multi_value(L, out, 2);
+    }
     if (!co) { wb_lv_error(L, "bad argument #1 to 'resume' (coroutine expected)"); return wb_lv_nil(); }
     if (co->state == CO_DEAD) {
         wb_lv_value out[2]; out[0] = wb_lv_bool(0);
@@ -204,7 +220,12 @@ static wb_lv_value cfn_resume(wb_lv *L, wb_lv_value *args, int n, void *ud) {
 static wb_lv_value cfn_status(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     wb_lv_coro *co = co_from_value(L, (n >= 1) ? args[0] : wb_lv_nil());
-    if (!co) { wb_lv_error(L, "bad argument #1 to 'status' (coroutine expected)"); return wb_lv_nil(); }
+    if (!co) {
+        if (n >= 1 && is_main_thread_value(L, args[0]))
+            return wb_lv_str(wb_lv_intern(L, current ? "normal" : "running", current ? 6 : 7));
+        wb_lv_error(L, "bad argument #1 to 'status' (coroutine expected)");
+        return wb_lv_nil();
+    }
     if (co == current) return wb_lv_str(wb_lv_intern(L, "running", 7));
     switch (co->state) {
     case CO_SUSPENDED: return wb_lv_str(wb_lv_intern(L, "suspended", 9));
@@ -215,28 +236,80 @@ static wb_lv_value cfn_status(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     return wb_lv_str(wb_lv_intern(L, "suspended", 9));
 }
 
+/* Handle for the main thread. Lua returns a real thread object (and ismain ==
+ * true) when called from the main body; returning nil made every
+ * `local co, ismain = coroutine.running()` a nil dereference. */
+static wb_lv_table *main_thread_handle;
+
 static wb_lv_value cfn_running(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)a; (void)n; (void)ud;
-    if (!current) {
-        wb_lv_value out[2];
-        out[0] = wb_lv_nil();
-        out[1] = wb_lv_bool(1);
-        return wb_lv_multi_value(L, out, 2);
+    wb_lv_table *h;
+    int ismain;
+    if (current) {
+        h = current->handle_tab;
+        ismain = 0;
+    } else {
+        if (!main_thread_handle) {
+            main_thread_handle = wb_lv_table_new(L, 0, 2);
+            main_thread_handle->is_thread = 1;
+        }
+        h = main_thread_handle;
+        ismain = 1;
     }
-    /* the running coroutine's handle is not directly reachable; report main */
     wb_lv_value out[2];
-    out[0] = wb_lv_nil();
-    out[1] = wb_lv_bool(0);
+    out[0].t = WB_LV_TABLE; out[0].as.tab = h;
+    out[1] = wb_lv_bool(ismain);
     return wb_lv_multi_value(L, out, 2);
 }
 
 static wb_lv_value cfn_isyieldable(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)a; (void)n; (void)ud;
+    (void)ud;
+    /* coroutine.isyieldable([co]) -- with a handle it asks about THAT thread:
+     * suspended and running coroutines can yield, dead ones and the main
+     * thread cannot. Without an argument it is about the running one, which is
+     * what the old version did unconditionally (coroutine.lua:50 calls it with
+     * a suspended handle and expects true). */
+    if (n >= 1 && a[0].t != WB_LV_NIL) {
+        wb_lv_coro *co = co_from_value(L, a[0]);
+        if (!co) {
+            if (is_main_thread_value(L, a[0])) return wb_lv_bool(0);
+            return wb_lv_bool(0);
+        }
+        return wb_lv_bool(co->state == CO_SUSPENDED || co->state == CO_RUNNING);
+    }
 #ifdef WB_LV_FIBERS
     return wb_lv_bool(current != NULL);
 #else
     return wb_lv_bool(0);
 #endif
+}
+
+/* coroutine.close(co): Lua 5.4. A suspended or dead coroutine can be closed
+ * (its to-be-closed variables would run); a running or normal one cannot.
+ * Wua had no close() at all, which stopped coroutine.lua at its
+ * "testing 'coroutine.close'" section. To-be-closed variables are not
+ * implemented yet, so closing only marks the coroutine dead. */
+static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    (void)ud;
+    wb_lv_coro *co = co_from_value(L, (n >= 1) ? a[0] : wb_lv_nil());
+    if (!co) {
+        if (n >= 1 && is_main_thread_value(L, a[0])) {
+            /* Lua RAISES here rather than returning false+msg: from the main
+             * body the main thread is "running", from inside a coroutine it is
+             * "normal". coroutine.lua asserts on pcall catching it. */
+            wb_lv_error(L, "cannot close a %s coroutine", current ? "normal" : "running");
+            return wb_lv_nil();
+        }
+        wb_lv_error(L, "bad argument #1 to 'close' (coroutine expected)");
+        return wb_lv_nil();
+    }
+    if (co->state == CO_RUNNING || co->state == CO_NORMAL) {
+        wb_lv_error(L, "cannot close a %s coroutine",
+                    co->state == CO_NORMAL ? "normal" : "running");
+        return wb_lv_nil();
+    }
+    co->state = CO_DEAD;
+    return wb_lv_bool(1);
 }
 
 /* wrap: a function that resumes and raises on error */
@@ -267,6 +340,7 @@ static wb_lv_value cfn_wrap(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     wb_lv_coro *co = (wb_lv_coro *)calloc(1, sizeof *co);
     co->L = L; co->fn = args[0]; co->state = CO_SUSPENDED;
     co->handle_tab = wb_lv_table_new(L, 0, 2);
+    co->handle_tab->is_thread = 1;      /* Lua sees type(co) == "thread" */
     wb_lv_table_set(L, co->handle_tab, wb_lv_str("_co"), wb_lv_integer((int64_t)(intptr_t)co));
     wb_lv_value cf; cf.t = WB_LV_CFUNCTION; cf.as.cf.f = cfn_wrap_call; cf.as.cf.ud = co;
     return cf;
@@ -283,6 +357,7 @@ static wb_lv_value cfn_create(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     wb_lv_coro *co = (wb_lv_coro *)calloc(1, sizeof *co);
     co->L = L; co->fn = args[0]; co->state = CO_SUSPENDED;
     co->handle_tab = wb_lv_table_new(L, 0, 2);
+    co->handle_tab->is_thread = 1;      /* Lua sees type(co) == "thread" */
     wb_lv_table_set(L, co->handle_tab, wb_lv_str("_co"), wb_lv_integer((int64_t)(intptr_t)co));
     wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = co->handle_tab;
     return r;
@@ -310,6 +385,7 @@ void wb_lv_register_coro(wb_lv *L) {
     C("status", cfn_status);
     C("running", cfn_running);
     C("isyieldable", cfn_isyieldable);
+    C("close", cfn_close);
     C("wrap", cfn_wrap);
 #undef C
     wb_lv_value tv; tv.t = WB_LV_TABLE; tv.as.tab = t;

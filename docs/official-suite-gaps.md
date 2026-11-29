@@ -109,3 +109,29 @@ tar xzf lua-5.4.8-tests.tar.gz          # next to the repo, or set WUA_LUA_TESTS
 make official                            # all 33 files
 python3 tests/official_suite.py strings pm   # named files only
 ```
+
+## Fixed in this second pass (2026-11-29, later)
+
+11. **`utf8.len` accepted malformed sequences.** The decoder only checked the
+    lead byte, so `utf8.len("abc\xE3def")` counted `\xE3` + `def` as one
+    three-byte character and returned 5. It is now strict like `lutf8lib`:
+    continuation bytes must be 0x80..0xBF, and overlong forms, surrogates and
+    >0x10FFFF are rejected — returning `nil, <byte position>`. That is the
+    block utf8.lua:99 asserts on.
+12. **`string.format("%d", 3.5)` truncated silently.** Lua 5.4 requires an
+    exactly representable integer and raises "number has no integer
+    representation"; Wua answered 3. `%d`/`%i`/`%u`/`%o`/`%x`/`%X` now raise,
+    while `3.0` still formats as `3`.
+13. **`string.format("%a", 1.0)` printed C's full mantissa**
+    (`0x1.0000000000000p+0`). Lua prints the shortest form `0x1p+0`; trailing
+    mantissa zeros are dropped when no precision was given.
+14. **Coroutines were not threads to Lua.** A coroutine handle is a table with
+    a hidden `_co` pointer, so `type(co)` said "table" and
+    `coroutine.running()` returned nil for the main thread. Handles are now
+    flagged (`is_thread`), so `type()` is "thread", `tostring()` is
+    `thread: 0x...`, and `coroutine.running()` returns a real handle plus
+    `ismain`. `coroutine.resume(main)` returns false + "cannot resume
+    non-suspended coroutine" instead of raising, `coroutine.status(main)` is
+    "running"/"normal", `coroutine.isyieldable(co)` answers about the handle it
+    is given, and `coroutine.close` exists (raising for running/normal, as Lua
+    does). coroutine.lua now advances from line 11 to its to-be-closed section.

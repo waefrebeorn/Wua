@@ -935,24 +935,35 @@ void wb_lv_register_debug(wb_lv *L) {
 /* ---------------------------------------------------------------- utf8 */
 
 /* Decode one UTF-8 sequence at s[i]; returns its length, or 0 for invalid. */
+/* Strict UTF-8 decoder, matching lutf8lib's utf8_decode: continuation bytes
+ * must be 0x80..0xBF, overlong forms, surrogates and >0x10FFFF are rejected.
+ * The previous version accepted any byte after a lead byte, so
+ * utf8.len("abc\xE3def") counted the \xE3 followed by 'd','e' as one valid
+ * three-byte character and returned 5 where Lua returns nil + the byte
+ * position (utf8.lua's "error indication in utf8.len" block). */
 static int utf8_decode(const unsigned char *s, size_t len, size_t i, long *cp) {
     if (i >= len) return 0;
     unsigned c = s[i];
     if (c < 0x80) { *cp = c; return 1; }
-    if ((c & 0xE0) == 0xC0 && i + 1 < len) {
-        *cp = ((long)(c & 0x1F) << 6) | (s[i+1] & 0x3F);
-        return 2;
+
+    int nbytes;
+    unsigned long v, min;
+    if ((c & 0xE0) == 0xC0)      { nbytes = 1; v = c & 0x1Fu;  min = 0x80;    }
+    else if ((c & 0xF0) == 0xE0) { nbytes = 2; v = c & 0x0Fu;  min = 0x800;   }
+    else if ((c & 0xF8) == 0xF0) { nbytes = 3; v = c & 0x07u;  min = 0x10000; }
+    else return 0;   /* 0x80..0xBF stray continuation, or 0xF8..0xFF */
+
+    if (i + (size_t)nbytes >= len) return 0;          /* truncated sequence */
+    for (int k = 1; k <= nbytes; k++) {
+        unsigned cc = s[i + (size_t)k];
+        if ((cc & 0xC0u) != 0x80u) return 0;          /* not a continuation */
+        v = (v << 6) | (cc & 0x3Fu);
     }
-    if ((c & 0xF0) == 0xE0 && i + 2 < len) {
-        *cp = ((long)(c & 0x0F) << 12) | ((long)(s[i+1] & 0x3F) << 6) | (s[i+2] & 0x3F);
-        return 3;
-    }
-    if ((c & 0xF8) == 0xF0 && i + 3 < len) {
-        *cp = ((long)(c & 0x07) << 18) | ((long)(s[i+1] & 0x3F) << 12) |
-              ((long)(s[i+2] & 0x3F) << 6) | (s[i+3] & 0x3F);
-        return 4;
-    }
-    return 0;
+    if (v < min) return 0;                            /* overlong */
+    if (v > 0x10FFFFul) return 0;                     /* beyond Unicode */
+    if (v >= 0xD800ul && v <= 0xDFFFul) return 0;     /* surrogate half */
+    *cp = (long)v;
+    return nbytes + 1;
 }
 
 static wb_lv_value u_len(wb_lv *L, wb_lv_value *a, int n, void *ud) {

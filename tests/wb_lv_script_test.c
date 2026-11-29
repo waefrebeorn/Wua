@@ -101,6 +101,44 @@ int main(void) {
         }
     }
 
+    /* Lua 5.4 parity checks added with the second official-suite pass: each one
+     * is a behaviour the official suite asserts and Wua used to get wrong. */
+    {
+        const char *s =
+            "p1 = select(2, utf8.len('abc\\xE3def')) == 4\n"
+            "p2 = utf8.len('abc\\xE3def') == nil\n"
+            "p3 = utf8.len('h\\xC3\\xA9llo') == 5\n"
+            "p4 = utf8.len('\\xC0\\x80') == nil\n"
+            "p5 = not pcall(string.format, '%d', 3.5)\n"
+            "p6 = string.format('%d', 3.0) == '3'\n"
+            "p7 = string.format('%a', 1.0) == '0x1p+0'\n"
+            "p8 = string.format('%.3a', 0.5) == '0x1.000p-1'\n"
+            "p9 = type(coroutine.running()) == 'thread'\n"
+            "p10 = select(2, coroutine.running()) == true\n"
+            "p11 = not coroutine.resume(coroutine.running())\n"
+            "p12 = coroutine.status(coroutine.running()) == 'running'\n"
+            "p13 = tostring(coroutine.running()):match('^thread') ~= nil\n"
+            "p14 = not pcall(coroutine.close, coroutine.running())\n";
+        const char *e3 = wb_lv_run(L, s, "lua54_parity");
+        CHECK(e3 == NULL, "Lua 5.4 parity probes compiled + ran");
+        if (!e3) {
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "p1")),  "utf8.len reports the invalid byte position");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "p2")),  "utf8.len returns nil on a bad lead byte");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "p3")),  "utf8.len counts valid 2-byte characters");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "p4")),  "utf8.len rejects overlong encodings");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "p5")),  "%d rejects a non-integral float");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "p6")),  "%d accepts an integral float");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "p7")),  "%a prints the shortest form");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "p8")),  "%a honours an explicit precision");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "p9")),  "coroutine.running() is a thread");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "p10")), "coroutine.running() reports ismain");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "p11")), "resume(main) returns false, not an error");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "p12")), "status(main) is 'running'");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "p13")), "tostring(thread) says thread");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "p14")), "close(main) raises");
+        }
+    }
+
     free(src);
     wb_lv_free(L);
     printf("\n=== LV-SCRIPT TESTS: %d pass, %d fail ===\n", g_pass, g_fail);
