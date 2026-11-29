@@ -201,24 +201,42 @@ const char *wb_lv_intern(wb_lv *L, const char *bytes, size_t len) {
 
 /* ---------------------------------------------------------------- tables */
 
+/* Lua: an integer and a float are the same key only when the float is
+ * integral AND converts to that integer exactly. (-9223372036854775807 as a
+ * double IS -2^63, so the naive cast made a[-maxint] find a[-2^63.0];
+ * attrib.lua:469.) */
+static int num_canon(wb_lv_value k, int64_t *out) {
+    if (k.t == WB_LV_INT) { if (out) *out = k.as.i; return 1; }
+    if (k.t != WB_LV_NUM) return 0;
+    double d = k.as.n;
+    if (!(d >= -9223372036854775808.0 && d < 9223372036854775808.0)) return 0;
+    if (d != (double)(int64_t)d) return 0;      /* not integral, or rounded */
+    if (out) *out = (int64_t)d;
+    return 1;
+}
+
 static unsigned valhash(wb_lv_value k) {
     /* length-aware: an embedded-NUL key hashes its full bytes */
     if (k.t == WB_LV_STR) return k.slen ? strhash(k.as.s, k.slen) : 2166136261u;
-    if (k.t == WB_LV_NUM) { double d = k.as.n; return (unsigned)((unsigned long long)(d * 2654435761.0)); }
-    if (k.t == WB_LV_INT) return (unsigned)((unsigned long long)k.as.i * 2654435761u);
+    if (k.t == WB_LV_INT || k.t == WB_LV_NUM) {
+        int64_t ci;
+        if (num_canon(k, &ci)) return (unsigned)((unsigned long long)ci * 2654435761u);
+        double d = (k.t == WB_LV_NUM) ? k.as.n : (double)k.as.i;
+        return (unsigned)((unsigned long long)(d * 2654435761.0));
+    }
     return (unsigned)(uintptr_t)k.as.tab | (unsigned)(uintptr_t)k.as.fn;
 }
 
 static int keyeq(wb_lv_value a, wb_lv_value b) {
-    if (a.t != b.t) {
-        /* 1 and 1.0 are the same key in Lua */
-        if ((a.t == WB_LV_INT && b.t == WB_LV_NUM) || (a.t == WB_LV_NUM && b.t == WB_LV_INT)) {
-            double x = (a.t == WB_LV_INT) ? (double)a.as.i : a.as.n;
-            double y = (b.t == WB_LV_INT) ? (double)b.as.i : b.as.n;
-            return x == y;
-        }
-        return 0;
+    if ((a.t == WB_LV_INT || a.t == WB_LV_NUM) && (b.t == WB_LV_INT || b.t == WB_LV_NUM)) {
+        int64_t x, y;
+        int ax = num_canon(a, &x), by = num_canon(b, &y);
+        if (ax && by) return x == y;            /* both exact integers */
+        double dx = (a.t == WB_LV_NUM) ? a.as.n : (double)a.as.i;
+        double dy = (b.t == WB_LV_NUM) ? b.as.n : (double)b.as.i;
+        return dx == dy;
     }
+    if (a.t != b.t) return 0;
     if (a.t == WB_LV_NUM) return a.as.n == b.as.n;
     if (a.t == WB_LV_INT) return a.as.i == b.as.i;
     /* content equality: callers may hand us a non-interned C string */
