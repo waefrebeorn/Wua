@@ -838,7 +838,12 @@ static wb_lv_value cfn_require(wb_lv *L, wb_lv_value *args, int n, void *ud) {
             wb_lv_error(L, "error loading module '%s' from file '%s': %s", name, found, m);
             return wb_lv_nil();
         }
-        wb_lv_value cargs[2]; cargs[0] = wb_lv_str(name); cargs[1] = wb_lv_str(found);
+        /* the module receives (name, path) and may KEEP them: both must be owned
+         * copies, not pointers into this stack frame (attrib.lua's names.lua
+         * returns {...} and the path came back as garbage). */
+        wb_lv_value cargs[2];
+        cargs[0] = wb_lv_str(wb_lv_intern(L, name, strlen(name)));
+        cargs[1] = wb_lv_str(wb_lv_intern(L, found, strlen(found)));
         wb_lv_value *out = NULL;
         int nr = wb_lv_call_value(L, chunk, cargs, 2, &out);
         if (L->has_err) return wb_lv_nil();

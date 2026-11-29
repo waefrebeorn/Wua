@@ -2,6 +2,7 @@
  * wb_lv_stdlib.c -- the table / math / os / io libraries.
  * See wb_lv_internal.h.
  */
+#include <errno.h>
 #include "wb_lv_internal.h"
 
 #include <math.h>
@@ -909,6 +910,8 @@ static FILE *get_file(wb_lv *L, wb_lv_value v, int argn) {
 static void mark_file(wb_lv *L, wb_lv_value v, int is_std);   /* fwd: io.open */
 static wb_lv_value i_flush(wb_lv *L, wb_lv_value *a, int n, void *ud);
 static wb_lv_value i_close(wb_lv *L, wb_lv_value *a, int n, void *ud);
+static wb_lv_value f_write(wb_lv *L, wb_lv_value *a, int n, void *ud);
+static wb_lv_value f_read(wb_lv *L, wb_lv_value *a, int n, void *ud);
 
 static wb_lv_value i_open(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
@@ -919,10 +922,16 @@ static wb_lv_value i_open(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     const char *mode = (n >= 2 && a[1].t == WB_LV_STR) ? a[1].as.s : "r";
     FILE *f = fopen(a[0].as.s, mode);
     if (!f) {
-        wb_lv_value out[2];
+        /* PUC: nil, "<name>: <strerror>", <errno> (files.lua:43 checks the
+         * number; the "cannot open" text alone is not enough) */
+        int e = errno;
+        char msg[512];
+        snprintf(msg, sizeof msg, "%s: %s", a[0].as.s, strerror(e));
+        wb_lv_value out[3];
         out[0] = wb_lv_nil();
-        out[1] = wb_lv_str(wb_lv_intern(L, "cannot open file", 17));
-        return wb_lv_multi_value(L, out, 2);
+        out[1] = wb_lv_str(wb_lv_intern(L, msg, strlen(msg)));
+        out[2] = wb_lv_integer(e);
+        return wb_lv_multi_value(L, out, 3);
     }
     wb_lv_table *t = wb_lv_table_new(L, 0, 4);
     wb_lv_table_set(L, t, wb_lv_str("f"), wb_lv_integer((int64_t)(intptr_t)f));
@@ -1022,15 +1031,36 @@ static wb_lv_value i_lines(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     return it;
 }
 
+/* io.write goes to the CURRENT default output (io.output(f) redirects it), and
+ * a file handle's :write method to that file. */
+static FILE *default_out(wb_lv *L) {
+    wb_lv_value h = wb_lv_get_global(L, "__wua_stdout");
+    if (h.t == WB_LV_TABLE) {
+        wb_lv_value f = wb_lv_table_get(L, h.as.tab, wb_lv_str("f"));
+        if (f.t == WB_LV_INT && f.as.i) return (FILE *)(intptr_t)f.as.i;
+    }
+    return stdout;
+}
+
+static FILE *out_of(wb_lv *L, wb_lv_value *a, int n) {
+    if (n >= 1 && a[0].t == WB_LV_TABLE) {
+        wb_lv_value f = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("f"));
+        if (f.t == WB_LV_INT && f.as.i) return (FILE *)(intptr_t)f.as.i;
+    }
+    return default_out(L);
+}
+
 static wb_lv_value i_write(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
+    FILE *out = default_out(L);
     for (int i = 0; i < n; i++) {
         wb_lv_value v = a[i];
-        if (v.t == WB_LV_STR) fwrite(v.as.s, 1, v.slen, stdout);
-        else if (v.t == WB_LV_INT || v.t == WB_LV_NUM) fputs(wb_lv_tostring_intern(L, v), stdout);
+        if (v.t == WB_LV_STR) fwrite(v.as.s, 1, v.slen, out);
+        else if (v.t == WB_LV_INT || v.t == WB_LV_NUM) fputs(wb_lv_tostring_intern(L, v), out);
     }
     return wb_lv_nil();
 }
+
 
 static wb_lv_value i_read(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
@@ -1062,13 +1092,14 @@ static wb_lv_table *file_methods(wb_lv *L) {
     wb_lv_table *mt = wb_lv_table_new(L, 0, 8);
     wb_lv_table *idx = wb_lv_table_new(L, 0, 8);
     struct { const char *n; wb_lv_cfn f; } ms[] = {
-        {"close", i_close}, {"flush", i_flush},
+        {"close", i_close}, {"flush", i_flush}, {"write", f_write}, {"read", f_read},
         {NULL, NULL}};
     for (int i = 0; ms[i].n; i++) {
         wb_lv_value f; f.t = WB_LV_CFUNCTION; f.as.cf.f = ms[i].f; f.as.cf.ud = NULL;
         wb_lv_table_set(L, idx, wb_lv_str(ms[i].n), f);
     }
     wb_lv_table_set(L, mt, wb_lv_str("__index"), (wb_lv_value){ .t = WB_LV_TABLE, .as.tab = idx });
+    wb_lv_table_set(L, mt, wb_lv_str("__name"), wb_lv_str("FILE*"));
     wb_lv_value holder; holder.t = WB_LV_TABLE; holder.as.tab = wb_lv_table_new(L, 0, 1);
     wb_lv_table_set(L, holder.as.tab, wb_lv_str("m"), (wb_lv_value){ .t = WB_LV_TABLE, .as.tab = mt });
     wb_lv_table_set(L, holder.as.tab, wb_lv_str("meta"), (wb_lv_value){ .t = WB_LV_BOOL, .as.b = 1 });
