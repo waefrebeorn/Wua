@@ -967,14 +967,18 @@ static wb_lv_value i_open(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 
 static wb_lv_value f_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    FILE *f = get_file(L, (n >= 1) ? a[0] : wb_lv_nil(), 1);
-    if (!f) return wb_lv_nil();
-    fclose(f);
-    if (n >= 1 && a[0].t == WB_LV_TABLE)
-        wb_lv_table_set(L, a[0].as.tab, wb_lv_str("closed"), wb_lv_bool(1));
-    return wb_lv_bool(1);
+    /* a METHOD call: `f.close()` with no handle has nothing to close, and the
+     * standard streams refuse to close (files.lua:27) */
+    if (n < 1) { wb_lv_error(L, "bad argument #1 to 'close' (FILE* expected, got no value)"); return wb_lv_nil(); }
+    if (a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'close' (FILE* expected)"); return wb_lv_nil(); }
+    if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t != WB_LV_NIL) {
+        wb_lv_value all[2];
+        all[0] = wb_lv_nil();
+        all[1] = wb_lv_str("cannot close standard file");
+        return wb_lv_multi_value(L, all, 2);
+    }
+    return i_close(L, a, n, ud);
 }
-
 static wb_lv_value f_write(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     FILE *f = get_file(L, (n >= 1) ? a[0] : wb_lv_nil(), 1);
@@ -1163,7 +1167,7 @@ static wb_lv_table *file_methods(wb_lv *L) {
     wb_lv_table *mt = wb_lv_table_new(L, 0, 8);
     wb_lv_table *idx = wb_lv_table_new(L, 0, 8);
     struct { const char *n; wb_lv_cfn f; } ms[] = {
-        {"close", i_close}, {"flush", i_flush}, {"write", f_write}, {"read", f_read}, {"seek", f_seek},
+        {"close", f_close}, {"flush", i_flush}, {"write", f_write}, {"read", f_read}, {"seek", f_seek},
         {NULL, NULL}};
     for (int i = 0; ms[i].n; i++) {
         wb_lv_value f; f.t = WB_LV_CFUNCTION; f.as.cf.f = ms[i].f; f.as.cf.ud = NULL;
@@ -1218,10 +1222,16 @@ static wb_lv_value i_output(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_set_global(L, "__wua_stdout", h);
     return h;
 }
+/* the method and the library function are different in Lua: `f.close()` with no
+ * handle is an error, while `io.close()` closes the default output
+ * (verybig.lua:147). */
 static wb_lv_value i_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    /* calling close with no handle is an error, not a nil result */
-    if (n < 1) { wb_lv_error(L, "bad argument #1 to 'close' (FILE* expected, got no value)"); return wb_lv_nil(); }
+    if (n < 1) {
+        wb_lv_value h = wb_lv_get_global(L, "__wua_stdout");
+        if (h.t != WB_LV_TABLE) return wb_lv_nil();
+        return i_close(L, &h, 1, ud);      /* io.close() -> the default output */
+    }
     if (a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'close' (FILE* expected)"); return wb_lv_nil(); }
     if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t != WB_LV_NIL) {
         wb_lv_value all[3];
