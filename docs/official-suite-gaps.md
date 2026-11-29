@@ -1254,4 +1254,10 @@ files.lua BACKWARDS, 220 -> 116: the earlier part of the file depends on
 `collectgarbage()` closing handles in the same call, which is what PUC's
 fullgc does. So the reachability bug has to be fixed in the mark phase (make
 the temporaries visible to the collector), not by reshaping the finalizer.
+Measured since: the live handle from :208 is finalized during the statement on
+line 215 (the 1000-write loop), and a table whose __gc is not callable is
+finalized again on the next cycle (gc_done is only set when a handler runs).
+So the missing piece is a ROOT: at that boundary the collector does not see the
+local that holds the handle. Dump the root set (globals, envst[], stk[], va[])
+at that boundary and diff it against the scope chain the evaluator is using.
 
