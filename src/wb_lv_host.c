@@ -736,6 +736,38 @@ static char *lv_searchpath(const char *name, const char *path, char *out, size_t
     return NULL;
 }
 
+/* Append "\n\tno file '<candidate>'" for every template in `path`. `mod` is the
+ * module name already mapped to the directory separator. */
+static size_t pkg_list_candidates(char **buf, size_t *cap, size_t off,
+                                  const char *path, const char *mod) {
+    size_t mi = strlen(mod);
+    const char *t = path;
+    while (t && *t) {
+        const char *semi = strchr(t, ';');
+        size_t tlen = semi ? (size_t)(semi - t) : strlen(t);
+        size_t need = tlen * (mi ? mi : 1) + 32;
+        if (off + need > *cap) {
+            while (off + need > *cap) *cap *= 2;
+            char *nb = (char *)realloc(*buf, *cap);
+            if (!nb) return off;
+            *buf = nb;
+        }
+        char *c = (char *)malloc(tlen * (mi ? mi : 1) + 8);
+        if (!c) break;
+        size_t o = 0;
+        for (size_t i = 0; i < tlen; i++) {
+            if (t[i] == '?') { memcpy(c + o, mod, mi); o += mi; }
+            else c[o++] = t[i];
+        }
+        c[o] = 0;
+        off += (size_t)snprintf(*buf + off, *cap - off, "\n\tno file '%s'", c);
+        free(c);
+        if (!semi) break;
+        t = semi + 1;
+    }
+    return off;
+}
+
 static wb_lv_value cfn_require(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     if (n < 1 || args[0].t != WB_LV_STR) { wb_lv_error(L, "bad argument #1 to 'require' (string expected)"); return wb_lv_nil(); }
@@ -788,6 +820,12 @@ static wb_lv_value cfn_require(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         wb_lv_value p = wb_lv_table_get(L, pkg.as.tab, wb_lv_str("path"));
         if (p.t == WB_LV_STR) path = p.as.s;
     }
+    /* A non-string package.path is an error, as in PUC's findfile
+     * (attrib.lua:44 sets it to a table and expects "package.path"). */
+    if (pkg.t == WB_LV_TABLE) {
+        wb_lv_value p = wb_lv_table_get(L, pkg.as.tab, wb_lv_str("path"));
+        if (p.t != WB_LV_STR) { wb_lv_error(L, "'package.path' must be a string"); return wb_lv_nil(); }
+    }
     char found[1024];
     if (lv_searchpath(name, path, found, sizeof found)) {
         wb_lv_value fargs[1]; fargs[0] = wb_lv_str(found);
@@ -810,7 +848,29 @@ static wb_lv_value cfn_require(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         return res;
     }
 
-    wb_lv_error(L, "module '%s' not found", name);
+    {
+        char mod[512]; size_t mi = 0;
+        for (const char *q = name; *q && mi + 8 < sizeof mod; q++)
+            mod[mi++] = (*q == '.') ? '/' : *q;
+        mod[mi] = 0;
+        size_t cap = 512, off = 0;
+        char *b = (char *)malloc(cap);
+        if (b) {
+            off += (size_t)snprintf(b + off, cap - off, "module '%s' not found:", name);
+            off += (size_t)snprintf(b + off, cap - off, "\n\tno field package.preload['%s']", name);
+            char cpathbuf[512] = "";
+            if (pkg.t == WB_LV_TABLE) {
+                wb_lv_value cp = wb_lv_table_get(L, pkg.as.tab, wb_lv_str("cpath"));
+                if (cp.t == WB_LV_STR && cp.as.s) snprintf(cpathbuf, sizeof cpathbuf, "%s", cp.as.s);
+            }
+            off = pkg_list_candidates(&b, &cap, off, path, mod);
+            off = pkg_list_candidates(&b, &cap, off, cpathbuf, mod);
+            /* No "chunk:line:" prefix: PUC raises this through lua_error with
+             * the message already formatted (attrib.lua compares exactly). */
+            wb_lv_error_value(L, wb_lv_str(wb_lv_intern(L, b, off)));
+            free(b);
+        } else wb_lv_error(L, "module '%s' not found", name);
+    }
     return wb_lv_nil();
 }
 
@@ -820,9 +880,73 @@ static wb_lv_value cfn_pkg_loadlib(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)a; (void)n; (void)ud;
     return wb_lv_nil();
 }
+/* package.searchpath(name, path [, sep [, rep]]): try every template and
+ * return the first file that exists; otherwise nil plus the "no file '...'"
+ * list (attrib.lua counts both the substituted names and the newlines). */
 static wb_lv_value cfn_pkg_searchpath(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)a; (void)n; (void)ud;
-    return wb_lv_nil();
+    (void)ud;
+    if (n < 2 || a[0].t != WB_LV_STR || a[1].t != WB_LV_STR) {
+        wb_lv_error(L, "bad argument to 'searchpath' (string expected)");
+        return wb_lv_nil();
+    }
+    const char *name = a[0].as.s;
+    const char *path = a[1].as.s;
+    char sep = (n >= 3 && a[2].t == WB_LV_STR && a[2].as.s && a[2].as.s[0]) ? a[2].as.s[0] : '.';
+    const char *rep = (n >= 4 && a[3].t == WB_LV_STR && a[3].as.s) ? a[3].as.s : "/";
+
+    char mod[512]; size_t mi = 0;
+    for (const char *q = name; *q && mi + 8 < sizeof mod; q++) {
+        if (*q == sep) { size_t rl = strlen(rep); memcpy(mod + mi, rep, rl); mi += rl; }
+        else mod[mi++] = *q;
+    }
+    mod[mi] = 0;
+
+    size_t elen = 0, ecap = 256;
+    char *errs = (char *)malloc(ecap);
+    size_t ccap = 512;
+    char *cand = (char *)malloc(ccap);
+    const char *t = path;
+    while (cand && t && *t) {
+        const char *semi = strchr(t, ';');
+        size_t tlen = semi ? (size_t)(semi - t) : strlen(t);
+        if (tlen * (mi ? mi : 1) + 64 > ccap) {
+            ccap = tlen * (mi ? mi : 1) + 64;
+            char *nc = (char *)realloc(cand, ccap);
+            if (!nc) break;
+            cand = nc;
+        }
+        size_t o = 0;
+        for (size_t i = 0; i < tlen; i++) {
+            if (t[i] == '?') {
+                memcpy(cand + o, mod, mi); o += mi;
+            } else cand[o++] = t[i];
+        }
+        cand[o] = 0;
+        FILE *f = fopen(cand, "rb");
+        if (f) {
+            fclose(f);
+            free(errs);
+            wb_lv_value r = wb_lv_str(wb_lv_intern(L, cand, strlen(cand)));
+            free(cand);
+            return r;
+        }
+        size_t need = strlen(cand) + 24;
+        if (elen + need > ecap) {
+            while (elen + need > ecap) ecap *= 2;
+            char *ne = (char *)realloc(errs, ecap);
+            if (!ne) break;
+            errs = ne;
+        }
+        elen += (size_t)snprintf(errs + elen, ecap - elen, "%sno file '%s'", elen ? "\n\t" : "", cand);
+        if (!semi) break;
+        t = semi + 1;
+    }
+    wb_lv_value all[2];
+    all[0] = wb_lv_nil();
+    all[1] = errs ? wb_lv_str(wb_lv_intern(L, errs, elen)) : wb_lv_str("no file");
+    free(errs);
+    free(cand);
+    return wb_lv_multi_value(L, all, 2);
 }
 
 
