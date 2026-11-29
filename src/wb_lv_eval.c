@@ -1393,6 +1393,20 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
             wb_lv_value *ta = L->tail_args; int tn = L->tail_n;
             L->tail = 0; L->tail_args = NULL;
             env_pop(L);       /* this frame's scope is done; reuse its depth */
+            /* a chain of __call metamethods is resolved HERE, iteratively: going
+             * through wb_lv_call_value recursed 100 frames per tail call and
+             * blew the stack on calls.lua's 10k-deep chain */
+            while (tfn.t != WB_LV_FUNCTION && tfn.t != WB_LV_CFUNCTION) {
+                wb_lv_table *m = wb_lv_getmetatable(L, tfn);
+                wb_lv_value h = m ? wb_lv_table_get(L, m, wb_lv_str("__call")) : wb_lv_nil();
+                if (h.t == WB_LV_NIL) break;
+                wb_lv_value *na2 = (wb_lv_value *)malloc((size_t)(tn + 1) * sizeof(*na2));
+                if (!na2) { free(ta); wb_lv_error(L, "out of memory"); break; }
+                na2[0] = tfn;
+                if (tn) memcpy(na2 + 1, ta, (size_t)tn * sizeof(*na2));
+                free(ta); ta = na2; tn++;
+                tfn = h;
+            }
             if (tfn.t == WB_LV_FUNCTION) {
                 fn = tfn.as.fn; args = ta; nargs = tn;
                 pending = ta;
