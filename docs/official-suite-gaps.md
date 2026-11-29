@@ -1016,3 +1016,12 @@ Definition-line, do-block and trailing-return attribution are now PUC-exact
 "large gaps in source" case (a chunk with X/Y placeholders separated by runs
 of ~1-1000 newlines), where an expected line 3 is reported as 2.
 
+## 112: label lines are recorded, the duplicate check stays off
+
+`break outside loop` now names the `break` token's own line (errors.lua:78's
+checksyntax). Label definitions record their line and block id, but PUC's
+"label 'A' already defined on line N" check cannot be enabled yet: P->blk does
+not match PUC's visibility rules, and turning it on rejects legal programs
+(goto.lua:77 reuses a name in a nested block). The record is in place; the
+check is a no-op until the block identity is right.
+

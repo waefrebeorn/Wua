@@ -111,14 +111,20 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method);
  * function-local (labels do not cross functions). */
 
 static void p_label(parser *P, const char *name, int line) {
-    (void)line;
+    /* NOTE: PUC rejects a label repeated in the same block, but Wua's block
+     * identity (P->blk) does not yet match PUC's visibility rules: enabling this
+     * rejects legal programs (goto.lua:77 reuses a name in a nested block), so
+     * the record keeps the line and the check stays off (docs item 112). */
     if (P->nlabel >= P->clabel) {
         int nc = P->clabel ? P->clabel * 2 : 8;
         P->label = (const char **)realloc(P->label, (size_t)nc * sizeof(char *));
         P->ldep  = (int *)realloc(P->ldep,   (size_t)nc * sizeof(int));
+        P->lline = (int *)realloc(P->lline,  (size_t)nc * sizeof(int));
+        P->lblk  = (int *)realloc(P->lblk,   (size_t)nc * sizeof(int));
         P->clabel = nc;
     }
-    P->label[P->nlabel] = name; P->ldep[P->nlabel] = P->depth; P->nlabel++;
+    P->label[P->nlabel] = name; P->ldep[P->nlabel] = P->depth;
+    P->lline[P->nlabel] = line; P->lblk[P->nlabel] = P->blk; P->nlabel++;
 }
 
 static void p_goto(parser *P, const char *name) {
@@ -346,17 +352,17 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method) {
     f->names = params; f->nlist = np;
     /* labels/gotos are function-local: save the enclosing scope, give this
      * function a fresh one, and validate+free it when the body closes */
-    const char **sL = P->label; int *sD = P->ldep; int sN = P->nlabel, sC = P->clabel;
+    const char **sL = P->label; int *sD = P->ldep; int *sLL = P->lline; int *sBK = P->lblk; int sN = P->nlabel, sC = P->clabel;
     const char **sG = P->gotol; int *sGD = P->gdep; int *sGR = P->gres; int sGN = P->ngoto, sGC = P->cgoto;
-    P->label = NULL; P->ldep = NULL; P->nlabel = P->clabel = 0;
+    P->label = NULL; P->ldep = NULL; P->lline = NULL; P->lblk = NULL; P->nlabel = P->clabel = 0;
     P->gotol = NULL; P->gdep = NULL; P->gres = NULL; P->ngoto = P->cgoto = 0;
     int m = 0;
     f->e1 = parse_block(P, &m);
     if (!(m & U_END)) perr_here(P, "'end' expected");
     f->endline = P->endline;       /* line of the closing 'end' */
     p_validate_gotos(P);
-    free(P->label); free(P->ldep); free(P->gotol); free(P->gdep); free(P->gres);
-    P->label = sL; P->ldep = sD; P->nlabel = sN; P->clabel = sC;
+    free(P->label); free(P->ldep); free(P->lline); free(P->lblk); free(P->gotol); free(P->gdep); free(P->gres);
+    P->label = sL; P->ldep = sD; P->lline = sLL; P->lblk = sBK; P->nlabel = sN; P->clabel = sC;
     P->gotol = sG; P->gdep = sGD; P->gres = sGR; P->ngoto = sGN; P->cgoto = sGC;
     return f;
 }
@@ -497,7 +503,7 @@ static ex *parse_stmt(parser *P) {
         wb_lv_next_tok(P);
         if (P->loop_depth == 0) {
             char bm[80];
-            snprintf(bm, sizeof bm, "break outside loop at line %d", P->cur.line);
+            snprintf(bm, sizeof bm, "break outside loop at line %d", s->line);
             wb_lv_perr(P, bm);
         }
         s->t = N_BREAK;
