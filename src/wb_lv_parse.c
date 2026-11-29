@@ -705,6 +705,15 @@ static ex *parse_stmt(parser *P) {
             if (P->err) break;
             targets[nt++] = t;
         }
+        /* Only a name or an index expression can be assigned to: `0 = 1` is a
+         * syntax error, not an assignment to a temporary (literals.lua:125
+         * loads one byte at a time and requires the failure). */
+        for (int i = 0; i < nt; i++)
+            if (targets[i] && targets[i]->t != N_NAME && targets[i]->t != N_INDEX) {
+                wb_lv_perr(P, "unexpected symbol near unexpected expression");
+                break;
+            }
+        if (P->err) return s;
         for (int i = 0; i < nt; i++)
             if (targets[i] && targets[i]->t == N_NAME && const_local(P, targets[i]->name)) {
                 char cbuf[160];
@@ -766,16 +775,17 @@ static ex *parse_block(parser *P, int *matched) {
     return b;
 }
 
-const char *wb_lv_parse_driver(wb_lv *L, const char *src, pool *pl, ex **out) {
+const char *wb_lv_parse_driver_n(wb_lv *L, const char *src, size_t len, pool *pl, ex **out) {
     parser P;
     memset(&P, 0, sizeof P);
-    P.src = src; P.line = 1; P.L = L; P.pl = pl; P.p = 0;
+    P.src = src; P.len = len; P.line = 1; P.L = L; P.pl = pl; P.p = 0;
     wb_lv_next_tok(&P);
     int m = 0;
     ex *root = parse_block(&P, &m);
     p_validate_gotos(&P);                    /* root-scope goto validation */
     free(P.label); free(P.ldep); free(P.gotol); free(P.gdep); free(P.gres);
     free(P.cname); free(P.cdep); free(P.cflag);
+    free(P.lit); free(P.litlen);
     if (P.err || L->has_err) {
         if (!L->err[0]) snprintf(L->err, sizeof L->err, "parse error");
         return L->err;
@@ -786,4 +796,8 @@ const char *wb_lv_parse_driver(wb_lv *L, const char *src, pool *pl, ex **out) {
     }
     *out = root;
     return NULL;
+}
+
+const char *wb_lv_parse_driver(wb_lv *L, const char *src, pool *pl, ex **out) {
+    return wb_lv_parse_driver_n(L, src, strlen(src), pl, out);
 }

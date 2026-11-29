@@ -876,7 +876,8 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     if (n < 1) return wb_lv_nil();
     const char *src = NULL;
-    if (args[0].t == WB_LV_STR) src = args[0].as.s;
+    size_t srclen = 0;                 /* chunks may contain NUL bytes */
+    if (args[0].t == WB_LV_STR) { src = args[0].as.s; srclen = args[0].slen; }
     else {
         /* a function chunk: call it repeatedly and concatenate */
         wb_lv_value f = args[0];
@@ -887,21 +888,17 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
             if (L->has_err) break;
             if (nr == 0 || out[0].t == WB_LV_NIL) break;
             if (out[0].t != WB_LV_STR) break;
-            size_t l = strlen(out[0].as.s);
+            size_t l = out[0].slen ? out[0].slen : strlen(out[0].as.s);
             if (len + l + 1 > cap) { cap = (len + l + 1) * 2; buf = (char *)realloc(buf, cap); }
             memcpy(buf + len, out[0].as.s, l); len += l;
             if (buf) buf[len] = 0;
         }
         src = buf ? buf : "";
-        /* fall through: compile below */
-        L->pool = L->pool;   /* no-op */
-        wb_lv_value *out = NULL;
-        int nr = wb_lv_call_value(L, wb_lv_nil(), NULL, 0, &out);
-        (void)nr;
+        srclen = len;
         /* compile */
         wb_lv_pool_get(L);
         ex *root = NULL;
-        const char *err = wb_lv_parse_driver(L, src, L->pool, &root);
+        const char *err = wb_lv_parse_driver_n(L, src, srclen, L->pool, &root);
         free(buf);
         if (err) return load_syntax_error(L, err);
         wb_lv_func *fn = WB_LV_ALLOC(wb_lv_func, L);
@@ -912,7 +909,7 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     }
     wb_lv_pool_get(L);
     ex *root = NULL;
-    const char *err = wb_lv_parse_driver(L, src, L->pool, &root);
+    const char *err = wb_lv_parse_driver_n(L, src, srclen, L->pool, &root);
     if (err) return load_syntax_error(L, err);
     wb_lv_func *fn = WB_LV_ALLOC(wb_lv_func, L);
     fn->body = root; fn->name = "=chunk"; fn->defining = NULL;

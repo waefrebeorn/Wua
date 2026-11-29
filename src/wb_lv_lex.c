@@ -10,6 +10,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* PUC appends " near '<token>'" to every syntax error; scripts match on it
+ * (literals.lua's lexerror, attrib.lua's package config checks). */
+static const char *lit_canon(parser *P, const char *b, size_t len);   /* fwd */
+
+void wb_lv_perr_near(parser *P, const char *msg, const char *text, size_t len) {
+    if (!P->err) {
+        char buf[512];
+        if (text && len) {
+            char tok[64];
+            size_t k = len < 40 ? len : 40;
+            memcpy(tok, text, k); tok[k] = 0;
+            snprintf(buf, sizeof buf, "%s near '%s'", msg, tok);
+        } else snprintf(buf, sizeof buf, "%s", msg);
+        wb_lv_format_err(P->L->err, sizeof P->L->err, P->L->chunkname, P->line, buf);
+        P->L->has_err = 1;
+        P->err = 1;
+    }
+}
+
 void wb_lv_perr(parser *P, const char *msg) {
     if (!P->err) {
         wb_lv_format_err(P->L->err, sizeof P->L->err, P->L->chunkname, P->line, msg);
@@ -48,12 +67,12 @@ static long longbracket(const char *s, size_t n, size_t p) {
 /* skip a long bracket already known to start at P->p; returns 0 on success */
 static int skip_long(parser *P, long level) {
     const char *s = P->src;
-    size_t n = strlen(s);
+    size_t n = P->len;
     P->p += level + 2;                       /* opening [=*+[ */
     if (P->p < n && s[P->p] == '\n') { P->line++; P->p++; }
     else if (P->p + 1 < n && s[P->p] == '\r' && s[P->p+1] == '\n') { P->line++; P->p += 2; }
     for (;;) {
-        if (P->p >= n) { wb_lv_perr(P, "unfinished long string/comment"); return -1; }
+        if (P->p >= n) { wb_lv_perr_near(P, "unfinished long string/comment", "<eof>", 5); return -1; }
         if (s[P->p] == ']') {
             size_t q = P->p + 1;
             long k = 0;
@@ -79,7 +98,7 @@ static int hexval(char c) {
  * fractional part and exponent, matching Lua 5.4. */
 static void lex_number(parser *P) {
     const char *s = P->src;
-    size_t n = strlen(s);
+    size_t n = P->len;
     size_t st = P->p;
     int isfloat = 0;
 
@@ -183,14 +202,15 @@ static void lex_number(parser *P) {
 
 static int lex_quoted(parser *P, char q) {
     const char *s = P->src;
-    size_t n = strlen(s);
+    size_t n = P->len;
+    size_t qstart = P->p;
     P->p++;                                   /* opening quote */
     sbuf b; b.p = NULL; b.n = 0; b.cap = 0;
     for (;;) {
-        if (P->p >= n) { free(b.p); wb_lv_perr(P, "unfinished string"); return -1; }
+        if (P->p >= n) { free(b.p); wb_lv_perr_near(P, "unfinished string", "<eof>", 5); return -1; }
         char c = s[P->p];
         if (c == q) { P->p++; break; }
-        if (c == '\n') { free(b.p); wb_lv_perr(P, "unfinished string"); return -1; }
+        if (c == '\n') { size_t l = P->p - qstart; free(b.p); wb_lv_perr_near(P, "unfinished string", s + qstart, l); return -1; }
         if (c != '\\') { sb_put(&b, c); P->p++; continue; }
         /* escape */
         P->p++;
@@ -216,25 +236,31 @@ static int lex_quoted(parser *P, char q) {
         case 'x': {
             int v = 0, k = 0;
             while (k < 2 && P->p < n && ishex(s[P->p])) { v = v * 16 + hexval(s[P->p]); P->p++; k++; }
-            if (k != 2) { free(b.p); wb_lv_perr(P, "hexadecimal digit expected"); return -1; }
+            if (k != 2) { free(b.p); wb_lv_perr_near(P, "hexadecimal digit expected", s + qstart, P->p - qstart + (P->p < n ? 1 : 0)); return -1; }
             sb_put(&b, (char)v);
             break;
         }
         case 'z':
-            while (P->p < n && (s[P->p] == ' ' || s[P->p] == '\t' || s[P->p] == '\n' || s[P->p] == '\r')) {
+            /* \z skips ALL following whitespace, \v and \f included */
+            while (P->p < n && (s[P->p] == ' ' || s[P->p] == '\t' || s[P->p] == '\n' ||
+                                s[P->p] == '\r' || s[P->p] == '\v' || s[P->p] == '\f')) {
                 if (s[P->p] == '\n') P->line++;
                 P->p++;
             }
             break;
         case 'u': {
-            if (P->p >= n || s[P->p] != '{') { free(b.p); wb_lv_perr(P, "missing '{' in \\u{xxxx}"); return -1; }
+            if (P->p >= n || s[P->p] != '{') { free(b.p); wb_lv_perr_near(P, "missing '{' in \\u{xxxx}", s + qstart, P->p - qstart + (P->p < n ? 1 : 0)); return -1; }
             P->p++;
-            long cp = 0;
-            int k = 0;
-            while (P->p < n && ishex(s[P->p])) { cp = cp * 16 + hexval(s[P->p]); P->p++; k++; }
-            if (k == 0 || P->p >= n || s[P->p] != '}') { free(b.p); wb_lv_perr(P, "missing '}' in \\u{xxxx}"); return -1; }
+            unsigned long long cp = 0;
+            int k = 0, ovf = 0;
+            while (P->p < n && ishex(s[P->p])) {
+                cp = cp * 16 + (unsigned)hexval(s[P->p]);
+                if (cp > 0x7FFFFFFFull) { ovf = 1; cp = 0x80000000ull; }
+                P->p++; k++;
+            }
+            if (k == 0 || P->p >= n || s[P->p] != '}') { free(b.p); wb_lv_perr_near(P, "missing '}' in \\u{xxxx}", s + qstart, P->p - qstart + (P->p < n ? 1 : 0)); return -1; }
+            if (ovf || cp > 0x7FFFFFFFu) { free(b.p); wb_lv_perr_near(P, "UTF-8 value too large", s + qstart, P->p - qstart); return -1; }
             P->p++;
-            if (cp > 0x7FFFFFFF) { free(b.p); wb_lv_perr(P, "UTF-8 value too large"); return -1; }
             /* UTF-8 encode */
             if (cp < 0x80) sb_put(&b, (char)cp);
             else if (cp < 0x800) {
@@ -272,11 +298,15 @@ static int lex_quoted(parser *P, char q) {
             if (isdig(e)) {
                 int v = e - '0', k = 1;
                 while (k < 3 && P->p < n && isdig(s[P->p])) { v = v * 10 + (s[P->p] - '0'); P->p++; k++; }
-                if (v > 255) { free(b.p); wb_lv_perr(P, "decimal escape too large"); return -1; }
+                if (v > 255) { free(b.p); wb_lv_perr_near(P, "decimal escape too large", s + qstart, P->p - qstart + (P->p < n ? 1 : 0)); return -1; }
                 sb_put(&b, (char)v);
             } else {
                 free(b.p);
-                wb_lv_perr(P, "invalid escape sequence");
+                {
+                    char m[64];
+                    snprintf(m, sizeof m, "invalid escape sequence '\\%c'", e);
+                    wb_lv_perr_near(P, m, s + qstart, P->p - qstart);
+                }
                 return -1;
             }
         }
@@ -284,7 +314,8 @@ static int lex_quoted(parser *P, char q) {
     size_t litsz = b.n;                    /* real bytes; sentinel next */
     sb_put(&b, 0);
     P->cur.type = T_STR;
-    P->cur.str = wb_lv_intern(P->L, b.p ? b.p : "", litsz);
+    P->cur.str = (litsz > 40u /* LUAI_MAXSHORTLEN */) ? lit_canon(P, b.p ? b.p : "", litsz)
+                                             : wb_lv_intern(P->L, b.p ? b.p : "", litsz);
     P->cur.slen = litsz;
     free(b.p);
     return 0;
@@ -332,14 +363,39 @@ static int kwmatch(const char *w, size_t len) {
     return 0;
 }
 
+/* Canonical copy of a long literal: identical text in the same chunk yields the
+ * same pointer, so `s1 == s2` and getadd() agree with PUC's constant table. */
+static const char *lit_canon(parser *P, const char *b, size_t len) {
+    for (int i = 0; i < P->nlit; i++)
+        if (P->litlen[i] == len && (len == 0 || !memcmp(P->lit[i], b, len)))
+            return P->lit[i];
+    if (P->nlit >= P->clit && P->nlit < 16384) {
+        int nc = P->clit ? P->clit * 2 : 64;
+        const char **nl = (const char **)realloc(P->lit, (size_t)nc * sizeof(*nl));
+        size_t *nll = (size_t *)realloc(P->litlen, (size_t)nc * sizeof(*nll));
+        if (nl) P->lit = nl;
+        if (nll) P->litlen = nll;
+        if (nl && nll) P->clit = nc;
+    }
+    const char *canon = wb_lv_intern(P->L, b, len);   /* arena copy */
+    if (P->nlit < P->clit) { P->lit[P->nlit] = canon; P->litlen[P->nlit] = len; P->nlit++; }
+    return canon;
+}
+
 /* ------------------------------------------------------------- the lexer */
 
 void wb_lv_next_tok(parser *P) {
     const char *s = P->src;
-    size_t n = strlen(s);
+    size_t n = P->len;
     for (;;) {
-        while (P->p < n && (s[P->p] == ' ' || s[P->p] == '\t' || s[P->p] == '\r' || s[P->p] == '\v' || s[P->p] == '\f')) P->p++;
-        if (P->p < n && s[P->p] == '\n') { P->line++; P->p++; continue; }
+        while (P->p < n && (s[P->p] == ' ' || s[P->p] == '\t' || s[P->p] == '\v' || s[P->p] == '\f')) P->p++;
+        if (P->p < n && (s[P->p] == '\n' || s[P->p] == '\r')) {
+            /* \n, \r, \r\n and \n\r each count as ONE line break */
+            char c0 = s[P->p++];
+            if (P->p < n && (s[P->p] == '\n' || s[P->p] == '\r') && s[P->p] != c0) P->p++;
+            P->line++;
+            continue;
+        }
         if (P->p + 1 < n && s[P->p] == '-' && s[P->p+1] == '-') {
             P->p += 2;
             long lvl = -1;
@@ -369,12 +425,12 @@ void wb_lv_next_tok(parser *P) {
                             (s[P->p] >= 'A' && s[P->p] <= 'Z') ||
                             s[P->p] == '_' || isdig(s[P->p]))) P->p++;
         size_t wl = P->p - st;
-        char w[128];
-        if (wl >= sizeof w) wl = sizeof w - 1;
-        memcpy(w, s + st, wl); w[wl] = 0;
-        int kw = kwmatch(w, wl);
+        /* No fixed buffer: a 15,000-byte name must stay distinct from another
+         * with the same first 127 bytes (literals.lua:133). Keywords are all
+         * short, so only those go through the matcher. */
+        int kw = (wl <= 9) ? kwmatch(s + st, wl) : 0;
         if (kw) t.type = kw;
-        else { t.type = T_NAME; t.str = wb_lv_intern(P->L, w, wl); }
+        else { t.type = T_NAME; t.str = wb_lv_intern(P->L, s + st, wl); }
         t.line = P->line;
         P->cur = t;
         return;
@@ -391,17 +447,37 @@ void wb_lv_next_tok(parser *P) {
         if (lvl >= 0) {
             /* long string */
             P->p += lvl + 2;
-            if (P->p < n && s[P->p] == '\n') { P->line++; P->p++; }
-            else if (P->p + 1 < n && s[P->p] == '\r' && s[P->p+1] == '\n') { P->line++; P->p += 2; }
+            /* a newline right after the opening bracket is not part of the
+             * string: \n, \r, \r\n and \n\r all count as one line break */
+            if (P->p < n && (s[P->p] == '\n' || s[P->p] == '\r')) {
+                char c0 = s[P->p++];
+                if (P->p < n && (s[P->p] == '\n' || s[P->p] == '\r') && s[P->p] != c0) P->p++;
+                P->line++;
+            }
             sbuf b; b.p = NULL; b.n = 0; b.cap = 0;
             for (;;) {
-                if (P->p >= n) { free(b.p); wb_lv_perr(P, "unfinished long string"); P->cur.type = T_EOF; return; }
+                if (P->p >= n) { free(b.p); wb_lv_perr_near(P, "unfinished long string", "<eof>", 5); P->cur.type = T_EOF; return; }
                 if (s[P->p] == ']') {
                     size_t q = P->p + 1; long k = 0;
                     while (q < n && s[q] == '=') { k++; q++; }
                     if (k == lvl && q < n && s[q] == ']') { P->p = q + 1; break; }
                 }
-                if (s[P->p] == '\n') P->line++;
+                /* any line break in a long string is normalised to '\n' */
+                if (s[P->p] == '\r') {
+                    char c0 = s[P->p++];
+                    if (P->p < n && s[P->p] == '\n' && c0 == '\r') P->p++;
+                    else if (P->p < n && s[P->p] == '\r' && c0 == '\n') P->p++;
+                    P->line++;
+                    sb_put(&b, '\n');
+                    continue;
+                }
+                if (s[P->p] == '\n') {
+                    P->p++;
+                    if (P->p < n && s[P->p] == '\r') P->p++;   /* \n\r is ONE break */
+                    P->line++;
+                    sb_put(&b, '\n');
+                    continue;
+                }
                 sb_put(&b, s[P->p++]);
             }
             size_t litsz = b.n;                /* real bytes; sentinel next */
@@ -416,6 +492,12 @@ void wb_lv_next_tok(parser *P) {
         }
     }
 
+    if (c == 0) {                  /* an embedded NUL is not a valid token */
+        P->p++;
+        wb_lv_perr_near(P, "unexpected symbol", "<\\0>", 4);
+        P->cur.type = T_EOF;
+        return;
+    }
     /* punctuation */
     P->p++;
     switch (c) {

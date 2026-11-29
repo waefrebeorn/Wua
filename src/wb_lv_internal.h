@@ -219,7 +219,7 @@ typedef struct { int type; int64_t i; double num; const char *str; size_t slen; 
 #define WB_LV_TKCHAR(c) ((int)(unsigned char)(c))
 
 typedef struct {
-    const char *src; size_t p; int line;
+    const char *src; size_t len, p; int line;   /* len: source may hold NULs */
     tok cur;
     wb_lv *L; pool *pl; int err;
     int depth;
@@ -234,6 +234,10 @@ typedef struct {
      * which gives shadowing for free. */
     const char **cname; int *cdep; int *cflag;
     int nconst, cconst; int blk;
+    /* Long string literals (> LUAI_MAXSHORTLEN) are not interned, but equal
+     * literals inside ONE chunk must still be the same object, as Lua's
+     * constant table makes them (literals.lua:216-228). */
+    const char **lit; size_t *litlen; int nlit, clit;
 } parser;
 
 void wb_lv_set_err(wb_lv *L, const char *fmt, ...);
@@ -246,7 +250,9 @@ void wb_lv_next_tok(parser *P);
 void wb_lv_perr(parser *P, const char *msg);
 
 ex *wb_lv_parse_expr(parser *P);
+void wb_lv_perr_near(parser *P, const char *msg, const char *text, size_t len);
 void wb_lv_close_scopes(wb_lv *L, int envbase, int has_err, wb_lv_value errv);
+const char *wb_lv_parse_driver_n(wb_lv *L, const char *src, size_t len, pool *pl, ex **out);
 ex *wb_lv_parse_stmt(parser *P);
 ex *wb_lv_parse_block(parser *P, int *matched);
 const char *wb_lv_parse_driver(wb_lv *L, const char *src, pool *pl, ex **out);
