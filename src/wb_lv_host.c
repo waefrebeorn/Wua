@@ -784,10 +784,12 @@ static wb_lv_value cfn_require(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     if (pkg.t == WB_LV_TABLE)
         loaded = wb_lv_table_get(L, pkg.as.tab, wb_lv_str("loaded"));
 
-    /* 1. already loaded (Lua caches both stdlibs and earlier requires here) */
+    /* 1. already loaded (Lua caches both stdlibs and earlier requires here).
+     * The cache is consulted by TRUTHINESS: a module that stored FALSE is
+     * loaded again on the next require (attrib.lua:184/185 "should reload it"). */
     if (loaded.t == WB_LV_TABLE) {
         wb_lv_value c = wb_lv_table_get(L, loaded.as.tab, wb_lv_str(name));
-        if (c.t != WB_LV_NIL) return c;
+        if (c.t != WB_LV_NIL && !(c.t == WB_LV_BOOL && !c.as.i)) return c;
     }
 
     /* 2. preloaded library modules: require returns the standard global table */
