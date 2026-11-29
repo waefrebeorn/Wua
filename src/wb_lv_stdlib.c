@@ -957,7 +957,9 @@ static int utf8_decode_ex(const unsigned char *s, size_t len, size_t i, long *cp
     if ((c & 0xE0) == 0xC0)      { nbytes = 1; v = c & 0x1Fu;  min = 0x80;    }
     else if ((c & 0xF0) == 0xE0) { nbytes = 2; v = c & 0x0Fu;  min = 0x800;   }
     else if ((c & 0xF8) == 0xF0) { nbytes = 3; v = c & 0x07u;  min = 0x10000; }
-    else return 0;   /* 0x80..0xBF stray continuation, or 0xF8..0xFF */
+    else if ((c & 0xFC) == 0xF8) { nbytes = 4; v = c & 0x03u;  min = 0x200000; }
+    else if ((c & 0xFE) == 0xFC) { nbytes = 5; v = c & 0x01u;  min = 0x4000000; }
+    else return 0;   /* 0x80..0xBF stray continuation, or 0xFE/0xFF */
 
     if (i + (size_t)nbytes >= len) return 0;          /* truncated sequence */
     for (int k = 1; k <= nbytes; k++) {
@@ -966,11 +968,12 @@ static int utf8_decode_ex(const unsigned char *s, size_t len, size_t i, long *cp
         v = (v << 6) | (cc & 0x3Fu);
     }
     if (v < min) return 0;                            /* overlong */
+    if (v > 0x7FFFFFFFul) return 0;                   /* beyond Lua's own limit */
     if (!lax) {
         /* Lua's "nonstrict" mode (the 4th argument of utf8.len / utf8.codepoint)
          * accepts surrogates and values above the Unicode range, so the strict
          * checks belong behind the flag -- utf8.lua tests both. */
-        if (v > 0x10FFFFul) return 0;                 /* beyond Unicode */
+        if (v > 0x10FFFFul) return 0;                 /* beyond Unicode (strict) */
         if (v >= 0xD800ul && v <= 0xDFFFul) return 0; /* surrogate half */
     }
     *cp = (long)v;
@@ -1019,9 +1022,18 @@ static wb_lv_value u_len(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 
 static wb_lv_value u_char(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    char buf[256]; int k = 0;
-    for (int i = 0; i < n && k < 250; i++) {
-        long cp = (long)wb_lv_tointeger(a[i], NULL);
+    char buf[512];
+    int k = 0;
+    for (int i = 0; i < n && k < 500; i++) {
+        int ok = 0;
+        long cp = (long)wb_lv_tointeger(a[i], &ok);
+        /* Lua rejects both ends with the ARGUMENT number: 0x7FFFFFFF is the
+         * largest value \u{} and utf8.char accept (they write 5- and 6-byte
+         * extended UTF-8 for anything above 0x1FFFFF). */
+        if (!ok || cp < 0 || cp > 0x7FFFFFFFL) {
+            wb_lv_error(L, "bad argument #%d to 'utf8.char' (value out of range)", i + 1);
+            return wb_lv_nil();
+        }
         if (cp < 0x80) buf[k++] = (char)cp;
         else if (cp < 0x800) {
             buf[k++] = (char)(0xC0 | (cp >> 6));
@@ -1030,14 +1042,29 @@ static wb_lv_value u_char(wb_lv *L, wb_lv_value *a, int n, void *ud) {
             buf[k++] = (char)(0xE0 | (cp >> 12));
             buf[k++] = (char)(0x80 | ((cp >> 6) & 0x3F));
             buf[k++] = (char)(0x80 | (cp & 0x3F));
-        } else {
+        } else if (cp < 0x200000) {
             buf[k++] = (char)(0xF0 | (cp >> 18));
+            buf[k++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+            buf[k++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            buf[k++] = (char)(0x80 | (cp & 0x3F));
+        } else if (cp < 0x4000000) {
+            buf[k++] = (char)(0xF8 | (cp >> 24));
+            buf[k++] = (char)(0x80 | ((cp >> 18) & 0x3F));
+            buf[k++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+            buf[k++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            buf[k++] = (char)(0x80 | (cp & 0x3F));
+        } else {
+            buf[k++] = (char)(0xFC | (cp >> 30));
+            buf[k++] = (char)(0x80 | ((cp >> 24) & 0x3F));
+            buf[k++] = (char)(0x80 | ((cp >> 18) & 0x3F));
             buf[k++] = (char)(0x80 | ((cp >> 12) & 0x3F));
             buf[k++] = (char)(0x80 | ((cp >> 6) & 0x3F));
             buf[k++] = (char)(0x80 | (cp & 0x3F));
         }
     }
-    return wb_lv_str(wb_lv_intern(L, buf, (size_t)k));
+    /* wb_lv_str() takes its length from strlen, so a NUL as the FIRST code
+     * point produced the empty string: utf8.char(0,97,98,99,1) was "". */
+    return wb_lv_strl(wb_lv_intern(L, buf, (size_t)k), (size_t)k);
 }
 
 static wb_lv_value u_codepoint(wb_lv *L, wb_lv_value *a, int n, void *ud) {

@@ -231,8 +231,24 @@ static int lex_quoted(parser *P, char q) {
                 sb_put(&b, (char)(0xE0 | (cp >> 12)));
                 sb_put(&b, (char)(0x80 | ((cp >> 6) & 0x3F)));
                 sb_put(&b, (char)(0x80 | (cp & 0x3F)));
-            } else {
+            } else if (cp < 0x200000) {
                 sb_put(&b, (char)(0xF0 | (cp >> 18)));
+                sb_put(&b, (char)(0x80 | ((cp >> 12) & 0x3F)));
+                sb_put(&b, (char)(0x80 | ((cp >> 6) & 0x3F)));
+                sb_put(&b, (char)(0x80 | (cp & 0x3F)));
+            } else if (cp < 0x4000000) {
+                /* Lua's \u{} accepts up to 0x7FFFFFFF and writes the extended
+                 * 5- and 6-byte UTF-8 forms; utf8.lua asserts
+                 * codepoint("\u{7FFFFFFF}", 1, 1, true) == 0x7FFFFFFF. */
+                sb_put(&b, (char)(0xF8 | (cp >> 24)));
+                sb_put(&b, (char)(0x80 | ((cp >> 18) & 0x3F)));
+                sb_put(&b, (char)(0x80 | ((cp >> 12) & 0x3F)));
+                sb_put(&b, (char)(0x80 | ((cp >> 6) & 0x3F)));
+                sb_put(&b, (char)(0x80 | (cp & 0x3F)));
+            } else {
+                sb_put(&b, (char)(0xFC | (cp >> 30)));
+                sb_put(&b, (char)(0x80 | ((cp >> 24) & 0x3F)));
+                sb_put(&b, (char)(0x80 | ((cp >> 18) & 0x3F)));
                 sb_put(&b, (char)(0x80 | ((cp >> 12) & 0x3F)));
                 sb_put(&b, (char)(0x80 | ((cp >> 6) & 0x3F)));
                 sb_put(&b, (char)(0x80 | (cp & 0x3F)));
