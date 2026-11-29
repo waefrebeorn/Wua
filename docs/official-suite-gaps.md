@@ -1000,3 +1000,11 @@ shadowing `local l`) every trace test passes. So the lines are right and the
 suspect is the shadowing local inside a running hook (a scope is opened while
 `in_hook` is set, and the next traced line is attributed to the wrong scope).
 
+## 110: binary chunks are refused, not executed
+
+`load` treated ANY chunk whose first byte is 0x1b as a Wua dump blob and handed
+back an executable stub, so `load("\27=1", "")` returned a function where PUC
+returns a syntax error (literals.lua:125 walks every byte). Only the
+`\x1bWuaDump` marker is a dump now; any other binary chunk returns
+`nil, "attempt to load a binary chunk"`.
+

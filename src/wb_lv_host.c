@@ -1070,13 +1070,18 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     int binary = 0;   /* a string.dump() blob: loaded without line info */
     if (args[0].t == WB_LV_STR) {
         src = args[0].as.s; srclen = args[0].slen;
-        if (srclen > 0 && (unsigned char)src[0] == 0x1b) {
+        if (srclen >= 8 && !memcmp(src, "\x1bWuaDump", 8)) {
             /* Wua has no bytecode: the blob stands in for a chunk that can
              * only be inspected (db.lua loads a dump to look at the
              * activelines, which must be empty). */
             binary = 1;
             src = "error('binary chunks cannot be executed by Wua')";
             srclen = strlen(src);
+        } else if (srclen > 0 && (unsigned char)src[0] == 0x1b) {
+            /* any other binary chunk: PUC refuses it unless the mode allows
+             * bytecode, and Wua has no bytecode at all (literals.lua:125
+             * feeds load() a chunk starting with ESC) */
+            return load_syntax_error(L, "attempt to load a binary chunk");
         }
     }
     else {
