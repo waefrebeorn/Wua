@@ -1086,3 +1086,22 @@ taken far more often than the call path. The name must be interned (or copied
 into an L-owned buffer) at the point it is recorded, before the arithmetic
 message can use it.
 
+## 117: runtime errors name their operand and their metamethod
+
+Arithmetic, index, unary and comparison errors now carry PUC's varinfo, taken
+from the AST nodes the failing operation was evaluated from (`L->cur_left`,
+`L->cur_right`) rather than from a saved name:
+
+  attempt to perform arithmetic on a nil value (field 'x')
+  attempt to index a string value (field 'x')
+  attempt to call a table value (metamethod 'lt')
+
+A metamethod that is present but not callable is reported as an attempt to call
+it, not as "attempt to compare table with table" (errors.lua:30).
+
+Open: `pending_name` is stale across a nested call, so an error inside a callee
+can be labelled with the CALLER's variable ("attempt to call a nil value
+(global 'pcall')" for `return a.bbbb(3)`). Clearing it on call entry fixes that
+but breaks locals.lua:262, which needs the name to survive the call. The fix is
+a per-frame pending name (store it with the frame, not in the interpreter).
+

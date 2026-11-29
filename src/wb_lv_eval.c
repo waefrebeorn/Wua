@@ -387,11 +387,16 @@ wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
             wb_lv_value f = ma ? wb_lv_table_get(L, ma, wb_lv_str(ev)) : wb_lv_nil();
             if (f.t == WB_LV_NIL && mb) f = wb_lv_table_get(L, mb, wb_lv_str(ev));
             if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) return call_meta(L, f, a, b);
+            if (f.t != WB_LV_NIL)
+                wb_lv_error(L, "attempt to call a %s value (metamethod '%s')", wb_lv_type_name(f.t), ev + 2);
         }
-        wb_lv_error(L, "attempt to perform %s on a %s value (line %d)",
-                    is_bitwise ? "bitwise operation" : "arithmetic",
-                    wb_lv_type_name((a.t == WB_LV_INT || a.t == WB_LV_NUM) ? b.t : a.t),
-                    L->curline);
+        {
+            int badright = (a.t == WB_LV_INT || a.t == WB_LV_NUM);
+            wb_lv_error(L, "attempt to perform %s on a %s value%s",
+                        is_bitwise ? "bitwise operation" : "arithmetic",
+                        wb_lv_type_name(badright ? b.t : a.t),
+                        wb_lv_varinfo(L, badright ? 1 : 0));
+        }
         return wb_lv_nil();
     }
 
@@ -590,6 +595,9 @@ wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
         wb_lv_value r = call_meta(L, f, x, y);
         return wb_lv_bool(wb_lv_truthy(r));
     }
+    if (f.t != WB_LV_NIL)   /* present but not callable: name the handler */
+        wb_lv_error(L, "attempt to call a %s value (metamethod '%s')",
+                    wb_lv_type_name(f.t), ev + 2);
     /* Lua 5.4: __le may be derived from __lt as `not (b < a)`. */
     if (op == T_LE || op == T_GE) {
         wb_lv_value x2 = a, y2 = b;
@@ -731,7 +739,7 @@ wb_lv_value wb_lv_index(wb_lv *L, wb_lv_value obj, wb_lv_value key) {
                 return wb_lv_call(L, h, args, 2);
             }
         }
-        wb_lv_error(L, "attempt to index a %s value (line %d)", wb_lv_type_name(obj.t), L->curline);
+        wb_lv_error(L, "attempt to index a %s value%s", wb_lv_type_name(obj.t), wb_lv_varinfo(L, 0));
         return wb_lv_nil();
     }
     wb_lv_error(L, "'__index' chain too long; possible loop (line %d)", L->curline);
@@ -759,7 +767,7 @@ void wb_lv_setindex(wb_lv *L, wb_lv_value obj, wb_lv_value key, wb_lv_value v) {
             wb_lv_table_set(L, obj.as.tab, key, v);
             return;
         }
-        wb_lv_error(L, "attempt to index a %s value (line %d)", wb_lv_type_name(obj.t), L->curline);
+        wb_lv_error(L, "attempt to index a %s value%s", wb_lv_type_name(obj.t), wb_lv_varinfo(L, 0));
         return;
     }
     /* a __newindex chain that comes back to itself: PUC stops at MAXTAGLOOP
@@ -1112,6 +1120,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
     case N_INDEX: {
         wb_lv_value obj = eval(L, e->e1, en);
         wb_lv_value key = eval(L, e->e2, en);
+        L->cur_left = e; L->cur_env = en;
         if (L->has_err) return wb_lv_nil();
         return wb_lv_index(L, obj, key);
     }
@@ -1127,6 +1136,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
     }
     case N_UNARY: {
         wb_lv_value v = eval(L, e->e1, en);
+        L->cur_left = e->e1; L->cur_env = en;   /* varinfo names the operand */
         if (L->has_err) return wb_lv_nil();
         switch (e->op) {
         case T_NOT: return wb_lv_bool(!wb_lv_truthy(v));
@@ -1148,7 +1158,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
                     if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) return call_meta(L, f, v, v);
                 }
             }
-            wb_lv_error(L, "attempt to perform arithmetic on a %s value (line %d)", wb_lv_type_name(v.t), L->curline);
+            wb_lv_error(L, "attempt to perform arithmetic on a %s value%s", wb_lv_type_name(v.t), wb_lv_varinfo(L, 0));
             return wb_lv_nil();
         case '~':
             if (v.t == WB_LV_INT) return wb_lv_integer(~v.as.i);
