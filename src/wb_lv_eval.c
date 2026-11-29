@@ -37,8 +37,9 @@ void wb_lv_format_err(char *out, size_t cap, const char *chunk, int line, const 
     /* Already positioned (assert() re-raises the message it was given): do not
      * prefix a second "chunk:line:" -- it printed twice otherwise. */
     size_t cl = strlen(chunk);
-    if (marked && msg[0] == '@' && !strncmp(msg + 1, chunk, cl) && msg[cl + 1] == ':') {
-        snprintf(out, cap, "%s", msg + 1);
+    if (marked && (msg[0] == '@' || msg[0] == '=') &&
+        !strncmp(msg + 1, chunk, cl) && msg[cl + 1] == ':') {
+        snprintf(out, cap, "%s", msg + 1);      /* already carries the name */
         return;
     }
     if (!strncmp(msg, chunk, cl) && msg[cl] == ':') {
