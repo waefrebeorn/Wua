@@ -682,3 +682,22 @@ math.lua now **passes** (rc=0, "OK").
     position, not the clamped one.
 
 pm.lua: 148 -> 212, strings.lua: 51 -> 90+.
+
+
+## Deleted keys must come back, and captures must fail loudly
+
+71. **Re-inserting a deleted key did not revive the slot.** `t.a = 1; t.a = nil;
+    t.a = 2` left `t.a` nil: the delete marks the slot `tomb = 1, dead = 1`, the
+    re-insert cleared only `dead`, and `tfind` only matches a tombstone while it
+    is also `dead` -- so the key became invisible and the next write added a
+    duplicate. The revive clears the tombstone and recounts the key. (This is
+    what made pm.lua's `dostring` chunks stop writing globals after line 203's
+    `_G.a = nil; _G.roberto = nil`.)
+72. **An invalid capture index was a failed match, not an error.**
+    `string.gsub("alo", "(%0)", "")` must raise "invalid capture index %0";
+    `check_capture` returned -1 instead, so the pattern simply did not match.
+    It raises now, `matchstate` carries the interpreter for that, and gsub aborts
+    its scan when the matcher has raised (it used to treat the error as
+    "no match" and return the input unchanged).
+
+pm.lua: 212 -> the capture-index checks; strings.lua: 136 -> 165.

@@ -247,7 +247,13 @@ void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
         if (v.t == WB_LV_NIL) {                /* assigning nil deletes the key */
             f->used = 1; f->tomb = 1; f->dead = 1; f->v = wb_lv_nil(); t->count--;
         } else {
-            f->v = v; f->dead = 0;
+            /* Re-inserting a deleted key must make the slot LIVE again: leaving
+             * tomb set (or forgetting to count it) meant t.a=1; t.a=nil; t.a=2
+             * left t.a nil, because tfind only matches a tombstone while it is
+             * also 'dead'. */
+            if (f->tomb) { f->tomb = 0; t->count++; }
+            f->dead = 0;
+            f->v = v;
         }
         t->seq_dirty = 1;
         return;

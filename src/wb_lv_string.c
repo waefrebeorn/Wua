@@ -43,6 +43,7 @@ static int match_class(int c, int cl) {
 #define L_ESC '%'
 
 typedef struct {
+    wb_lv *L;                    /* for errors raised from inside the matcher */
     const char *src_init;
     const char *src_end;
     const char *p_end;
@@ -52,9 +53,15 @@ typedef struct {
 
 static const char *match(matchstate *ms, const char *s, const char *p);
 
+/* lstrlib's check_capture: an out-of-range or unfinished capture index is an
+ * ERROR, not a failed match -- gsub("alo", "(%0)", "") must raise
+ * "invalid capture index %0" (pm.lua's checkerror). */
 static int check_capture(matchstate *ms, int l) {
     l -= '1';
-    if (l < 0 || l >= ms->level || ms->capture[l].len == CAP_UNFINISHED) return -1;
+    if (l < 0 || l >= ms->level || ms->capture[l].len == CAP_UNFINISHED) {
+        wb_lv_error(ms->L, "invalid capture index %%%d", l + 1);
+        return -1;
+    }
     return l;
 }
 
@@ -307,11 +314,20 @@ static wb_lv_value s_sub(wb_lv *L, wb_lv_value *a, int n) {
 
 static wb_lv_value s_rep(wb_lv *L, wb_lv_value *a, int n) {
     if (n < 1 || a[0].t != WB_LV_STR) return wb_lv_nil();
-    int64_t cnt = (n >= 2) ? wb_lv_tointeger(a[1], NULL) : 0;
+    int64_t cnt = (n >= 2) ? check_i(L, a[1], "rep", 2) : 0;
     const char *sep = (n >= 3 && a[2].t == WB_LV_STR) ? a[2].as.s : "";
     size_t sl = a[0].slen, sepl = (n >= 3 && a[2].t == WB_LV_STR) ? a[2].slen : 0;
     if (cnt <= 0) return wb_lv_strl(wb_lv_intern(L, "", 0), 0);
+    /* lstrlib: "resulting string too large" when the product overflows or passes
+     * MAX_SIZE. Without the check a 2 GB request just failed to malloc and the
+     * function quietly returned nil (strings.lua:114). */
+    size_t unit = sl + sepl;
+    if (unit < sl || (size_t)cnt > (size_t)(0x7fffffff) / (unit ? unit : 1)) {
+        wb_lv_error(L, "resulting string too large");
+        return wb_lv_nil();
+    }
     size_t total = (size_t)cnt * sl + (size_t)(cnt - 1) * sepl;
+    if (total > 0x7fffffffu) { wb_lv_error(L, "resulting string too large"); return wb_lv_nil(); }
     char *buf = (char *)malloc(total + 1);
     if (!buf) return wb_lv_nil();
     for (int64_t i = 0; i < cnt; i++) {
@@ -378,12 +394,37 @@ static wb_lv_value s_byte(wb_lv *L, wb_lv_value *a, int n) {
 }
 
 static wb_lv_value s_char(wb_lv *L, wb_lv_value *a, int n) {
-    char buf[256]; int k = 0;
-    for (int i = 0; i < n && k < 255; i++) {
-        int64_t v = wb_lv_tointeger(a[i], NULL);
-        buf[k++] = (char)(v & 0xFF);
+    /* Each argument must be an EXACT integer in [0,255]; anything else raises.
+     * The old version masked with 0xFF and silently stopped at 255 bytes,
+     * so string.char(256) returned "\0" and string.char(-1) returned "\255"
+     * (strings.lua:101-103). */
+    char *buf = (char *)malloc((size_t)n + 1);
+    if (!buf) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
+    for (int i = 0; i < n; i++) {
+        int64_t v = 0;
+        int ok = 1;
+        if (a[i].t == WB_LV_INT) v = a[i].as.i;
+        else if (a[i].t == WB_LV_NUM) {
+            double d = a[i].as.n;
+            if (d != floor(d) || d < -9.2233720368547758e18 || d >= 9.2233720368547758e18) ok = 0;
+            else v = (int64_t)d;
+        } else if (a[i].t == WB_LV_STR) { int tmp; v = wb_lv_tointeger(a[i], &tmp); ok = tmp; }
+        else ok = 0;
+        if (!ok) {
+            free(buf);
+            wb_lv_error(L, "bad argument #%d to 'char' (number has no integer representation)", i + 1);
+            return wb_lv_nil();
+        }
+        if ((uint64_t)v > 255u) {
+            free(buf);
+            wb_lv_error(L, "bad argument #%d to 'char' (value out of range)", i + 1);
+            return wb_lv_nil();
+        }
+        buf[i] = (char)(unsigned char)v;
     }
-    return wb_lv_strl(wb_lv_intern(L, buf, (size_t)k), (size_t)k);
+    const char *interned = wb_lv_intern(L, buf, (size_t)n);
+    free(buf);
+    return wb_lv_strl(interned, (size_t)n);
 }
 
 /* --------------------------------------------------------------- format */
@@ -579,7 +620,7 @@ static wb_lv_value s_find(wb_lv *L, wb_lv_value *a, int n) {
         return wb_lv_multi_value(L, out, 2);
     }
     matchstate ms;
-    memset(&ms, 0, sizeof ms);
+    memset(&ms, 0, sizeof ms); ms.L = L;
     ms.src_init = a[0].as.s;
     ms.src_end = a[0].as.s + ls;
     ms.p_end = a[1].as.s + lp;
@@ -609,7 +650,7 @@ static wb_lv_value s_match(wb_lv *L, wb_lv_value *a, int n) {
     if (i < 1) i = 1;
     if (i > (int)ls + 1) return wb_lv_nil();
     matchstate ms;
-    memset(&ms, 0, sizeof ms);
+    memset(&ms, 0, sizeof ms); ms.L = L;
     ms.src_init = a[0].as.s;
     ms.src_end = a[0].as.s + ls;
     ms.p_end = a[1].as.s + lp;
@@ -642,7 +683,7 @@ static wb_lv_value iter_gmatch(wb_lv *L, wb_lv_value *a, int n, void *ud) {
      * "-a-b-c-", pm.lua:193). */
     const char *s = st->src + st->pos;
     while (s <= st->src + st->ls) {
-        memset(&ms, 0, sizeof ms);
+        memset(&ms, 0, sizeof ms); ms.L = L;
         ms.src_init = st->src;
         ms.src_end = st->src + st->ls;
         ms.p_end = st->pat + st->lp;
@@ -715,9 +756,10 @@ static wb_lv_value s_gsub(wb_lv *L, wb_lv_value *a, int n) {
                                      * same for skipping empty re-matches) */
     matchstate ms;
     do {
-        ms.level = 0;
+        ms.level = 0; ms.L = L;
         ms.src_init = src; ms.src_end = src + ls; ms.p_end = pat + lp;
         const char *e = match(&ms, s, p);
+        if (L->has_err) goto gsub_done;   /* the matcher raised (invalid capture) */
         /* e != lastmatch: an empty match whose end equals the previous match's
          * end is the empty re-match right after a replacement -- Lua ignores
          * it and copies one character instead (a?/a* on 'abc' -> '#b#c#', not
