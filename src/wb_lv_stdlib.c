@@ -1392,6 +1392,10 @@ static wb_lv_value i_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     FILE *f = get_file(L, a[0], 1);
     if (!f) return wb_lv_nil();
     fclose(f);
+    /* Forget the pointer: the C runtime reuses a freed FILE*, so a table that
+     * kept it would close an unrelated handle when the collector finalizes it
+     * (files.lua:208 opens a handle that an old table's __gc closed at :220). */
+    wb_lv_table_set(L, a[0].as.tab, wb_lv_str("f"), wb_lv_integer(0));
     wb_lv_table_set(L, a[0].as.tab, wb_lv_str("closed"), wb_lv_bool(1));
     return wb_lv_bool(1);
 }

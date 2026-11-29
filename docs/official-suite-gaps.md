@@ -1233,3 +1233,19 @@ files.lua between :200 and :208 with handle types printed.
 
 Second divergence found on the way: closing an already-closed file returns true
 in Wua where Lua raises "attempt to use a closed file".
+
+## 126: a closed handle must forget its FILE*, and a live table must not be finalized
+
+Two distinct bugs sat behind "files.lua:220 sees a closed handle".
+
+1. An explicit close left the FILE* in the table. The C runtime recycles a freed
+   FILE*, so when a later table was finalized its stale pointer closed whatever
+   the runtime had just handed out. Instrumenting f_gc/f_close showed five
+   different tables all closing one address (0x...d4d0) while a fresh open had
+   just been given that same address. i_close now zeroes `f`.
+
+2. Still open: the table opened at files.lua:208 is closed by __gc while the
+   local that holds it is alive. The GC stamped it unreachable, so this is a
+   reachability bug in the mark phase, not an io bug -- the same defect that
+   would let any metatabled table be finalized early.
+
