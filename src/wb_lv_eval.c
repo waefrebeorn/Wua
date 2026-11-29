@@ -1132,7 +1132,9 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
     case N_INDEX: {
         wb_lv_value obj = eval(L, e->e1, en);
         wb_lv_value key = eval(L, e->e2, en);
-        L->cur_left = e; L->cur_env = en;
+        /* an index error names the BASE, not the access: `t.x` with a nil t is
+         * "(local 't')", `t.a.b` is "(field 'a')" (big.lua:47) */
+        L->cur_left = e->e1; L->cur_env = en;
         if (L->has_err) return wb_lv_nil();
         return wb_lv_index(L, obj, key);
     }

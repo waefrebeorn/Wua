@@ -1310,3 +1310,17 @@ After the fix `_ENV == env` holds, a global read through `__index` yields and
 resumes with the metamethod's return value, and big.lua advances from chunk line
 3 to chunk line 47. A non-table `_ENV` (`load(s, nil, nil, 123)`, calls.lua:359)
 still behaves as before: it is carried as the scope's _ENV entry.
+
+## 130: a caught error left the callee's chunk installed
+
+`pcall`/`xpcall` restored depth, nframes and pending_name, but not the chunk
+name and line a diagnostic is built from. After one caught error from a loaded
+chunk, every later message was attributed to that chunk: a nil-field access in
+the HOST file reported `[string "return UNDEF[1]"]:7` instead of `n4.lua:7`.
+All three catch points (`luaB_pcall`, `luaB_xpcall`, `wb_lv_pcall`) now save and
+restore `chunkname`/`curline`.
+
+Related, same pass: an index error names the BASE expression. `t.x` with a nil
+`t` is `(local 't')`, `t.a.b` is `(field 'a')` -- it used to name the access or
+nothing at all. Fixing that is what makes big.lua's `global 'X'` check pass.
+
