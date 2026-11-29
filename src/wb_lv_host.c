@@ -1199,6 +1199,27 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         /* a function chunk: call it repeatedly and concatenate */
         wb_lv_value f = args[0];
         char *buf = NULL; size_t len = 0, cap = 0;
+        /* A reader that RAISES does not raise out of load(): PUC runs it under
+         * its own protection and returns nil plus the message
+         * (calls.lua:356 cannotload("hhi", load(function() error("hhi") end))). */
+        int sd = L->depth, sed = L->eval_depth, se = L->envtop, snf = L->nframes;
+        const char *schn = L->chunkname; int scl = L->curline;
+        char rmsg[512]; rmsg[0] = 0;
+        jmp_buf *jb = wb_lv_push_catch(L);
+        if (!jb) return load_syntax_error(L, "out of memory");
+        if (setjmp(*jb) != 0) {        /* the reader raised */
+            wb_lv_pop_catch(L);
+            snprintf(rmsg, sizeof rmsg, "%s", L->err);
+            L->depth = sd; L->eval_depth = sed; L->nframes = snf; L->envtop = se;
+            L->chunkname = schn; L->curline = scl;
+            L->has_err = 0; L->err[0] = 0; L->has_err_obj = 0;
+            free(buf);
+            wb_lv_value all[2];
+            all[0] = wb_lv_nil();
+            all[1] = wb_lv_str(wb_lv_intern(L, rmsg[0] ? rmsg : "error",
+                                            rmsg[0] ? strlen(rmsg) : 5));
+            return wb_lv_multi_value(L, all, 2);
+        }
         for (;;) {
             wb_lv_value *out = NULL;
             int nr = wb_lv_call_value(L, f, NULL, 0, &out);
@@ -1208,6 +1229,7 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
                 /* a reader must yield strings or nil: anything else fails the
                  * load rather than silently ending it (calls.lua:322) */
                 free(buf);
+                wb_lv_pop_catch(L);
                 return load_syntax_error(L, "reader function must return a string");
             }
             size_t l = out[0].slen ? out[0].slen : strlen(out[0].as.s);
@@ -1220,6 +1242,7 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
              * 1 MB at a time, unbounded). */
             if (l > (size_t)0x10000000u || len + l > (size_t)0x10000000u) {
                 free(buf);
+                wb_lv_pop_catch(L);
                 wb_lv_error(L, "string length overflow");
                 return wb_lv_nil();
             }
@@ -1227,6 +1250,8 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
             memcpy(buf + len, out[0].as.s, l); len += l;
             if (buf) buf[len] = 0;
         }
+        wb_lv_pop_catch(L);
+        L->chunkname = schn; L->curline = scl;
         src = buf ? buf : "";
         srclen = len;
         if (mode && !strchr(mode, 't')) {

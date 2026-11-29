@@ -1418,9 +1418,12 @@ calls.lua:356 is `cannotload("hhi", load(function () error("hhi") end))`, and
 its own protection. Wua lets the reader's error propagate: the message reaches
 the enclosing pcall and the assert sees a raised error instead of nil+msg.
 
-Tried and reverted: returning `nil, msg` when `L->has_err` was set after the
-reader loop. It hung -- the raise longjmps past the loop, so the flag is not the
-mechanism; a real catch (push_catch/setjmp around the reader call, with the same
-depth/envtop/nframes restore pcall does) is needed. The tree is clean at the
-commit before that attempt.
+A first attempt (returning `nil, msg` when `L->has_err` was set after the loop)
+hung: the raise longjmps past the loop, so the flag is not the mechanism. Fixed
+properly by pushing a catch around the whole reader loop and restoring depth,
+eval_depth, nframes, envtop, chunkname and curline when it fires. Measured:
 
+    load(function() error("hhi") end)  ->  nil, "lr2.lua:1: hhi"
+
+calls.lua moves past :356. (Wua prefixes the position, which PUC does not; the
+suite only looks for the message.)
