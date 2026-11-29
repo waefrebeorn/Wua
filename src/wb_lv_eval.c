@@ -97,6 +97,18 @@ static void env_set(wb_lv *L, env *e, const char *name, wb_lv_value v) { if (L->
     wb_lv_table_set(L, e->t, wb_lv_str(name), (v.t == WB_LV_NIL) ? env_nil_marker(L) : v);
 }
 
+/* The table unresolved names belong to: the innermost `_ENV` visible in the
+ * scope chain. Lua compiles every global access as _ENV.name, so
+ * `do local _ENV = mt; A = 1 end` writes mt.A; the implicit per-call _ENV entry
+ * keeps ordinary code talking to the real globals. */
+static wb_lv_table *env_envtbl(wb_lv *L, env *e) {
+    for (env *c = e; c; c = c->parent) {
+        wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str("_ENV"));
+        if (r.t == WB_LV_TABLE && r.as.tab != L->nil_local) return r.as.tab;
+    }
+    return L->globals;
+}
+
 static wb_lv_value env_get(wb_lv *L, env *e, const char *name) { if (L->prof_on) L->prof.envg++;
     for (env *c = e; c; c = c->parent) {
         wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str(name));
@@ -108,7 +120,7 @@ static wb_lv_value env_get(wb_lv *L, env *e, const char *name) { if (L->prof_on)
      * unresolved names belong to that table (and are nil if absent). */
     for (env *c = e; c; c = c->parent)
         if (c->custom_env) return wb_lv_table_get(L, c->t, wb_lv_str(name));
-    return wb_lv_table_get(L, L->globals, wb_lv_str(name));
+    return wb_lv_table_get(L, env_envtbl(L, e), wb_lv_str(name));
 }
 
 static void env_assign(wb_lv *L, env *e, const char *name, wb_lv_value v) {
@@ -126,7 +138,7 @@ static void env_assign(wb_lv *L, env *e, const char *name, wb_lv_value v) {
             wb_lv_table_set(L, c->t, wb_lv_str(name), v);
             return;
         }
-    wb_lv_table_set(L, L->globals, wb_lv_str(name), v);
+    wb_lv_table_set(L, env_envtbl(L, e), wb_lv_str(name), v);
 }
 
 static void env_push(wb_lv *L, env *e) {
@@ -1034,6 +1046,18 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
             L->va = save_va; L->nva = save_nva; L->depth--;
             wb_lv_error(L, "out of memory"); return 0;
         }
+        /* Lua 5.4 gives every function an _ENV upvalue, captured at creation.
+         * Modelling it as a scope entry makes `_ENV = nil` at the top of a module
+         * detach only that module's chunk (as a plain global it deleted _ENV for
+         * the whole program -- tracegc.lua). The entry must mirror the CLOSURE's
+         * captured _ENV, not the real globals: a function defined inside
+         * `do local _ENV = mt` writes its unresolved names to mt (locals.lua:166). */
+        { wb_lv_value gv; gv.t = WB_LV_TABLE; gv.as.tab = L->globals;
+          for (env *c = fn->defining; c; c = c->parent) {
+              wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str("_ENV"));
+              if (r.t == WB_LV_TABLE && r.as.tab != L->nil_local) { gv = r; break; }
+          }
+          wb_lv_table_set(L, e->t, wb_lv_str("_ENV"), gv); }
         for (int i = 0; i < fn->nparams; i++)
             env_set(L, e, fn->params[i], (i < nargs) ? args[i] : wb_lv_nil());
 

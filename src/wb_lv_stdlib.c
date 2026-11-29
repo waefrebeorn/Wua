@@ -1175,10 +1175,16 @@ static wb_lv_value d_getupvalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (idx != 1) return wb_lv_nil();
     wb_lv_value out[2];
     out[0] = wb_lv_str("_ENV");
-    /* Report the chunk's actual _ENV: the real globals, or the table a caller
-     * handed to load(chunk, name, mode, env). */
+    /* Report the _ENV this closure actually captured: the innermost `_ENV` of
+     * its defining scope chain, so a function built inside `do local _ENV = mt`
+     * reports mt (locals.lua:165), and a chunk loaded with an explicit
+     * environment reports that table. Falls back to the real globals. */
     out[1].t = WB_LV_TABLE;
     out[1].as.tab = (fn->defining && fn->defining->custom_env) ? fn->defining->t : L->globals;
+    for (env *c = fn->defining; c; c = c->parent) {
+        wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str("_ENV"));
+        if (r.t == WB_LV_TABLE) { out[1] = r; break; }
+    }
     return wb_lv_multi_value(L, out, 2);
 }
 static wb_lv_value d_upvalueid(wb_lv *L, wb_lv_value *a, int n, void *ud) {

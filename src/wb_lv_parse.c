@@ -577,6 +577,14 @@ static ex *parse_stmt(parser *P) {
         wb_lv_next_tok(P);
         if (!tok_is(P, T_NAME)) { wb_lv_perr(P, "function name expected"); return s; }
         const char *base = P->cur.str;
+        /* `function foo() end` assigns to the name, so a <const> local is the
+         * same compile-time error as `foo = ...` (locals.lua:192-193). */
+        if (const_local(P, base)) {
+            char cbuf[160];
+            snprintf(cbuf, sizeof cbuf, "attempt to assign to const variable '%s'", base);
+            wb_lv_perr(P, cbuf);
+            return s;
+        }
         wb_lv_next_tok(P);
         ex *base_node = espawn(P->pl);
         if (base_node) { base_node->t = N_NAME; base_node->name = base; base_node->line = line; }

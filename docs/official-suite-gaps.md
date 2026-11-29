@@ -856,3 +856,22 @@ guard then reported `expression nested too deeply (limit 2000)` for
 Lua adjusts a non-final `...` to one value: `t[...]` keys on the first
 argument, `local x = ...` binds the first. The case now returns `L->va[0]`
 (or nil when no arguments were passed).
+
+## 83. _ENV is a per-closure binding, not a global
+
+Three divergences, all measured against `locals.lua`:
+
+- **`_ENV` was a plain global**, so `_ENV = nil` at the top of `tracegc.lua` (which
+  every official test requires) deleted `_ENV` for the whole program and
+  `assert(_ENV == _G)` failed everywhere afterwards. Every function call now gets
+  an `_ENV` scope entry holding the table its closure captured, which makes the
+  assignment local again.
+- **Unresolved names now resolve through `_ENV`**, as Lua compiles them:
+  `do local _ENV = mt; A = 1 end` writes `mt.A`, not `_G.A`. Ordinary code is
+  unaffected because its implicit `_ENV` entry is the globals table.
+- **`debug.getupvalue(f, 1)` reports the captured `_ENV`**, the innermost one in
+  the closure's defining chain, so a function built under `local _ENV = mt`
+  reports `mt` (locals.lua:165).
+- **`function foo() end` on a `<const>` local is now the same compile-time error
+  as `foo = ...`** (locals.lua:192-193); the check existed only for the
+  assignment form.
