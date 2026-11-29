@@ -633,6 +633,13 @@ wb_lv_value wb_lv_concat(wb_lv *L, wb_lv_value a, wb_lv_value b) {
         else { sa = wb_lv_tostring_intern(L, a); la = strlen(sa); }
         if (b.t == WB_LV_STR) { sb = b.as.s; lb = b.slen; }
         else { sb = wb_lv_tostring_intern(L, b); lb = strlen(sb); }
+        /* A string longer than 2^31 bytes is refused before allocating:
+         * heavy.lua doubles a string until it overflows, and letting malloc
+         * try means minutes of swapping instead of an immediate error. */
+        if (la + lb > (size_t)0x10000000u) {   /* 256 MB: the arena never reclaims */
+            wb_lv_error(L, "string length overflow");
+            return wb_lv_nil();
+        }
         char *buf = (char *)malloc(la + lb + 1);
         if (!buf) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
         memcpy(buf, sa, la); memcpy(buf + la, sb, lb); buf[la + lb] = 0;

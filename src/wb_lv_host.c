@@ -847,10 +847,25 @@ static wb_lv_value cfn_require(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         wb_lv_value *out = NULL;
         int nr = wb_lv_call_value(L, chunk, cargs, 2, &out);
         if (L->has_err) return wb_lv_nil();
-        wb_lv_value res = (nr >= 1 && out && out[0].t != WB_LV_NIL) ? out[0] : wb_lv_bool(1);
+        /* A module that returns nothing keeps whatever it stored in
+         * package.loaded (attrib.lua's C.lua sets package.loaded.C = 25). */
+        wb_lv_value res;
+        if (nr >= 1 && out && out[0].t != WB_LV_NIL) res = out[0];
+        else {
+            wb_lv_value cur = (loaded.t == WB_LV_TABLE)
+                                  ? wb_lv_table_get(L, loaded.as.tab, wb_lv_str(name)) : wb_lv_nil();
+            res = (cur.t != WB_LV_NIL) ? cur : wb_lv_bool(1);
+        }
         if (loaded.t == WB_LV_TABLE)
             wb_lv_table_set(L, loaded.as.tab, wb_lv_str(name), res);
-        return res;
+        /* require returns (value, loaderdata): the file it loaded, or
+         * ":preload:" (attrib.lua's try() checks the second result). */
+        {
+            wb_lv_value pair[2];
+            pair[0] = res;
+            pair[1] = wb_lv_str(wb_lv_intern(L, found, strlen(found)));
+            return wb_lv_multi_value(L, pair, 2);
+        }
     }
 
     {
@@ -1053,6 +1068,14 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
             if (nr == 0 || out[0].t == WB_LV_NIL) break;
             if (out[0].t != WB_LV_STR) break;
             size_t l = out[0].slen ? out[0].slen : strlen(out[0].as.s);
+            /* A reader that never returns nil must not grow the buffer forever:
+             * PUC stops with "string length overflow" (heavy.lua feeds load()
+             * 1 MB at a time, unbounded). */
+            if (l > (size_t)0x10000000u || len + l > (size_t)0x10000000u) {
+                free(buf);
+                wb_lv_error(L, "string length overflow");
+                return wb_lv_nil();
+            }
             if (len + l + 1 > cap) { cap = (len + l + 1) * 2; buf = (char *)realloc(buf, cap); }
             memcpy(buf + len, out[0].as.s, l); len += l;
             if (buf) buf[len] = 0;

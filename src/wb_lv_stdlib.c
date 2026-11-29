@@ -1033,13 +1033,17 @@ static wb_lv_value i_lines(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 
 /* io.write goes to the CURRENT default output (io.output(f) redirects it), and
  * a file handle's :write method to that file. */
+/* Cached so io.write costs nothing per call; io.output() refreshes it. */
+static FILE *g_default_out = NULL;
+
 static FILE *default_out(wb_lv *L) {
     wb_lv_value h = wb_lv_get_global(L, "__wua_stdout");
     if (h.t == WB_LV_TABLE) {
         wb_lv_value f = wb_lv_table_get(L, h.as.tab, wb_lv_str("f"));
-        if (f.t == WB_LV_INT && f.as.i) return (FILE *)(intptr_t)f.as.i;
+        if (f.t == WB_LV_INT && f.as.i) { g_default_out = (FILE *)(intptr_t)f.as.i; return g_default_out; }
     }
-    return stdout;
+    g_default_out = stdout;
+    return g_default_out;
 }
 
 static FILE *out_of(wb_lv *L, wb_lv_value *a, int n) {
