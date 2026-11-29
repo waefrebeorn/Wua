@@ -1008,3 +1008,11 @@ returns a syntax error (literals.lua:125 walks every byte). Only the
 `\x1bWuaDump` marker is a dump now; any other binary chunk returns
 `nil, "attempt to load a binary chunk"`.
 
+## 111: db.lua reaches the large-gap trace section
+
+Definition-line, do-block and trailing-return attribution are now PUC-exact
+(five probe shapes identical to lua54ref). db.lua's trace tests pass through
+`for`, `repeat`, `while`, `if/else` and `do return end` and stop in the
+"large gaps in source" case (a chunk with X/Y placeholders separated by runs
+of ~1-1000 newlines), where an expected line 3 is reported as 2.
+
