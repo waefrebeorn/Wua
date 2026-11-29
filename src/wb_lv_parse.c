@@ -37,8 +37,43 @@ static ex *espawn_at(pool **pp) {
 
 static int tok_is(parser *P, int type) { return P->cur.type == type; }
 
+/* Render the current token the way PUC's luaX_token2str does, for the
+ * " near '<token>'" suffix every syntax error carries. */
+static const char *tok_text(parser *P, char *buf, size_t cap) {
+    int t = P->cur.type;
+    if (t == T_EOF) return "<eof>";
+    if (t == T_STR) {
+        const char *v = P->cur.str ? P->cur.str : "";
+        size_t l = P->cur.slen < 40 ? P->cur.slen : 40;
+        snprintf(buf, cap, "\"%.*s\"", (int)l, v);
+        return buf;
+    }
+    if (t == T_NAME) return P->cur.str ? P->cur.str : "?";
+    if (t == T_INT || t == T_NUM) return "<number>";
+    if (t > 0 && t < 256) { buf[0] = (char)t; buf[1] = 0; return buf; }
+    /* keywords and multi-char operators: numbers are not stored, so a small
+     * table covers the ones a syntax error can point at. */
+    switch (t) {
+    case T_AND: return "and"; case T_BREAK: return "break"; case T_DO: return "do";
+    case T_ELSE: return "else"; case T_ELSEIF: return "elseif"; case T_END: return "end";
+    case T_FALSE: return "false"; case T_FOR: return "for"; case T_FUNCTION: return "function";
+    case T_GOTO: return "goto"; case T_IF: return "if"; case T_IN: return "in";
+    case T_LOCAL: return "local"; case T_NIL: return "nil"; case T_NOT: return "not";
+    case T_OR: return "or"; case T_REPEAT: return "repeat"; case T_RETURN: return "return";
+    case T_THEN: return "then"; case T_TRUE: return "true"; case T_UNTIL: return "until";
+    case T_WHILE: return "while";
+    default: return "<token>";
+    }
+}
+
+static void perr_here(parser *P, const char *msg) {
+    char tb[64];
+    const char *txt = tok_text(P, tb, sizeof tb);
+    wb_lv_perr_near(P, msg, txt, strlen(txt));
+}
+
 static void expect(parser *P, int type, const char *what) {
-    if (!tok_is(P, type)) wb_lv_perr(P, what);
+    if (!tok_is(P, type)) perr_here(P, what);
     if (!P->err) wb_lv_next_tok(P);
 }
 
@@ -111,7 +146,7 @@ static void p_validate_gotos(parser *P) {     /* resolve forward labels, err */
         if (!P->gres[i]) {
             char msg[200];
             snprintf(msg, sizeof msg, "no visible label '%s' for <goto>", P->gotol[i]);
-            wb_lv_perr(P, msg);
+            perr_here(P, msg);
         }
     }
     P->nlabel = P->ngoto = 0;
@@ -133,7 +168,7 @@ static ex *parse_loop_body(parser *P, int untilmask, int *matched) {
 /* Parser nesting guard. A few thousand nested parens recurse until the C
  * stack is gone; Lua's own limit is 200, so match it. */
 static ex *parse_primary(parser *P) {
-    if (P->depth >= WB_LV_MAX_DEPTH) { wb_lv_perr(P, "expression nested too deeply"); return NULL; }
+    if (P->depth >= WB_LV_MAX_DEPTH) { perr_here(P, "expression nested too deeply"); return NULL; }
     P->depth++;
     ex *e = parse_prefix(P);
     P->depth--;
@@ -154,7 +189,7 @@ static ex *parse_unary(parser *P) {
             ex *operand = parse_bin(P, 11);
             if (P->err) return NULL;
             ex *e = espawn(P->pl);
-            if (!e) { wb_lv_perr(P, "out of AST pool"); return NULL; }
+            if (!e) { perr_here(P, "out of AST pool"); return NULL; }
             e->t = N_UNARY; e->op = op; e->e1 = operand; e->line = line;
             return e;
         }
@@ -194,7 +229,7 @@ static ex *parse_bin(parser *P, int limit) {
         ex *rhs = parse_bin(P, nextlimit);
         if (P->err) return lhs;
         ex *e = espawn(P->pl);
-        if (!e) { wb_lv_perr(P, "out of AST pool"); return NULL; }
+        if (!e) { perr_here(P, "out of AST pool"); return NULL; }
         e->t = (op == T_AND) ? N_AND : (op == T_OR) ? N_OR : N_BINOP;
         e->op = op; e->e1 = lhs; e->e2 = rhs; e->line = line;
         lhs = e;
@@ -225,11 +260,11 @@ static ex *parse_table(parser *P) {
     int line = P->cur.line;
     wb_lv_next_tok(P);                       /* '{' */
     ex *t = espawn(P->pl);
-    if (!t) { wb_lv_perr(P, "out of AST pool"); return NULL; }
+    if (!t) { perr_here(P, "out of AST pool"); return NULL; }
     t->t = N_TABLE; t->line = line;
     ex **vals = NULL, **keys = NULL; int nv = 0, cap = 0;
     while (!tok_is(P, '}')) {
-        if (tok_is(P, T_EOF)) { wb_lv_perr(P, "'}' expected"); break; }
+        if (tok_is(P, T_EOF)) { perr_here(P, "'}' expected"); break; }
         ex *key = NULL, *val;
         if (tok_is(P, '[')) {
             wb_lv_next_tok(P);
@@ -275,7 +310,7 @@ static ex *parse_table(parser *P) {
 static ex *parse_funcbody(parser *P, const char *name, int is_method) {
     int line = P->cur.line;
     ex *f = espawn(P->pl);
-    if (!f) { wb_lv_perr(P, "out of AST pool"); return NULL; }
+    if (!f) { perr_here(P, "out of AST pool"); return NULL; }
     f->t = N_FUNC; f->name = name; f->line = line; f->is_method = is_method;
     expect(P, '(', "'(' expected");
     const char **params = NULL; int np = 0, cap = 0;
@@ -291,7 +326,7 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method) {
                 wb_lv_next_tok(P);
                 break;
             }
-            if (!tok_is(P, T_NAME)) { wb_lv_perr(P, "parameter name expected"); break; }
+            if (!tok_is(P, T_NAME)) { perr_here(P, "parameter name expected"); break; }
             if (np >= cap) {
                 const char **np2 = (const char **)wb_lv_arena_alloc(P->L, (size_t)(cap ? cap * 2 : 8) * sizeof(char *));
                 memcpy(np2, params, (size_t)np * sizeof(char *));
@@ -313,7 +348,7 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method) {
     P->gotol = NULL; P->gdep = NULL; P->gres = NULL; P->ngoto = P->cgoto = 0;
     int m = 0;
     f->e1 = parse_block(P, &m);
-    if (!(m & U_END)) wb_lv_perr(P, "'end' expected");
+    if (!(m & U_END)) perr_here(P, "'end' expected");
     p_validate_gotos(P);
     free(P->label); free(P->ldep); free(P->gotol); free(P->gdep); free(P->gres);
     P->label = sL; P->ldep = sD; P->nlabel = sN; P->clabel = sC;
@@ -357,22 +392,22 @@ static ex *parse_prefix(parser *P) {
         e = p ? p : e;
     } else if (tok_is(P, T_NAME)) {
         e = espawn(P->pl);
-        if (!e) { wb_lv_perr(P, "out of AST pool"); return NULL; }
+        if (!e) { perr_here(P, "out of AST pool"); return NULL; }
         e->t = N_NAME; e->name = P->cur.str; e->line = line;
         wb_lv_next_tok(P);
     } else {
         e = parse_simple(P);
-        if (!e && !P->err) wb_lv_perr(P, "unexpected symbol");
+        if (!e && !P->err) { char tb[64]; const char *tx = tok_text(P, tb, sizeof tb); wb_lv_perr_near(P, "unexpected symbol", tx, strlen(tx)); }
         return e;
     }
     /* suffixes */
     for (;;) {
         if (tok_is(P, '.')) {
             wb_lv_next_tok(P);
-            if (!tok_is(P, T_NAME)) { wb_lv_perr(P, "field name expected"); return e; }
+            if (!tok_is(P, T_NAME)) { perr_here(P, "field name expected"); return e; }
             ex *n = espawn(P->pl);
             ex *k = espawn(P->pl);
-            if (!n || !k) { wb_lv_perr(P, "out of AST pool"); return NULL; }
+            if (!n || !k) { perr_here(P, "out of AST pool"); return NULL; }
             k->t = N_STR; k->str = P->cur.str; k->slen = strlen(P->cur.str);
             n->t = N_INDEX; n->e1 = e; n->e2 = k; n->line = P->cur.line;
             wb_lv_next_tok(P);
@@ -383,18 +418,18 @@ static ex *parse_prefix(parser *P) {
             if (P->err) return e;
             expect(P, ']', "']' expected");
             ex *n = espawn(P->pl);
-            if (!n) { wb_lv_perr(P, "out of AST pool"); return NULL; }
+            if (!n) { perr_here(P, "out of AST pool"); return NULL; }
             n->t = N_INDEX; n->e1 = e; n->e2 = idx; n->line = P->cur.line;
             e = n;
         } else if (tok_is(P, ':')) {
             wb_lv_next_tok(P);
-            if (!tok_is(P, T_NAME)) { wb_lv_perr(P, "method name expected"); return e; }
+            if (!tok_is(P, T_NAME)) { perr_here(P, "method name expected"); return e; }
             const char *mname = P->cur.str;
             wb_lv_next_tok(P);
             ex *call = espawn(P->pl);
             ex *mkey = espawn(P->pl);
             ex *base = espawn(P->pl);
-            if (!call || !mkey || !base) { wb_lv_perr(P, "out of AST pool"); return NULL; }
+            if (!call || !mkey || !base) { perr_here(P, "out of AST pool"); return NULL; }
             mkey->t = N_STR; mkey->str = mname; mkey->slen = strlen(mname);
             base->t = N_INDEX; base->e1 = e; base->e2 = mkey;
             call->t = N_METHOD; call->e1 = base; call->is_method = 1; call->line = P->cur.line;
@@ -414,11 +449,11 @@ static ex *parse_prefix(parser *P) {
                 ex *s = espawn(P->pl);
                 if (s) { s->t = N_STR; s->str = P->cur.str; s->slen = P->cur.slen; }
                 call->list[0] = s; call->nlist = 1; wb_lv_next_tok(P);
-            } else wb_lv_perr(P, "arguments expected");
+            } else perr_here(P, "arguments expected");
             e = call;
         } else if (tok_is(P, '(') || tok_is(P, '{') || tok_is(P, T_STR)) {
             ex *call = espawn(P->pl);
-            if (!call) { wb_lv_perr(P, "out of AST pool"); return NULL; }
+            if (!call) { perr_here(P, "out of AST pool"); return NULL; }
             call->t = N_CALL; call->e1 = e; call->line = P->cur.line;
             if (tok_is(P, '(')) {
                 wb_lv_next_tok(P);
@@ -447,7 +482,7 @@ static ex *parse_prefix(parser *P) {
 static ex *parse_stmt(parser *P) {
     int line = P->cur.line;
     ex *s = espawn(P->pl);
-    if (!s) { wb_lv_perr(P, "out of AST pool"); return NULL; }
+    if (!s) { perr_here(P, "out of AST pool"); return NULL; }
     s->line = line;
 
     switch (P->cur.type) {
@@ -455,13 +490,13 @@ static ex *parse_stmt(parser *P) {
 
     case T_BREAK:
         wb_lv_next_tok(P);
-        if (P->loop_depth == 0) wb_lv_perr(P, "break outside loop");
+        if (P->loop_depth == 0) perr_here(P, "break outside loop");
         s->t = N_BREAK;
         return s;
 
     case T_GOTO:
         wb_lv_next_tok(P);
-        if (!tok_is(P, T_NAME)) { wb_lv_perr(P, "label name expected"); return s; }
+        if (!tok_is(P, T_NAME)) { perr_here(P, "label name expected"); return s; }
         s->t = N_GOTO; s->label = P->cur.str;
         p_goto(P, s->label);
         wb_lv_next_tok(P);
@@ -469,7 +504,7 @@ static ex *parse_stmt(parser *P) {
 
     case T_DBCOLON:
         wb_lv_next_tok(P);
-        if (!tok_is(P, T_NAME)) { wb_lv_perr(P, "label name expected"); return s; }
+        if (!tok_is(P, T_NAME)) { perr_here(P, "label name expected"); return s; }
         s->t = N_LABEL; s->label = P->cur.str;
         p_label(P, s->label);
         wb_lv_next_tok(P);
@@ -479,7 +514,7 @@ static ex *parse_stmt(parser *P) {
     case T_DO:
         wb_lv_next_tok(P);
         s->t = N_DO;
-        { int m = 0; s->e1 = parse_block(P, &m); if (!(m & U_END)) wb_lv_perr(P, "'end' expected"); }
+        { int m = 0; s->e1 = parse_block(P, &m); if (!(m & U_END)) perr_here(P, "'end' expected"); }
         return s;
 
     case T_WHILE:
@@ -488,13 +523,13 @@ static ex *parse_stmt(parser *P) {
         s->e1 = parse_expr(P);
         if (P->err) return s;
         expect(P, T_DO, "'do' expected");
-        { int m = 0; s->e2 = parse_loop_body(P, U_END, &m); if (!(m & U_END)) wb_lv_perr(P, "'end' expected"); }
+        { int m = 0; s->e2 = parse_loop_body(P, U_END, &m); if (!(m & U_END)) perr_here(P, "'end' expected"); }
         return s;
 
     case T_REPEAT:
         wb_lv_next_tok(P);
         s->t = N_REPEAT;
-        { int m = 0; s->e2 = parse_loop_body(P, U_UNTIL, &m); if (!(m & U_UNTIL)) wb_lv_perr(P, "'until' expected"); }
+        { int m = 0; s->e2 = parse_loop_body(P, U_UNTIL, &m); if (!(m & U_UNTIL)) perr_here(P, "'until' expected"); }
         s->e1 = parse_expr(P);
         return s;
 
@@ -525,14 +560,14 @@ static ex *parse_stmt(parser *P) {
             s->e3 = parse_block(P, &m3);
             m = m3;
         }
-        if (!(m & U_END)) wb_lv_perr(P, "'end' expected");
+        if (!(m & U_END)) perr_here(P, "'end' expected");
         s->list = branches; s->nlist = nb;
         return s;
     }
 
     case T_FOR: {
         wb_lv_next_tok(P);
-        if (!tok_is(P, T_NAME)) { wb_lv_perr(P, "loop variable expected"); return s; }
+        if (!tok_is(P, T_NAME)) { perr_here(P, "loop variable expected"); return s; }
         const char *v1 = P->cur.str;
         wb_lv_next_tok(P);
         if (tok_is(P, '=')) {
@@ -548,7 +583,7 @@ static ex *parse_stmt(parser *P) {
             if (tok_is(P, ',')) { wb_lv_next_tok(P); s->e3 = parse_expr(P); }
             expect(P, T_DO, "'do' expected");
             int m = 0; s->e4 = parse_loop_body(P, U_END, &m);
-            if (!(m & U_END)) wb_lv_perr(P, "'end' expected");
+            if (!(m & U_END)) perr_here(P, "'end' expected");
             return s;
         }
         /* generic for */
@@ -557,7 +592,7 @@ static ex *parse_stmt(parser *P) {
         names[0] = v1; int nn = 1;
         while (tok_is(P, ',')) {
             wb_lv_next_tok(P);
-            if (!tok_is(P, T_NAME)) { wb_lv_perr(P, "loop variable expected"); return s; }
+            if (!tok_is(P, T_NAME)) { perr_here(P, "loop variable expected"); return s; }
             names[nn++] = P->cur.str;
             wb_lv_next_tok(P);
         }
@@ -569,20 +604,20 @@ static ex *parse_stmt(parser *P) {
         if (P->err) return s;
         expect(P, T_DO, "'do' expected");
         int m = 0; s->e1 = parse_loop_body(P, U_END, &m);   /* the loop body */
-        if (!(m & U_END)) wb_lv_perr(P, "'end' expected");
+        if (!(m & U_END)) perr_here(P, "'end' expected");
         return s;
     }
 
     case T_FUNCTION: {
         wb_lv_next_tok(P);
-        if (!tok_is(P, T_NAME)) { wb_lv_perr(P, "function name expected"); return s; }
+        if (!tok_is(P, T_NAME)) { perr_here(P, "function name expected"); return s; }
         const char *base = P->cur.str;
         /* `function foo() end` assigns to the name, so a <const> local is the
          * same compile-time error as `foo = ...` (locals.lua:192-193). */
         if (const_local(P, base)) {
             char cbuf[160];
             snprintf(cbuf, sizeof cbuf, "attempt to assign to const variable '%s'", base);
-            wb_lv_perr(P, cbuf);
+            perr_here(P, cbuf);
             return s;
         }
         wb_lv_next_tok(P);
@@ -592,7 +627,7 @@ static ex *parse_stmt(parser *P) {
         int is_method = 0;
         while (tok_is(P, '.')) {
             wb_lv_next_tok(P);
-            if (!tok_is(P, T_NAME)) { wb_lv_perr(P, "field name expected"); return s; }
+            if (!tok_is(P, T_NAME)) { perr_here(P, "field name expected"); return s; }
             if (nf >= cap) {
                 const char **nf2 = (const char **)wb_lv_arena_alloc(P->L, (size_t)(cap ? cap * 2 : 4) * sizeof(char *));
                 memcpy(nf2, fields, (size_t)nf * sizeof(char *));
@@ -603,7 +638,7 @@ static ex *parse_stmt(parser *P) {
         }
         if (tok_is(P, ':')) {
             wb_lv_next_tok(P);
-            if (!tok_is(P, T_NAME)) { wb_lv_perr(P, "method name expected"); return s; }
+            if (!tok_is(P, T_NAME)) { perr_here(P, "method name expected"); return s; }
             if (nf >= cap) {
                 const char **nf2 = (const char **)wb_lv_arena_alloc(P->L, (size_t)(cap ? cap * 2 : 4) * sizeof(char *));
                 memcpy(nf2, fields, (size_t)nf * sizeof(char *));
@@ -626,7 +661,7 @@ static ex *parse_stmt(parser *P) {
         wb_lv_next_tok(P);
         if (tok_is(P, T_FUNCTION)) {
             wb_lv_next_tok(P);
-            if (!tok_is(P, T_NAME)) { wb_lv_perr(P, "function name expected"); return s; }
+            if (!tok_is(P, T_NAME)) { perr_here(P, "function name expected"); return s; }
             s->t = N_LOCALFUNC;
             s->name = P->cur.str;
             wb_lv_next_tok(P);               /* consume the name */
@@ -638,7 +673,7 @@ static ex *parse_stmt(parser *P) {
         int *attrs = (int *)wb_lv_arena_alloc(P->L, 8 * sizeof(int));
         int nn = 0;
         for (;;) {
-            if (!tok_is(P, T_NAME)) { wb_lv_perr(P, "name expected"); break; }
+            if (!tok_is(P, T_NAME)) { perr_here(P, "name expected"); break; }
             if (nn < 8) { names[nn] = P->cur.str; attrs[nn] = 0; nn++; }
             wb_lv_next_tok(P);
             /* 5.4 attributes: <const> is enforced; <close> is accepted */
@@ -653,7 +688,7 @@ static ex *parse_stmt(parser *P) {
                     else if (!strcmp(P->cur.str, "close")) attrs[nn - 1] |= 2;
                     else { char abuf[128];
                            snprintf(abuf, sizeof abuf, "unknown attribute '%s'", P->cur.str);
-                           wb_lv_perr(P, abuf); }
+                           perr_here(P, abuf); }
                     wb_lv_next_tok(P);
                 }
                 expect(P, '>', "'>' expected");
@@ -685,6 +720,11 @@ static ex *parse_stmt(parser *P) {
             s->nlist = n;
         }
         if (tok_is(P, ';')) wb_lv_next_tok(P);
+        /* `return` is the LAST statement of a block: anything but a block end
+         * here is a syntax error (errors.lua:58 `return;;`). */
+        if (!tok_is(P, T_END) && !tok_is(P, T_EOF) && !tok_is(P, T_ELSE) &&
+            !tok_is(P, T_ELSEIF) && !tok_is(P, T_UNTIL))
+            perr_here(P, "unexpected symbol");
         return s;
     }
 
@@ -694,7 +734,7 @@ static ex *parse_stmt(parser *P) {
     /* assignment or expression statement */
     ex *e = parse_prefix(P);
     if (P->err) { s->t = N_CALL; s->e1 = e; return s; }
-    if (!e) { wb_lv_perr(P, "unexpected symbol"); s->t = N_CALL; s->e1 = NULL; return s; }
+    if (!e) { perr_here(P, "unexpected symbol"); s->t = N_CALL; s->e1 = NULL; return s; }
     if (tok_is(P, '=') || tok_is(P, ',')) {
         ex **targets = (ex **)wb_lv_arena_alloc(P->L, 8 * sizeof(ex *));
         int nt = 0;
@@ -710,7 +750,7 @@ static ex *parse_stmt(parser *P) {
          * loads one byte at a time and requires the failure). */
         for (int i = 0; i < nt; i++)
             if (targets[i] && targets[i]->t != N_NAME && targets[i]->t != N_INDEX) {
-                wb_lv_perr(P, "unexpected symbol near unexpected expression");
+                perr_here(P, "unexpected symbol near unexpected expression");
                 break;
             }
         if (P->err) return s;
@@ -719,7 +759,7 @@ static ex *parse_stmt(parser *P) {
                 char cbuf[160];
                 snprintf(cbuf, sizeof cbuf,
                          "attempt to assign to const variable '%s'", targets[i]->name);
-                wb_lv_perr(P, cbuf);
+                perr_here(P, cbuf);
                 break;
             }
         expect(P, '=', "'=' expected");
@@ -732,7 +772,7 @@ static ex *parse_stmt(parser *P) {
     /* expression statement: the expression node IS the statement. Lua only
      * allows a call here; anything else is a syntax error. */
     if (e->t != N_CALL && e->t != N_METHOD) {
-        wb_lv_perr(P, "syntax error near unexpected expression");
+        perr_here(P, "syntax error near unexpected expression");
     }
     return e;
 }
@@ -743,7 +783,7 @@ static ex *parse_block_impl(parser *P, int until, int *matched) {
     int nconst0 = P->nconst;
     P->blk++;
     ex *b = espawn(P->pl);
-    if (!b) { wb_lv_perr(P, "out of AST pool"); return NULL; }
+    if (!b) { perr_here(P, "out of AST pool"); return NULL; }
     b->t = N_BLOCK; b->line = P->cur.line;
     ex **stmts = NULL; int ns = 0, cap = 0;
     *matched = 0;
@@ -768,7 +808,7 @@ static ex *parse_block_impl(parser *P, int until, int *matched) {
 }
 
 static ex *parse_block(parser *P, int *matched) {
-    if (P->depth >= WB_LV_MAX_DEPTH) { wb_lv_perr(P, "block nested too deeply"); return NULL; }
+    if (P->depth >= WB_LV_MAX_DEPTH) { perr_here(P, "block nested too deeply"); return NULL; }
     P->depth++;
     ex *b = parse_block_impl(P, U_END | U_ELSE | U_ELSEIF | U_UNTIL, matched);
     P->depth--;

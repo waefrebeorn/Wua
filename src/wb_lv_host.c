@@ -348,8 +348,11 @@ static int str2num(const char *s, double *out, int *isint, int64_t *ival) {
 }
 
 static wb_lv_value cfn_tonumber(wb_lv *L, wb_lv_value *args, int n, void *ud) {
-    (void)L; (void)ud;
-    if (n < 1 || args[0].t == WB_LV_NIL) return wb_lv_nil();
+    (void)ud;
+    /* tonumber() with no argument is an error ("value expected"); a NIL
+     * argument is simply not a number and returns nil (errors.lua:56). */
+    if (n < 1) { wb_lv_error(L, "bad argument #1 to 'tonumber' (value expected)"); return wb_lv_nil(); }
+    if (args[0].t == WB_LV_NIL) return wb_lv_nil();
     if (args[0].t == WB_LV_INT) return args[0];
     if (args[0].t == WB_LV_NUM) return args[0];
     if (args[0].t != WB_LV_STR) return wb_lv_nil();
@@ -677,6 +680,11 @@ static wb_lv_value cfn_rawlen(wb_lv *L, wb_lv_value *args, int n, void *ud) {
 static wb_lv_value cfn_setmetatable(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     if (n < 1 || args[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'setmetatable' (table expected)"); return wb_lv_nil(); }
+    /* a metatable with __metatable is protected: it cannot be replaced */
+    if (args[0].as.tab->meta) {
+        wb_lv_value prot = wb_lv_table_get(L, args[0].as.tab->meta, wb_lv_str("__metatable"));
+        if (prot.t != WB_LV_NIL) { wb_lv_error(L, "cannot change a protected metatable"); return wb_lv_nil(); }
+    }
     wb_lv_table *m = (n >= 2 && args[1].t == WB_LV_TABLE) ? args[1].as.tab : NULL;
     wb_lv_setmetatable(L, args[0].as.tab, m);
     return args[0];
@@ -907,9 +915,27 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         wb_lv_value r; r.t = WB_LV_FUNCTION; r.as.fn = fn;
         return r;
     }
+    /* PUC names an anonymous chunk `[string "..."]` (first line, up to 60
+     * bytes, "..." when cut); error messages are matched against that shape
+     * (errors.lua's checksyntax). */
+    char chunkbuf[96];
+    const char *chunkname = NULL;
+    if (n >= 2 && args[1].t == WB_LV_STR && args[1].as.s && args[1].as.s[0]) chunkname = args[1].as.s;
+    else {
+        size_t lim = srclen < 45 ? srclen : 45;
+        size_t k = 0;
+        for (; k < lim; k++) chunkbuf[9 + k] = (src[k] == '\n' || src[k] == '\r') ? ' ' : src[k];
+        memcpy(chunkbuf, "[string \"", 9);
+        if (srclen > lim) { memcpy(chunkbuf + 9 + k, "...", 3); k += 3; }
+        chunkbuf[9 + k] = '"'; chunkbuf[10 + k] = ']'; chunkbuf[11 + k] = 0;
+        chunkname = chunkbuf;
+    }
+    const char *save_chunk = L->chunkname;
+    L->chunkname = chunkname;
     wb_lv_pool_get(L);
     ex *root = NULL;
     const char *err = wb_lv_parse_driver_n(L, src, srclen, L->pool, &root);
+    L->chunkname = save_chunk;
     if (err) return load_syntax_error(L, err);
     wb_lv_func *fn = WB_LV_ALLOC(wb_lv_func, L);
     fn->body = root; fn->name = "=chunk"; fn->defining = NULL;

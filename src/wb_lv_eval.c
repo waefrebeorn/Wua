@@ -235,8 +235,17 @@ wb_lv_value wb_lv_multi_value(wb_lv *L, wb_lv_value *v, int n) {
 
 /* ------------------------------------------------------------- operators */
 
+static int coerce_num(wb_lv_value v, wb_lv_value *out);   /* fwd: strings -> numbers */
+
 static int64_t to_int(wb_lv *L, wb_lv_value v, int *ok) {
     if (v.t == WB_LV_INT) { if (ok) *ok = 1; return v.as.i; }
+    if (v.t == WB_LV_STR) {
+        /* Lua coerces numeric strings for bitwise operators too, and the value
+         * must be an exact integer ("10" & 1 == 0, "1.5" & 1 is an error). */
+        wb_lv_value cv;
+        if (!coerce_num(v, &cv)) { if (ok) *ok = 0; return 0; }
+        return to_int(L, cv, ok);
+    }
     if (v.t == WB_LV_NUM) {
         /* A float converts only when it has an EXACT integer value: 1.5 & 1 is
          * "number has no integer representation" in Lua, not 1. */
@@ -339,24 +348,20 @@ wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
      * while arithmetic ("10"+1) does coerce. Coercing up front made Wua answer
      * 16 where the reference errors. */
     int is_bitwise = (op == '&' || op == '|' || op == '~' || op == T_SHL || op == T_SHR);
+    /* Strings coerce for BOTH families (luaV_tointegerns handles strings too),
+     * but only when they really do convert: "hi" & 1 must reach the metamethod
+     * lookup, not an error (events.lua:169). */
     if (!is_bitwise) {
         wb_lv_value ca, cb;
         int an = coerce_num(a, &ca), bn = coerce_num(b, &cb);
         if (an && bn) { a = ca; b = cb; }
-    } else {
-        if (a.t == WB_LV_STR || b.t == WB_LV_STR) {
-            wb_lv_value bad = (a.t == WB_LV_STR) ? a : b;
-            const char *ev = arith_event(op);
-            wb_lv_table *m = wb_lv_getmetatable(L, bad);
-            wb_lv_value f = m ? wb_lv_table_get(L, m, wb_lv_str(ev)) : wb_lv_nil();
-            if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) return call_meta(L, f, a, b);
-            wb_lv_error(L, "attempt to perform bitwise operation on a %s value (line %d)",
-                        wb_lv_type_name(bad.t), L->curline);
-            return wb_lv_nil();
-        }
+    } else if (a.t == WB_LV_STR || b.t == WB_LV_STR) {
+        int ok1 = 0, ok2 = 0;
+        int64_t x = to_int(L, a, &ok1), y = to_int(L, b, &ok2);
+        if (ok1 && ok2) { a = wb_lv_integer(x); b = wb_lv_integer(y); }
     }
 
-    /* metamethods first, when neither operand is a plain number */
+    /* metamethods first, when either operand is not a number */
     if (!(a.t == WB_LV_INT || a.t == WB_LV_NUM) || !(b.t == WB_LV_INT || b.t == WB_LV_NUM)) {
         const char *ev = arith_event(op);
         if (ev) {
@@ -366,7 +371,8 @@ wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
             if (f.t == WB_LV_NIL && mb) f = wb_lv_table_get(L, mb, wb_lv_str(ev));
             if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) return call_meta(L, f, a, b);
         }
-        wb_lv_error(L, "attempt to perform arithmetic on a %s value (line %d)",
+        wb_lv_error(L, "attempt to perform %s on a %s value (line %d)",
+                    is_bitwise ? "bitwise operation" : "arithmetic",
                     wb_lv_type_name((a.t == WB_LV_INT || a.t == WB_LV_NUM) ? b.t : a.t),
                     L->curline);
         return wb_lv_nil();
@@ -1028,11 +1034,19 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
             return wb_lv_nil();
         case '~':
             if (v.t == WB_LV_INT) return wb_lv_integer(~v.as.i);
-            if (v.t == WB_LV_NUM) {
+            if (v.t == WB_LV_NUM || v.t == WB_LV_STR) {
                 int ok; int64_t x = to_int(L, v, &ok);
-                if (!ok) { wb_lv_error(L, "number%s has no integer representation (line %d)",
-                                       wb_lv_varinfo(L, 0), L->curline); return wb_lv_nil(); }
-                return wb_lv_integer(~x);
+                if (ok) return wb_lv_integer(~x);
+                if (v.t == WB_LV_NUM) {
+                    wb_lv_error(L, "number%s has no integer representation (line %d)",
+                                wb_lv_varinfo(L, 0), L->curline);
+                    return wb_lv_nil();
+                }
+            }
+            {   /* __bnot on a non-number, then the error */
+                wb_lv_table *m = wb_lv_getmetatable(L, v);
+                wb_lv_value f = m ? wb_lv_table_get(L, m, wb_lv_str("__bnot")) : wb_lv_nil();
+                if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) return call_meta(L, f, v, v);
             }
             wb_lv_error(L, "attempt to perform bitwise operation on a %s value (line %d)", wb_lv_type_name(v.t), L->curline);
             return wb_lv_nil();

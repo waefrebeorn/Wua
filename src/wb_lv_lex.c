@@ -21,7 +21,10 @@ void wb_lv_perr_near(parser *P, const char *msg, const char *text, size_t len) {
             char tok[64];
             size_t k = len < 40 ? len : 40;
             memcpy(tok, text, k); tok[k] = 0;
-            snprintf(buf, sizeof buf, "%s near '%s'", msg, tok);
+            /* PUC quotes only symbols/words: "<eof>", "<number>" and strings
+             * already carry their own delimiters. */
+            if (tok[0] == '<') snprintf(buf, sizeof buf, "%s near %s", msg, tok);
+            else snprintf(buf, sizeof buf, "%s near '%s'", msg, tok);
         } else snprintf(buf, sizeof buf, "%s", msg);
         wb_lv_format_err(P->L->err, sizeof P->L->err, P->L->chunkname, P->line, buf);
         P->L->has_err = 1;
