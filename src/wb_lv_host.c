@@ -1069,7 +1069,7 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     fn->body = root; fn->name = args[0].as.s; fn->defining = NULL;
     fn->activelines = NULL; fn->nactivelines = 0;
     fn->nparams = 0; fn->params = NULL;
-    if (n >= 4 && args[3].t == WB_LV_TABLE) fn->defining = wb_lv_env_for_table(L, args[3].as.tab);
+    if (n >= 4) fn->defining = wb_lv_env_for_value(L, args[3]);   /* _ENV may be any value */
     fn->src = L->chunkname;
     wb_lv_value r; r.t = WB_LV_FUNCTION; r.as.fn = fn;
     return r;
@@ -1265,7 +1265,7 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     /* load(chunk, chunkname, mode, env): Lua 5.4 lets the caller choose the
      * chunk's _ENV; ignoring the fourth argument made `load(s, nil, nil, c)`
      * read and write _G instead of c (locals.lua:82). */
-    if (n >= 4 && args[3].t == WB_LV_TABLE) fn->defining = wb_lv_env_for_table(L, args[3].as.tab);
+    if (n >= 4) fn->defining = wb_lv_env_for_value(L, args[3]);   /* _ENV may be any value */
     /* the chunk owns its name (chunkbuf is a stack local) */
     fn->src = wb_lv_intern(L, chunkname, strlen(chunkname));
     fn->rawname = (n >= 2 && args[1].t == WB_LV_STR && args[1].as.s && args[1].as.s[0])

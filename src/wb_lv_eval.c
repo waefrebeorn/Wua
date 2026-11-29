@@ -1361,10 +1361,12 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
         { wb_lv_value gv; gv.t = WB_LV_TABLE; gv.as.tab = L->globals;
           for (env *c = fn->defining; c; c = c->parent) {
               wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str("_ENV"));
-              if (r.t == WB_LV_TABLE && r.as.tab != L->nil_local) { gv = r; break; }
+              /* _ENV may be ANY value (calls.lua:359 loads a chunk with 123):
+               * keep it as-is and only treat a table as the lookup table */
+              if (r.t != WB_LV_NIL && r.as.tab != L->nil_local) { gv = r; break; }
           }
           wb_lv_table_set(L, e->t, wb_lv_str("_ENV"), gv);
-          e->envtbl = gv.as.tab; }
+          e->envtbl = (gv.t == WB_LV_TABLE) ? gv.as.tab : NULL; }
         for (int i = 0; i < fn->nparams; i++)
             env_set(L, e, fn->params[i], (i < nargs) ? args[i] : wb_lv_nil());
 
@@ -2102,6 +2104,19 @@ wb_lv_value r = exec(L, e->e2, en, &wr);
 /* A function loaded with an explicit environment (load(chunk, name, mode, env))
  * runs with `env` as its _ENV. Wua models _ENV as the function's defining scope,
  * so build one whose table IS that env and root it for the collector. */
+/* load(chunk, name, mode, env): _ENV may be ANY value ("any value is valid for
+ * _ENV", calls.lua:359). A table becomes the scope's table; anything else is a
+ * `_ENV` local, so `return _ENV` yields it and a global access errors. */
+env *wb_lv_env_for_value(wb_lv *L, wb_lv_value v) {
+    if (v.t == WB_LV_TABLE) return wb_lv_env_for_table(L, v.as.tab);
+    env *e = new_env(L, NULL);
+    if (!e) return NULL;
+    wb_lv_table_set(L, e->t, wb_lv_str("_ENV"), v);
+    e->consts = wb_lv_table_new(L, 0, 4);
+    e->custom_env = 1;
+    return e;
+}
+
 env *wb_lv_env_for_table(wb_lv *L, wb_lv_table *t) {
     env *e = new_env(L, NULL);
     if (!e) return NULL;

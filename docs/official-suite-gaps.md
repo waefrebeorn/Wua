@@ -1053,3 +1053,16 @@ and not when it is triggered from a loop body, where every active scope is on
 the GC root stack. That points at the root set (or the per-iteration scope
 tables) rather than at the finalizer itself; it needs a proper look at what a
 loop iteration keeps reachable. Recorded, not papered over.
+
+## 115: _ENV may be any value; upvalues are still not modelled
+
+`load(chunk, name, mode, env)` accepts ANY value for env now: a table becomes
+the scope's lookup table, anything else becomes a `_ENV` local (so
+`return _ENV` yields it and a global access raises "attempt to index a number
+value"). The frame seeding used to keep _G unless the captured _ENV was a
+table, so a non-table _ENV was silently ignored.
+
+Remaining blocker in calls.lua: `debug.getupvalue(x, 2) == '_ENV'`. Wua models
+a closure's upvalues as its defining environment, not as a list, so there is
+nothing to enumerate in the order PUC reports.
+

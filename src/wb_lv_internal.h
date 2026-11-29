@@ -298,6 +298,7 @@ int         wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int na
 wb_lv_value wb_lv_multi_value(wb_lv *L, wb_lv_value *v, int n);
 wb_lv_value wb_lv_exec_root(wb_lv *L, ex *root);
 env        *wb_lv_env_for_table(wb_lv *L, wb_lv_table *t);
+env        *wb_lv_env_for_value(wb_lv *L, wb_lv_value v);
 
 /* operators with metamethod dispatch */
 wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b);
