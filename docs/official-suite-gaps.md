@@ -1750,3 +1750,22 @@ line event for each continuation line of one statement and we emit the statement
 single start line. That is expression-continuation modelling, a separate piece of
 work from loop/if lines.
 
+## 152: a reloaded dump starts with nil upvalues
+
+Wua's string.dump/load("b") round trip is an in-process copy of the closure
+struct, and the copy kept pointing at the ORIGINAL closure's scopes. So a dumped
+function still read the variables it had captured:
+
+    local a, b = 20, 30
+    local x = load(string.dump(function (x) ... return a end), "", "b", nil)
+    x()        wua: 20        lua54ref: nil
+
+A reloaded function starts with every upvalue nil (PUC's undump does), so the copy
+now drops its defining scope. calls.lua: 403 -> 405.
+
+:405 sets an upvalue through debug.setupvalue and calls the function again, which
+needs a real upvalue CELL to write into -- item 122 again. The name lookup that
+:404 exercises (`setupvalue(x,1,...)` returns "a") does work, so the upvalue
+NAMES survive the copy even though debug.getupvalue on the copy prints nil for
+them.
+

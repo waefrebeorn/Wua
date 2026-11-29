@@ -1184,6 +1184,10 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
                 wb_lv_func *cp = WB_LV_ALLOC(wb_lv_func, L);
                 if (!cp) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
                 *cp = *orig;
+                /* Upvalues start NIL in a reloaded dump, as with PUC bytecode:
+                 * sharing the original closure's scope made a dumped function
+                 * still read a = 20 where calls.lua:403 expects nil. */
+                cp->defining = NULL;
                 cp->defline = -1; cp->endline = -1;
                 cp->activelines = NULL; cp->nactivelines = 0;
                 cp->src = NULL;
