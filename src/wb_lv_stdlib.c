@@ -941,7 +941,13 @@ void wb_lv_register_debug(wb_lv *L) {
  * utf8.len("abc\xE3def") counted the \xE3 followed by 'd','e' as one valid
  * three-byte character and returned 5 where Lua returns nil + the byte
  * position (utf8.lua's "error indication in utf8.len" block). */
+static int utf8_decode_ex(const unsigned char *s, size_t len, size_t i, long *cp, int lax);
+
 static int utf8_decode(const unsigned char *s, size_t len, size_t i, long *cp) {
+    return utf8_decode_ex(s, len, i, cp, 0);
+}
+
+static int utf8_decode_ex(const unsigned char *s, size_t len, size_t i, long *cp, int lax) {
     if (i >= len) return 0;
     unsigned c = s[i];
     if (c < 0x80) { *cp = c; return 1; }
@@ -960,10 +966,24 @@ static int utf8_decode(const unsigned char *s, size_t len, size_t i, long *cp) {
         v = (v << 6) | (cc & 0x3Fu);
     }
     if (v < min) return 0;                            /* overlong */
-    if (v > 0x10FFFFul) return 0;                     /* beyond Unicode */
-    if (v >= 0xD800ul && v <= 0xDFFFul) return 0;     /* surrogate half */
+    if (!lax) {
+        /* Lua's "nonstrict" mode (the 4th argument of utf8.len / utf8.codepoint)
+         * accepts surrogates and values above the Unicode range, so the strict
+         * checks belong behind the flag -- utf8.lua tests both. */
+        if (v > 0x10FFFFul) return 0;                 /* beyond Unicode */
+        if (v >= 0xD800ul && v <= 0xDFFFul) return 0; /* surrogate half */
+    }
     *cp = (long)v;
     return nbytes + 1;
+}
+
+/* Lua's u_posrelat: a negative position counts from the end of the string, so
+ * -1 is the last byte and -len is the first. Wua clamped i<1 up to 1, which
+ * turned utf8.len(s, -4) on a 3-byte string into 3 instead of raising. */
+static int64_t u_posrelat(int64_t p, size_t len) {
+    if (p >= 0) return p;
+    if ((size_t)-p > len) return 0;      /* out of range: caller rejects it */
+    return (int64_t)len + p + 1;
 }
 
 static wb_lv_value u_len(wb_lv *L, wb_lv_value *a, int n, void *ud) {
@@ -971,14 +991,23 @@ static wb_lv_value u_len(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (n < 1 || a[0].t != WB_LV_STR) return wb_lv_nil();
     const unsigned char *s = (const unsigned char *)a[0].as.s;
     size_t ls = strlen(a[0].as.s);
-    int64_t i = (n >= 2) ? wb_lv_tointeger(a[1], NULL) : 1;
-    int64_t j = (n >= 3) ? wb_lv_tointeger(a[2], NULL) : (int64_t)ls;
-    if (i < 1) i = 1;
-    if (j > (int64_t)ls) j = (int64_t)ls;
+    int lax = (n >= 4) && wb_lv_truthy(a[3]);      /* nonstrict */
+    int64_t i = u_posrelat((n >= 2) ? wb_lv_tointeger(a[1], NULL) : 1, ls);
+    int64_t j = u_posrelat((n >= 3) ? wb_lv_tointeger(a[2], NULL) : (int64_t)ls, ls);
+    /* Lua checks both ends explicitly: it is an argument error, not an empty
+     * count (utf8.lua's "position out of bounds" checks). */
+    if (i < 1 || i > (int64_t)ls + 1) {
+        wb_lv_error(L, "bad argument #2 to 'utf8.len' (initial position out of bounds)");
+        return wb_lv_nil();
+    }
+    if (j < 0 || j > (int64_t)ls) {
+        wb_lv_error(L, "bad argument #3 to 'utf8.len' (final position out of bounds)");
+        return wb_lv_nil();
+    }
     int64_t count = 0;
     for (int64_t k = i - 1; k < j; ) {
         long cp;
-        int l = utf8_decode(s, ls, (size_t)k, &cp);
+        int l = utf8_decode_ex(s, ls, (size_t)k, &cp, lax);
         if (l == 0) {
             wb_lv_value out[2]; out[0] = wb_lv_nil(); out[1] = wb_lv_integer(k + 1);
             return wb_lv_multi_value(L, out, 2);
@@ -1016,10 +1045,18 @@ static wb_lv_value u_codepoint(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (n < 1 || a[0].t != WB_LV_STR) return wb_lv_nil();
     const unsigned char *s = (const unsigned char *)a[0].as.s;
     size_t ls = strlen(a[0].as.s);
-    int64_t i = (n >= 2) ? wb_lv_tointeger(a[1], NULL) : 1;
-    int64_t j = (n >= 3) ? wb_lv_tointeger(a[2], NULL) : i;
-    if (i < 1) i = 1;
-    if (j > (int64_t)ls) j = (int64_t)ls;
+    int lax = (n >= 4) && wb_lv_truthy(a[3]);      /* nonstrict */
+    int64_t i = u_posrelat((n >= 2) ? wb_lv_tointeger(a[1], NULL) : 1, ls);
+    int64_t j = u_posrelat((n >= 3) ? wb_lv_tointeger(a[2], NULL) : i, ls);
+    /* lutf8lib's argument numbers: the start is #2, the end is #3. */
+    if (i < 1) {
+        wb_lv_error(L, "bad argument #2 to 'utf8.codepoint' (out of bounds)");
+        return wb_lv_nil();
+    }
+    if (j > (int64_t)ls) {
+        wb_lv_error(L, "bad argument #3 to 'utf8.codepoint' (out of bounds)");
+        return wb_lv_nil();
+    }
     int cnt = (int)(j - i + 1);
     if (cnt <= 0) return wb_lv_nil();
     if (cnt > 64) cnt = 64;
@@ -1027,8 +1064,14 @@ static wb_lv_value u_codepoint(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     int k = 0;
     for (int64_t p = i - 1; p < j && k < cnt; ) {
         long cp;
-        int l = utf8_decode(s, ls, (size_t)p, &cp);
-        if (l == 0) break;
+        int l = utf8_decode_ex(s, ls, (size_t)p, &cp, lax);
+        /* Lua raises on the first malformed byte in the range; stopping
+         * silently made utf8.codepoint("a\xFF", 1, 2) return values where the
+         * reference raises "invalid UTF-8 code" (utf8.lua:160, :184). */
+        if (l == 0) {
+            wb_lv_error(L, "invalid UTF-8 code");
+            return wb_lv_nil();
+        }
         out[k++] = wb_lv_integer(cp);
         p += l;
     }
@@ -1041,27 +1084,52 @@ static wb_lv_value u_offset(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     const unsigned char *s = (const unsigned char *)a[0].as.s;
     size_t ls = strlen(a[0].as.s);
     int64_t nreq = wb_lv_tointeger(a[1], NULL);
-    int64_t i = (n >= 3) ? wb_lv_tointeger(a[2], NULL) : (nreq >= 0 ? 1 : (int64_t)ls + 1);
-    if (i < 1) i = 1;
-    if (i > (int64_t)ls + 1) i = (int64_t)ls + 1;
+    int64_t i = u_posrelat((n >= 3) ? wb_lv_tointeger(a[2], NULL)
+                                   : (nreq >= 0 ? 1 : (int64_t)ls + 1), ls);
+    if (i < 1 || i > (int64_t)ls + 1) {
+        wb_lv_error(L, "bad argument #3 to 'utf8.offset' (position out of bounds)");
+        return wb_lv_nil();
+    }
+    /* Starting inside a multi-byte character is an argument error -- but only
+     * when walking (n != 0): n == 0 asks "which character contains this byte",
+     * which is exactly what a continuation byte needs answered. */
+    if (nreq != 0 && i <= (int64_t)ls && ((unsigned char)s[i - 1] & 0xC0) == 0x80) {
+        wb_lv_error(L, "bad argument #3 to 'utf8.offset' (initial position is a continuation byte)");
+        return wb_lv_nil();
+    }
+    /* Mirrors lutf8lib's u_offset: position `i` counts as 1..len+1, and n>0
+     * walks forward one character at a time from i (n==1 returns i as-is). */
     if (nreq == 0) {
-        for (int64_t p = i - 1; p < (int64_t)ls; ) {
-            long cp; int l = utf8_decode(s, ls, (size_t)p, &cp);
-            if (l == 0) { p++; continue; }
-            if (p + 1 == i - 1) return wb_lv_integer(p + 1);
-            p += l;
+        /* start of the character that contains byte i, or 0 if i is inside a
+         * continuation or past the end */
+        int64_t p = i - 1;
+        if (p >= (int64_t)ls) return wb_lv_integer(i);
+        while (p > 0 && ((unsigned char)s[p] & 0xC0) == 0x80) p--;
+        return wb_lv_integer(p + 1);
+    }
+    if (nreq > 0) {
+        int64_t posi = i, want = nreq - 1;      /* n==1 -> the position itself */
+        /* Walk to len+1 inclusive: Lua returns the position one past the end
+         * for a forward walk that lands there (utf8.offset("alo",2,3) == 4). */
+        while (want > 0 && posi <= (int64_t)ls) {
+            posi++;                              /* skip current byte */
+            while (posi <= (int64_t)ls &&
+                   ((unsigned char)s[posi - 1] & 0xC0) == 0x80) posi++;
+            want--;
         }
-        return wb_lv_integer((int64_t)ls + 1);
+        return want == 0 ? wb_lv_integer(posi) : wb_lv_nil();
     }
-    int64_t count = 0;
-    for (int64_t p = i - 1; p < (int64_t)ls; ) {
-        long cp; int l = utf8_decode(s, ls, (size_t)p, &cp);
-        if (l == 0) return wb_lv_nil();
-        count++;
-        if (count == nreq) return wb_lv_integer(p + 1);
-        p += l;
+    /* nreq < 0: walk back |n| characters from i; out of range is nil, not 1
+     * (utf8.lua asserts utf8.offset("alo", -4) is falsey). */
+    {
+        int64_t want = -nreq, posi = i;
+        while (want > 0 && posi > 1) {
+            posi--;                     /* step to the previous byte */
+            while (posi > 1 && ((unsigned char)s[posi - 1] & 0xC0) == 0x80) posi--;
+            want--;
+        }
+        return want == 0 ? wb_lv_integer(posi) : wb_lv_nil();
     }
-    return wb_lv_nil();
 }
 
 typedef struct { const char *s; size_t ls; int64_t pos; } ucodes_state;
@@ -1072,7 +1140,10 @@ static wb_lv_value iter_ucodes(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (!st || st->pos >= (int64_t)st->ls) return wb_lv_nil();
     long cp;
     int l = utf8_decode((const unsigned char *)st->s, st->ls, (size_t)st->pos, &cp);
-    if (l == 0) { st->pos++; return iter_ucodes(L, a, n, ud); }
+    /* utf8.codes must RAISE on a malformed byte (utf8.lua's errorcodes()
+     * checks "ab\xFF" and "\u{110000}"); skipping the byte silently made the
+     * loop finish normally. */
+    if (l == 0) { wb_lv_error(L, "invalid UTF-8 code"); return wb_lv_nil(); }
     wb_lv_value out[2];
     out[0] = wb_lv_integer(st->pos + 1);
     out[1] = wb_lv_integer(cp);

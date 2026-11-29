@@ -139,6 +139,44 @@ int main(void) {
         }
     }
 
+    /* utf8 conformance, pinned from a differential matrix against lua54ref:
+     * each probe is a case where Wua used to disagree with Lua 5.4. */
+    {
+        const char *s =
+            "u1 = utf8.offset('alo', 2, 3) == 4\n"
+            "u2 = utf8.offset('alo', 4, 1) == 4\n"
+            "u3 = utf8.offset('alo', -4) == nil\n"
+            "u4 = utf8.offset('alo', 0, 2) == 2\n"
+            "u5 = utf8.offset('h\\xC3\\xA9llo', 3, 1) == 4\n"
+            "u6 = not pcall(utf8.offset, 'alo', 1, 5)\n"
+            "u7 = not pcall(utf8.offset, 'h\\xC3\\xA9', 1, 3)\n"
+            "u8 = not pcall(utf8.codepoint, 'a\\xFF', 1, 2)\n"
+            "u9 = not pcall(function() for c in utf8.codes('ab\\xFF') do end end)\n"
+            "u10 = not pcall(utf8.len, 'abc', 5)\n"
+            "u11 = not pcall(utf8.len, 'abc', -4)\n"
+            "u12 = utf8.len('abc', 4) == 0\n"
+            "u13 = not pcall(utf8.codepoint, 'abc', 4)\n"
+            "u14 = utf8.codepoint('\\xF0\\x9F\\x98\\x80') == 128512\n"
+            "u15 = utf8.len('\\xED\\xA0\\x80', 1, -1, true) == 1\n"
+            "u16 = utf8.len('\\xED\\xA0\\x80') == nil\n";
+        const char *eu = wb_lv_run(L, s, "utf8_parity");
+        CHECK(eu == NULL, "utf8 parity probes compiled + ran");
+        if (!eu) {
+            const char *names[] = {"offset walks past the end","offset clamps at len+1",
+                "offset negative out of range is nil","offset 0 finds the containing char",
+                "offset counts multibyte as one","len positional bound raises (arg 2)",
+                "offset continuation byte raises","codepoint malformed byte raises",
+                "utf8.codes malformed byte raises","utf8.len start bound raises",
+                "utf8.len negative start bound raises","utf8.len(len+1) is 0",
+                "codepoint end bound raises (arg 3)","codepoint decodes a 4-byte character",
+                "nonstrict accepts a surrogate","strict rejects a surrogate"};
+            for (int i = 1; i <= 16; i++) {
+                char key[8]; snprintf(key, sizeof key, "u%d", i);
+                CHECK(wb_lv_truthy(wb_lv_get_global(L, key)), names[i-1]);
+            }
+        }
+    }
+
     free(src);
     wb_lv_free(L);
     printf("\n=== LV-SCRIPT TESTS: %d pass, %d fail ===\n", g_pass, g_fail);

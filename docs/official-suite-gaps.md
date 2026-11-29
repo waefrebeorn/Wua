@@ -135,3 +135,34 @@ python3 tests/official_suite.py strings pm   # named files only
     "running"/"normal", `coroutine.isyieldable(co)` answers about the handle it
     is given, and `coroutine.close` exists (raising for running/normal, as Lua
     does). coroutine.lua now advances from line 11 to its to-be-closed section.
+
+## utf8, second round (same day)
+
+Item 11 above was only the first layer. Driving utf8.lua against `lua54ref`
+case by case turned up four more disagreements, all fixed and pinned by 16
+checks in `tests/wb_lv_script_test.c`:
+
+15. **`utf8.codepoint` and `utf8.codes` stopped silently on a malformed byte.**
+    They must raise "invalid UTF-8 code" — `pcall(utf8.codepoint,"a\xFF",1,2)`
+    returned values where the reference raises, and `for c in utf8.codes(s)`
+    finished normally on `"ab\xFF"`.
+16. **The `nonstrict` argument was ignored** (4th arg of `utf8.len` /
+    `utf8.codepoint`). Surrogates and code points above 0x10FFFF are legal when
+    it is true and an error when it is false; the decoder now takes the flag.
+17. **`utf8.offset` semantics.** Position out of range must raise (it returned
+    a clamp), walking forward must reach `len+1` (`utf8.offset("alo",2,3) == 4`,
+    2,3 → nil before), a negative walk that runs off the start must be nil
+    (`utf8.offset("alo",-4)` was 1), and starting *inside* a character must
+    raise "initial position is a continuation byte" — except for `n == 0`, which
+    is precisely the "which character contains this byte" question.
+18. **`utf8.len` / `utf8.codepoint` bounds and positions.** Lua's `u_posrelat`
+    (negative positions count from the end) is now implemented instead of
+    clamping to 1, and the argument errors carry Lua's numbers: the start is
+    argument #2 and the end #3, with the messages "initial position out of
+    bounds", "final position out of bounds" and "out of bounds".
+
+**utf8.lua still does not pass.** Its current first failure is an uncaught
+"invalid UTF-8 code" further in the file, so the remaining gap is inside the
+suite's own `check()` matrix rather than in an API entry point. The differential
+matrix (offset/len/codepoint/codes × valid, nonstrict, malformed) now matches
+the reference exactly, which is what the 16 pinned checks assert.
