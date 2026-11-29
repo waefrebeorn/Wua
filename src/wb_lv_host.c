@@ -126,14 +126,14 @@ int wb_lv_pcall(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs,
     L->depth = sd; L->eval_depth = sed; L->nframes = snf;
     L->pending_name = NULL;   /* the call that raised never returned to clear it */
     if (L->envtop > se)
-        wb_lv_close_scopes(L, se, 1, L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err)));
+        wb_lv_close_scopes(L, se, 1, L->has_err_obj ? L->err_obj : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err))));
     L->envtop = se;   /* unwind state */
     wb_lv_pop_catch(L);   /* the catch is consumed here; leaving it pushed made a
                            * later longjmp target a dead frame (0xC0000028) */
     *nout = 0;
     /* Stash the message where the caller can find it. Prefer the raised VALUE
      * (error(obj) raises the object, exactly as in Lua). Otherwise intern the
-     * stringified buffer: wb_lv_strl(L->err, strlen(L->err)) would alias that buffer, and the
+     * stringified buffer: wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err))) would alias that buffer, and the
      * clear below would leave __lv_last_error reading as "". */
     if (L->has_err_obj) {
         wb_lv_set_global(L, "__lv_last_error", L->err_obj);
@@ -495,9 +495,9 @@ static wb_lv_value cfn_pcall(wb_lv *L, wb_lv_value *args, int n, void *ud) {
      * sees 'pcall' (or the chunk) as its caller (locals.lua:429). */
     L->depth = sd; L->eval_depth = sed; L->nframes = snf; L->pending_name = NULL;
     if (L->envtop > se)
-        wb_lv_close_scopes(L, se, 1, L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err)));
+        wb_lv_close_scopes(L, se, 1, L->has_err_obj ? L->err_obj : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err))));
     L->envtop = se;   /* unwind state */
-    /* Copy the message into the arena BEFORE clearing L->err: wb_lv_strl(L->err, strlen(L->err))
+    /* Copy the message into the arena BEFORE clearing L->err: wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err)))
      * aliases the mutable error buffer, and the very next statement zeroes its
      * first byte, so a caught message came back as "\0ttempt to ...". */
     wb_lv_value msg = L->has_err_obj ? L->err_obj
@@ -532,7 +532,7 @@ static wb_lv_value cfn_xpcall(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     }
     /* The message handler runs while the failing frames are still live, so
      * debug.traceback can still see them (locals.lua:493). */
-    wb_lv_value msgv = L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err));
+    wb_lv_value msgv = L->has_err_obj ? L->err_obj : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err)));
     L->has_err = 0; L->has_err_obj = 0;
     /* The handler must run in the CALLER's stack budget: the callee died of a
      * stack overflow, and its depth count would make the handler overflow too
@@ -549,7 +549,10 @@ static wb_lv_value cfn_xpcall(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         hout = NULL;
     }
     if (L->has_err || !hout) {          /* the handler itself failed */
-        msgv = L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err));
+        /* PUC reports a fixed message, not the handler's own error
+         * (cstack.lua:27 xpcall(loop, loop) must yield "error in error
+         * handling"). */
+        msgv = wb_lv_str("error in error handling");
         L->has_err = 0; L->has_err_obj = 0;
     } else {
         msgv = hout[0];
@@ -559,7 +562,7 @@ static wb_lv_value cfn_xpcall(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     if (L->envtop > se) wb_lv_close_scopes(L, se, 1, msgv);
     if (L->has_err) {                 /* a __close raised on the way out: it wins */
         L->has_err = 0;
-        msgv = L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err));
+        msgv = L->has_err_obj ? L->err_obj : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err)));
     }
     L->has_err = 0; L->has_err_obj = 0; L->err[0] = 0;
     L->envtop = se;

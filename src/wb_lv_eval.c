@@ -197,7 +197,7 @@ static void env_pop(wb_lv *L) {
          * loop scopes and frame teardown all get it without extra call sites. */
         if (e && e->nclose > 0) {
             int he = L->has_err;
-            wb_lv_value ev = he ? (L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err))) : wb_lv_nil();
+            wb_lv_value ev = he ? (L->has_err_obj ? L->err_obj : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err)))) : wb_lv_nil();
             L->has_err = 0;
             env_run_close(L, e, he, ev);
             if (!L->has_err) L->has_err = he;
@@ -1327,13 +1327,13 @@ static void env_run_close(wb_lv *L, env *e, int has_err, wb_lv_value errv) {
         } else {
             wb_lv_pop_catch(L);
             L->depth = sd; L->eval_depth = sed; L->nframes = sfr; L->pending_name = NULL;
-            if (L->envtop > se) wb_lv_close_scopes(L, se, 1, L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err)));
+            if (L->envtop > se) wb_lv_close_scopes(L, se, 1, L->has_err_obj ? L->err_obj : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err))));
         }
         if (L->has_err) {
             L->close_err = 1; L->close_err_line = L->curline;
             /* the new error replaces the old one and is what the next __close
              * sees; copy it out of the reused message buffer */
-            errv = L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err));
+            errv = L->has_err_obj ? L->err_obj : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err)));
             has_err = 1;
             L->has_err = 0; L->has_err_obj = 0;
         }
@@ -1371,7 +1371,7 @@ void wb_lv_close_scopes(wb_lv *L, int envbase, int has_err, wb_lv_value errv) {
          * next handler sees, instead of each one being told the original. */
         if (L->has_err) {
             has_err = 1;
-            errv = L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err));
+            errv = L->has_err_obj ? L->err_obj : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err)));
         }
     }
 }
@@ -1809,7 +1809,7 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
                 break;
             }
         }
-        if (ls) env_run_close(L, ls, L->has_err != 0, L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err)));
+        if (ls) env_run_close(L, ls, L->has_err != 0, L->has_err_obj ? L->err_obj : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err))));
         if (ls) env_pop(L);
         L->curline = save;
         return wb_lv_nil();

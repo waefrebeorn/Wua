@@ -906,3 +906,40 @@ Three divergences, all measured against `locals.lua`:
 - Divergences left in locals.lua: the section past line ~560 ("tbc inside close
   methods" / coroutine-yielding closers) still fails; `debug.sethook` does not
   implement line or call events; tracebacks show one line per frame, not exact ones.
+
+## 96-104: scanner, globals, syntax errors, fibers (measured 2026-11-29)
+
+`mingw32-make`-built binary vs `lua54ref.exe` on `lua-5.4.8-tests`, file by file:
+
+- PASS (15): api, bwcoercion, code, constructs, gengc, heavy, math, nextvar, pm,
+  sort, strings, tpack, tracegc, utf8, vararg.
+- FAIL (16): attrib, big, bitwise, calls, closure, coroutine, cstack, db, errors,
+  events, files, gc, goto, literals, locals, verybig.
+
+Landed this round:
+- the scanner is length-driven (embedded NULs), identifiers are not truncated,
+  equal long literals in one chunk share one object, `\z` skips `\v`/`\f`,
+  long strings normalise CR/CRLF/LFCR to `\n`, CR-only chunks count lines.
+- every syntax error carries PUC's ` near '<token>'` (unquoted for `<eof>`,
+  `<number>` and strings), `load(s)` names chunks `[string "..."]`, `return` is
+  the last statement of a block, `0 = 1` is a syntax error.
+- `_ENV` is an upvalue of the main chunk too, `_ENV = t` redirects later
+  lookups, and globals resolve through `__index`/`__newindex` proxies.
+- numeric strings coerce for bitwise operators and `~`; a shift of >= 64 is 0.
+- `error(str)` prefixes `chunk:line:`, `error(v)` keeps the value; `pcall`
+  treats a `__close` error raised during teardown as failure; `xpcall` runs the
+  message handler with the failing frames live and answers "error in error
+  handling" when the handler itself dies.
+- coroutine catches are per-fiber (`longjmp` across a fiber switch corrupted the
+  heap); `debug.sethook(f,"r")` reports the returning function's name.
+- to-be-closed variables: close on every exit path, chained `__close` errors
+  replace the error being unwound, a `return f()` is not a tail call while a
+  tbc variable is live.
+
+Known gaps (documented, not fixed):
+- duplicate labels (`::l1:: ::l1::`) are accepted.
+- `coroutine.close` does not unwind a suspended coroutine (no `__close` run).
+- C-stack probes in cstack.lua need PUC's "too complex" / "error in error
+  handling" limits, not just a depth counter.
+- `debug.sethook` implements only the return event; `debug.getinfo` reports
+  one line per frame, not exact ones.
