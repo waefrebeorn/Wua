@@ -369,6 +369,15 @@ const char *wb_lv_name_kind(wb_lv *L, env *en, const char *name) {
     return "global";
 }
 
+/* PUC's "has no integer representation" carries the operand's name for a variable
+ * or field, but NOT for a constant: `1 & 1.5` is bare, `math.huge << 1` says
+ * "(field 'huge')". */
+static const char *int_rep_varinfo(wb_lv *L) {
+    const char *vn = wb_lv_varinfo(L, 0);
+    if (vn && !strncmp(vn, " (constant", 10)) return "";
+    return vn ? vn : "";
+}
+
 const char *wb_lv_varinfo(wb_lv *L, int which) {
     static char buf[2][96];
     char *o = buf[which ? 1 : 0];
@@ -441,7 +450,7 @@ wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
         int ok1, ok2;
         int64_t x = to_int(L, a, &ok1), y = to_int(L, b, &ok2);
         if (!ok1 || !ok2) {
-            wb_lv_error(L, "number has no integer representation (line %d)", L->curline);
+            wb_lv_error(L, "number%s has no integer representation (line %d)", int_rep_varinfo(L), L->curline);
             return wb_lv_nil();
         }
         int64_t r = 0;
@@ -1219,7 +1228,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
                     if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) return call_meta(L, f, v, v);
                 }
             }
-            wb_lv_error(L, "attempt to perform arithmetic on a %s value%s", wb_lv_type_name(v.t), wb_lv_varinfo(L, 0));
+            wb_lv_error(L, "attempt to perform arithmetic on a %s value%s", wb_lv_type_name_of(v), wb_lv_varinfo(L, 0));
             return wb_lv_nil();
         case '~':
             if (v.t == WB_LV_INT) return wb_lv_integer(~v.as.i);
@@ -1227,7 +1236,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
                 int ok; int64_t x = to_int(L, v, &ok);
                 if (ok) return wb_lv_integer(~x);
                 if (v.t == WB_LV_NUM) {
-                    wb_lv_error(L, "number has no integer representation (line %d)", L->curline);
+                    wb_lv_error(L, "number%s has no integer representation (line %d)", int_rep_varinfo(L), L->curline);
                     return wb_lv_nil();
                 }
             }

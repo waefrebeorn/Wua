@@ -687,7 +687,7 @@ static wb_lv_value m_trig1(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     x = wb_lv_tonumber(a[0], &ok);
     if (!ok)
         wb_lv_error(L, "bad argument #1 to '%s' (number expected, got %s)",
-                    L->pending_name ? L->pending_name : "?", wb_lv_type_name(a[0].t));
+                    L->pending_name ? L->pending_name : "?", wb_lv_type_name_of(a[0]));
     return wb_lv_number(((double (*)(double))ud)(x));
 }
 static wb_lv_value m_deg(wb_lv *L, wb_lv_value *a, int n, void *ud) {

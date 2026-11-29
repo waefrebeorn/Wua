@@ -2182,3 +2182,30 @@ chunks (errors.lua's checkmessage cases):
 errors.lua still stops at :30 -- these were five of its ~22 message cases. Green set
 10/10 on the files that exercise messages and hooks.
 
+## 169: __name in type messages, and the varinfo rule for "no integer representation"
+
+PUC names a value by its metatable's __name when it has one:
+
+    local t = setmetatable({}, {__name = "My Type"})
+    t + 1                 -> attempt to perform arithmetic on a My Type value
+    math.sin(t)           -> ... (number expected, got My Type)
+    math.sin(io.stdin)    -> ... (number expected, got FILE*)
+
+wb_lv_type_name_of now reads a raw __name (no __index while formatting an error),
+and the C-argument and arithmetic messages use it.
+
+And a rule that cost a regression before it was right: "has no integer
+representation" carries the operand for a VARIABLE or FIELD but not for a
+CONSTANT.
+
+    1 & 1.5            -> number has no integer representation            (bare)
+    math.huge << 1     -> number (field 'huge') has no integer representation
+
+Removing the varinfo outright (item 168) satisfied the first and broke math.lua's
+`math.huge << 1`; suppressing it only for constants satisfies both. Both verified
+against lua54ref, and math.lua is green again.
+
+Green set 18/18. errors.lua still stops at :30 with the remaining message cases
+(light userdata, "FILE* expected, got My Type", the C-function name in "bad argument
+#1 to '?'" -- we do not carry a name for a C function passed as a value).
+

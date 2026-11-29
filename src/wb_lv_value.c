@@ -144,6 +144,23 @@ const char *wb_lv_tostring(wb_lv_value v) {
  * only for coroutine handles, which are tables internally: Lua calls them
  * "thread". */
 const char *wb_lv_type_name_of(wb_lv_value v) {
+    /* PUC names a value by its metatable's __name when it has one:
+     * "attempt to perform arithmetic on a My Type value". Raw get -- __index must
+     * not fire while we are formatting an error. */
+    {
+        wb_lv_table *m = NULL;
+        if (v.t == WB_LV_TABLE && v.as.tab) m = v.as.tab->meta;
+        else if (v.t == WB_LV_TABLE && v.as.tab && v.as.tab->is_userdata) m = v.as.tab->meta;
+        if (m) {
+            for (size_t k = 0; k < m->cap; k++) {
+                wb_lv_kv *kv = &m->e[k];
+                if (!kv->used || kv->tomb || kv->dead) continue;
+                if (kv->k.t == WB_LV_STR && kv->k.slen == 6 && !memcmp(kv->k.as.s, "__name", 6) &&
+                    kv->v.t == WB_LV_STR && kv->v.as.s)
+                    return kv->v.as.s;
+            }
+        }
+    }
     if (v.t == WB_LV_TABLE && v.as.tab && v.as.tab->is_thread) return "thread";
     /* PUC's io handles are userdata whose type NAME is "FILE*", and its messages
      * use that: "bad 'for' initial value (number expected, got FILE*)" */
