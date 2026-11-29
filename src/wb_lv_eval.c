@@ -1638,8 +1638,12 @@ end" -> 3) */
 
     switch (e->t) {
     case N_BLOCK: {
+        /* the base must be taken BEFORE the block's own scope is pushed, or the
+         * block's env is left on the stack for the rest of the run: `block`
+         * leaked one env every time it ran, which is why envtop climbed past
+         * 780 during files.lua and every leaked scope stayed a GC root */
+        int envbase = L->envtop;
         env *be = new_env(L, en);           /* every block gets its own scope */
-        int envbase = L->envtop;            /* scopes opened by redeclarations too */
         env *cur = be;
         int n = e->nlist;
         for (int i = 0; i < n; i++) {
@@ -2254,6 +2258,15 @@ void wb_lv_gc_collect(wb_lv *L) {
 
     gctx g; g.L = L; g.wk = NULL; g.wn = 0; g.wcap = 0;
 
+    if (getenv("WUA_GCDBG")) {
+        fprintf(stderr, "GCEPOCH %u envtop=%d shadow=%p\n", L->gc_epoch, L->envtop, (void*)L->shadow_env);
+        for (int i = 0; i < L->envtop && L->envst; i++) {
+            if (!L->envst[i]) { fprintf(stderr, "  env[%d] NULL\n", i); continue; }
+            wb_lv_value h = wb_lv_table_get(L, L->envst[i]->t, wb_lv_str("f"));
+            fprintf(stderr, "  env[%d]=%p has_f=%d type=%d\n", i, (void*)L->envst[i],
+                    h.t != WB_LV_NIL, (int)h.t);
+        }
+    }
     /* roots: globals, active scopes, value stack, varargs */
     gcadd(&g, L->globals);
     gcadd(&g, L->string_meta);

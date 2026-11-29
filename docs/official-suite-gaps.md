@@ -1272,3 +1272,14 @@ that must come back as false + "cannot close a running coroutine".
 What did change: that branch now RETURNS false plus the message instead of
 raising. Only the main-thread case raises.
 
+## 128: a block leaked its own scope, every time it ran
+
+N_BLOCK pushed its scope and then captured the stack base, so unwinding popped
+only down to the scope itself -- the block's env stayed on the stack for the
+rest of the run. envtop reached 787 during files.lua, and every one of those
+envs was a GC root. Take the base first (this is also what the unwinding code
+below always assumed).
+
+It does NOT explain item 126: with the leak fixed the handle at :208 is still
+finalized while its local is alive, so the missing root is elsewhere.
+
