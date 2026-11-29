@@ -925,6 +925,24 @@ static wb_lv_value i_open(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         return wb_lv_nil();
     }
     const char *mode = (n >= 2 && a[1].t == WB_LV_STR) ? a[1].as.s : "r";
+    {   /* only r/w/a with an optional '+' and an optional 'b' are modes
+         * (files.lua's checkerr("invalid mode", io.open, "x", "rw")) */
+        const char *m = mode;
+        int bad = 0;
+        /* PUC's grammar: [rwa] ['+'] ['b'] -- 'b' comes last, so "rb+" is
+         * invalid while "r+b" is fine (files.lua:62 checks exactly that) */
+        if (*m != 'r' && *m != 'w' && *m != 'a') bad = 1;
+        else {
+            m++;
+            if (*m == '+') m++;
+            if (*m == 'b') m++;
+            if (*m) bad = 1;
+        }
+        if (bad) {
+            wb_lv_error(L, "bad argument #2 to 'open' (invalid mode)");
+            return wb_lv_nil();
+        }
+    }
     FILE *f = fopen(a[0].as.s, mode);
     if (!f) {
         /* PUC: nil, "<name>: <strerror>", <errno> (files.lua:43 checks the
@@ -1188,9 +1206,18 @@ static wb_lv_value i_type(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_value closed = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("closed"));
     return wb_lv_str(wb_lv_intern(L, wb_lv_truthy(closed) ? "closed file" : "file", 5));
 }
+/* io.popen: the mode is checked first (files.lua:727 requires the "invalid
+ * mode" error). Wua does not spawn processes, so a VALID mode reports that
+ * plainly instead of handing back a dead handle. */
 static wb_lv_value i_popen(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)a; (void)n; (void)ud;
-    return wb_lv_nil();
+    (void)ud;
+    const char *mode = (n >= 2 && a[1].t == WB_LV_STR) ? a[1].as.s : "r";
+    if (strcmp(mode, "r") && strcmp(mode, "w"))
+        wb_lv_error(L, "bad argument #2 to 'popen' (invalid mode)");
+    wb_lv_value all[2];
+    all[0] = wb_lv_nil();
+    all[1] = wb_lv_str("io.popen is not supported by Wua");
+    return wb_lv_multi_value(L, all, 2);
 }
 static wb_lv_value i_tmpfile(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)a; (void)n; (void)ud;
