@@ -360,12 +360,16 @@ static wb_lv_value cfn_select(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     if (args[0].t == WB_LV_STR && args[0].as.s[0] == '#') {
         return wb_lv_integer(n - 1);
     }
+    /* luaB_select: a positive index past the end is CLAMPED to the end (so
+     * select(5, 'a', 'b') returns nothing), and only a negative index that runs
+     * off the front -- or zero -- is "index out of range". Wua raised for both,
+     * which broke constructs.lua's select('#', ...) helpers. */
     int64_t i = wb_lv_tointeger(args[0], NULL);
     if (i < 0) i = (int64_t)n + i;          /* negative index from the end */
-    else if (i > (int64_t)n - 1) { wb_lv_error(L, "bad argument #1 to 'select' (index out of range)"); return wb_lv_nil(); }
+    else if (i > (int64_t)n) i = (int64_t)n;
     if (i < 1) { wb_lv_error(L, "bad argument #1 to 'select' (index out of range)"); return wb_lv_nil(); }
     int cnt = n - (int)i;
-    if (cnt <= 0) return wb_lv_nil();
+    if (cnt <= 0) return wb_lv_multi_value(L, NULL, 0);   /* zero results, not one nil */
     return wb_lv_multi_value(L, args + i, cnt);
 }
 

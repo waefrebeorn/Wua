@@ -280,3 +280,36 @@ evaluates the condition in that scope, and clears the goto flag on a plain
 Measured after the two fixes: `constructs.lua` 166 -> 182, `locals.lua` 75 (back
 to a real assertion from a hang), and both probes above match `lua54ref`
 exactly. `make test` 58 / 0, `make test-script` 69 / 0 (9 new checks).
+
+
+## select, zero results, and the auto-GC schedule
+
+27. **`select` clamped, it did not raise.** Lua clamps a *positive* index past
+    the end (`select(5, 'a', 'b')` returns nothing) and raises "index out of
+    range" only for zero or a negative index that runs off the front. Wua raised
+    for both, which broke constructs.lua's `select('#', ...)` helpers.
+28. **Zero results looked like one nil.** `wb_lv_multi_value(L, v, 0)` returned a
+    plain nil, so `pcall(select, 3, 'a', 'b')` produced `(true, nil)` instead of
+    `(true)` and an empty `return` looked like `return nil`. It now returns a
+    real zero-value result.
+29. **The auto-GC schedule was exponential.** The arena is bump-only, so
+    `arena_bytes` counts everything ever allocated; doubling it as the next
+    threshold made collections exponentially rare, and gc.lua's "pace" loop
+    (which waits for `count` to fall) ran until killed. The next collection is
+    now scheduled a fixed 512 KB of allocation away, plus half the live set
+    capped at 2 MB.
+
+## repeat bodies: one scope, refreshed per iteration
+
+Per-iteration environments are what Lua semantics want (a closure created inside
+the body captures that iteration's variables), but allocating an env plus two
+tables per iteration kept the live-set estimate climbing: `count` reached 389 MB
+and never fell, so gc.lua's pace loop still ran forever. The body scope is now
+allocated once and its tables are refreshed each iteration, which resets body
+locals exactly as a fresh scope would for everything except **closure capture
+across iterations**.
+
+That deviation is real and measured: closure.lua reaches 253 with per-iteration
+scopes and 193 with the shared one. The next step there is to find what roots a
+popped env -- dead per-iteration scopes survived a collection, which is why the
+cheap fix was needed in the first place.

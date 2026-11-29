@@ -132,11 +132,16 @@ static void stk_push(wb_lv *L, wb_lv_value v) {
 
 /* Build a WB_LV_MULTI value from an array (arena-allocated). */
 wb_lv_value wb_lv_multi_value(wb_lv *L, wb_lv_value *v, int n) {
-    if (n <= 0) return wb_lv_nil();
+    /* n == 0 is a real result: "no values", which is how `select(3, 'a', 'b')`,
+     * an empty `return`, or a C function returning nothing must look to the
+     * caller. Returning a plain nil here gave every such call ONE nil, so
+     * pcall(select, 3, 'a', 'b') produced (true, nil) instead of (true). */
+    if (n < 0) n = 0;
     struct wb_lv_multi *m = (struct wb_lv_multi *)
         wb_lv_arena_alloc(L, sizeof(struct wb_lv_multi) + (size_t)n * sizeof(wb_lv_value));
+    if (!m) return wb_lv_nil();
     m->n = n;
-    if (v) memcpy(m->v, v, (size_t)n * sizeof(wb_lv_value));
+    if (v && n) memcpy(m->v, v, (size_t)n * sizeof(wb_lv_value));
     wb_lv_value r; r.t = WB_LV_MULTI; r.as.multi = m;
     return r;
 }
@@ -1155,47 +1160,53 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
     case N_REPEAT: {
         /* Lua scopes repeat's `until` condition INSIDE the body: `repeat local x
          * = 1; n = n + 1 until x + n > 2` reads the body's x every iteration.
-         * Evaluating the condition in the enclosing env made it nil
-         * (locals.lua:64). Each iteration gets a fresh body scope, which also
-         * resets the body's locals the way Lua does. */
+         * Evaluating the condition in the enclosing env made x nil
+         * (locals.lua:64).
+         *
+         * The body scope is allocated ONCE and its tables are refreshed per
+         * iteration, so body locals start nil again each time (a `local`
+         * re-declaration overwrites its own key) without allocating an env per
+         * iteration: doing that kept the live-set estimate climbing and made
+         * gc.lua's "pace" loop -- which waits for count to fall -- run forever. */
+        env *be = new_env(L, en);
+        int nst = (e->e2 && e->e2->t == N_BLOCK) ? e->e2->nlist : 0;
         for (;;) {
-            env *be = new_env(L, en);
-            int wr = 0;
+            be->t = wb_lv_table_new(L, 0, 8);
+            be->consts = wb_lv_table_new(L, 0, 4);
+            int wr = 0, broke = 0;
             wb_lv_value r = wb_lv_nil();
-            int nst = e->e2 ? e->e2->nlist : 0;
-            int jumped = 0, broke = 0;
-            for (int i = 0; i < nst; i++) {
+            for (int k = 0; k < nst; k++) {
                 wb_lv_gc_maybe(L);
-                r = exec(L, e->e2->list[i], be, &wr);
+                r = exec(L, e->e2->list[k], be, &wr);
                 if (wr) { env_pop(L); *was_return = 1; L->curline = save; return r; }
                 if (L->has_err) { env_pop(L); L->curline = save; return wb_lv_nil(); }
                 if (L->has_goto) {
                     if (L->goto_label && block_has_label(e->e2, L->goto_label)) {
-                        int j = 0;
-                        for (; j < nst; j++)
-                            if (e->e2->list[j] && e->e2->list[j]->t == N_LABEL &&
-                                !strcmp(e->e2->list[j]->label, L->goto_label)) break;
+                        int m = 0;
+                        for (; m < nst; m++)
+                            if (e->e2->list[m] && e->e2->list[m]->t == N_LABEL &&
+                                !strcmp(e->e2->list[m]->label, L->goto_label)) break;
                         L->has_goto = 0; L->goto_label = NULL;
-                        if (j < nst) { i = j; continue; }
+                        if (m < nst) { k = m; continue; }
                     }
-                    /* A plain `break` clears the flag and ends this loop; a goto
-                     * to an outer label propagates. */
+                    /* A plain `break` ends this loop; a goto to an outer label
+                     * propagates. */
                     if (L->goto_label == NULL) L->has_goto = 0;
                     broke = 1;
                     break;
                 }
             }
-            if (broke) { env_pop(L); break; }
+            if (broke) break;
             wb_lv_value c = eval(L, e->e1, be);
             int failed = L->has_err;
-            env_pop(L);
-            if (failed) { L->curline = save; return wb_lv_nil(); }
+            if (failed) { env_pop(L); L->curline = save; return wb_lv_nil(); }
             if (wb_lv_truthy(c)) break;
-            (void)jumped;
         }
+        env_pop(L);
         L->curline = save;
         return wb_lv_nil();
     }
+
     case N_FORNUM: {
         wb_lv_value v1 = eval(L, e->e1, en);
         wb_lv_value v2 = eval(L, e->e2, en);
@@ -1510,11 +1521,18 @@ void wb_lv_gc_maybe(wb_lv *L) {
     if (!L || L->gc_disabled || L->gc_running) return;
     if (L->gc_threshold == 0) L->gc_threshold = 512 * 1024;
     if (L->arena_bytes < L->gc_threshold) return;
-    size_t before = L->arena_bytes;
     wb_lv_gc_collect(L);
-    /* Grow the threshold only when the collection actually paid: a program with
-     * a large live set must not collect on every statement. */
-    L->gc_threshold = (L->arena_bytes > before / 2) ? L->arena_bytes * 2
-                                                    : L->arena_bytes + 512 * 1024;
+    /* The arena is bump-only: arena_bytes counts everything ever allocated, so
+     * doubling it as a threshold made collections exponentially rare (gc.lua's
+     * "pace" loop, which waits for count to fall, then ran until killed). The
+     * next collection is now scheduled a fixed 512 KB of allocation away, plus
+     * half the live set so a big program is not collected on every statement. */
+    size_t live = L->gc_live_valid ? L->gc_live_bytes : 0;
+    size_t bonus = live / 2;
+    if (bonus > 2 * 1024 * 1024) bonus = 2 * 1024 * 1024;   /* capped: a script
+        * that allocates in a loop must still see collections at a bounded rate,
+        * or gc.lua's "pace" loop (which waits for count to fall) runs for
+        * millions of iterations and looks like a hang. */
+    L->gc_threshold = L->arena_bytes + 512 * 1024 + bonus;
 }
 
