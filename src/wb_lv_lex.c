@@ -127,9 +127,22 @@ static void lex_number(parser *P) {
     }
 
     /* decimal: one accumulator, integer part + fraction, then exponent */
-    int64_t ipart = 0;
+    /* Accumulate the integer part in UNSIGNED with an explicit overflow flag.
+     * The old signed accumulator plus an `ipart > INT64_MAX/10` test rejected
+     * 9223372036854775807 -- which IS maxinteger -- and turned it into a float
+     * (math.lua:341 compares mininteger against -maxinteger-1 and needs both
+     * sides to stay integers). */
+    uint64_t ipart = 0;
+    int ipovf = 0;
     double frac = 0, val;
-    while (P->p < n && isdig(s[P->p])) { ipart = ipart * 10 + (s[P->p] - '0'); P->p++; }
+    while (P->p < n && isdig(s[P->p])) {
+        unsigned d = (unsigned)(s[P->p] - '0');
+        if (!ipovf) {
+            if (ipart > (UINT64_MAX - d) / 10) ipovf = 1;
+            else ipart = ipart * 10 + d;
+        }
+        P->p++;
+    }
     if (P->p < n && s[P->p] == '.') {
         isfloat = 1; P->p++;
         double scale = 0.1;
@@ -155,10 +168,10 @@ static void lex_number(parser *P) {
      * strtod. */
     if (isfloat) { P->cur.type = T_NUM; P->cur.num = strtod(s + st, NULL); }
     else {
-        /* a decimal integer becomes a float only if it does not fit */
-        if (ipart < INT64_MIN / 10 || ipart > INT64_MAX / 10) {
+        /* a decimal integer becomes a float only if it does not fit int64 */
+        if (ipovf || ipart > (uint64_t)INT64_MAX) {
             P->cur.type = T_NUM; P->cur.num = strtod(s + st, NULL);
-        } else { P->cur.type = T_INT; P->cur.i = ipart; }
+        } else { P->cur.type = T_INT; P->cur.i = (int64_t)ipart; }
     }
     /* Lua: a number immediately followed by a letter or `_` is malformed */
     if (P->p < n && (s[P->p] == '_' || (s[P->p] >= 'a' && s[P->p] <= 'z') ||

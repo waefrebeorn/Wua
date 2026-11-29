@@ -588,3 +588,32 @@ constructs.lua now **passes** (rc=0, "OK").
     partition, index for index, over a value array.
 
 sort.lua now **passes** (rc=0, "OK").
+
+
+## Numbers: NaN ordering, int/int equality, literals, and tonumber
+
+53. **`NaN > x` was true.** The ordering code derived "greater" as `!le`, which
+    is true for NaN because every comparison with NaN is false. Each of `<`,
+    `>`, `<=`, `>=` is now computed explicitly (`math.lua:275`: `not (0/0 >
+    mininteger)`).
+54. **`==` on two integers went through `double`.** mininteger and
+    mininteger+1 have the same double value, so they compared equal
+    (math.lua:341). Integer pairs compare exactly now.
+55. **`9223372036854775807` was lexed as a float.** The decimal accumulator was
+    signed and rejected anything above `INT64_MAX/10`, i.e. every literal with
+    more than 19 digits including maxinteger itself; the accumulator is unsigned
+    with an explicit overflow flag now, and only a genuinely out-of-range decimal
+    becomes a float (2^63 and up).
+56. **`tonumber("9223372036854775807")` returned mininteger.** The string was
+    converted through a double and cast back, and 2^63 does not fit that cast.
+    `str2num` now builds integers in unsigned arithmetic like `luaO_str2num`:
+    hex wraps modulo 2^64 (`0xFFFFFFFFFFFFFFFF` is -1) and an overflowing decimal
+    falls through to the float conversion, so `tonumber(incd(maxint))` is the
+    float 2^63 (math.lua:355).
+57. **The "no integer representation" error did not name the operand.** Lua
+    appends luaG's varinfo -- `number (field 'huge') has no integer
+    representation` -- which is what math.lua:293 matches on. The evaluator
+    remembers the operand nodes of the expression being evaluated and formats
+    `(field 'x')`, `(constant 'n')`, `(local|global 'x')` on demand.
+
+math.lua: 275 -> 403 through this batch (and 47 -> 355 earlier).

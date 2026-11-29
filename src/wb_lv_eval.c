@@ -243,6 +243,41 @@ static int coerce_num(wb_lv_value v, wb_lv_value *out) {
     return 1;
 }
 
+/* luaG's varinfo: Lua's "no integer representation" error names the offending
+ * expression -- "(field 'huge')", "(constant '2.3')", "(local 'x')" -- because
+ * the message otherwise reads identically for every bad operand. */
+static int env_has_name(wb_lv *L, env *en, const char *nm) {
+    wb_lv_value k = wb_lv_str(nm);
+    for (; en; en = en->parent) {
+        if (en->custom_env) continue;
+        if (wb_lv_table_get(L, en->t, k).t != WB_LV_NIL) return 1;
+    }
+    return 0;
+}
+
+const char *wb_lv_varinfo(wb_lv *L, int which) {
+    static char buf[2][96];
+    char *o = buf[which ? 1 : 0];
+    ex *e = which ? L->cur_right : L->cur_left;
+    o[0] = 0;
+    if (!e) return o;
+    switch (e->t) {
+    case N_NAME:
+        snprintf(o, sizeof buf[0], " (%s '%s')",
+                 env_has_name(L, (env *)L->cur_env, e->name) ? "local" : "global", e->name);
+        break;
+    case N_INDEX:
+        if (e->e2 && e->e2->t == N_STR) snprintf(o, sizeof buf[0], " (field '%s')", e->e2->str);
+        else if (e->e2 && e->e2->t == N_NAME) snprintf(o, sizeof buf[0], " (field '%s')", e->e2->name);
+        break;
+    case N_INT: snprintf(o, sizeof buf[0], " (constant '%lld')", (long long)e->i); break;
+    case N_NUM: snprintf(o, sizeof buf[0], " (constant '%g')", e->num); break;
+    case N_STR: snprintf(o, sizeof buf[0], " (constant '%s')", e->str); break;
+    default: break;
+    }
+    return o;
+}
+
 wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
     /* Bitwise operators are integer-only and never coerce strings -- Lua raises
      * "attempt to perform bitwise operation on a string value" for "0x10"|0,
@@ -290,7 +325,8 @@ wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
         int ok1, ok2;
         int64_t x = to_int(L, a, &ok1), y = to_int(L, b, &ok2);
         if (!ok1 || !ok2) {
-            wb_lv_error(L, "number has no integer representation (line %d)", L->curline);
+            wb_lv_error(L, "number%s has no integer representation (line %d)",
+                        wb_lv_varinfo(L, ok1 ? 1 : 0), L->curline);
             return wb_lv_nil();
         }
         int64_t r = 0;
@@ -387,7 +423,8 @@ wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
     /* equality is defined across numeric types */
     if (op == T_EQ || op == T_NE) {
         int eq;
-        if (a.t == WB_LV_INT && b.t == WB_LV_NUM)      eq = int_flt_equal(a.as.i, b.as.n);
+        if (a.t == WB_LV_INT && b.t == WB_LV_INT)      eq = (a.as.i == b.as.i);
+        else if (a.t == WB_LV_INT && b.t == WB_LV_NUM) eq = int_flt_equal(a.as.i, b.as.n);
         else if (a.t == WB_LV_NUM && b.t == WB_LV_INT) eq = int_flt_equal(b.as.i, a.as.n);
         else if ((a.t == WB_LV_INT || a.t == WB_LV_NUM) && (b.t == WB_LV_INT || b.t == WB_LV_NUM)) {
             double x = (a.t == WB_LV_INT) ? (double)a.as.i : a.as.n;
@@ -425,25 +462,27 @@ wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
     }
     if ((a.t == WB_LV_INT || a.t == WB_LV_NUM) && (b.t == WB_LV_INT || b.t == WB_LV_NUM)) {
         int lt, le, gt;
+        int eq = 0;
         if (a.t == WB_LV_INT && b.t == WB_LV_NUM) {
             lt = int_lt_flt(a.as.i, b.as.n);
-            le = lt || int_flt_equal(a.as.i, b.as.n);
-            gt = !le;
+            eq = int_flt_equal(a.as.i, b.as.n);
+            /* NaN makes every ordering false, so gt is NOT "not le"
+             * (math.lua:275: not (0/0 > mininteger)). */
+            gt = !lt && !eq && !isnan(b.as.n);
         } else if (a.t == WB_LV_NUM && b.t == WB_LV_INT) {
             lt = flt_lt_int(a.as.n, b.as.i);
-            le = lt || int_flt_equal(b.as.i, a.as.n);
-            gt = !le;
+            eq = int_flt_equal(b.as.i, a.as.n);
+            gt = !lt && !eq && !isnan(a.as.n);
         } else {                       /* both floats; NaN makes all four false */
             lt = (a.as.n < b.as.n);
-            le = (a.as.n <= b.as.n);
+            eq = (a.as.n == b.as.n);
             gt = (a.as.n > b.as.n);
         }
         switch (op) {
         case '<': return wb_lv_bool(lt);
         case '>': return wb_lv_bool(gt);
-        case T_LE: return wb_lv_bool(le);
-        case T_GE: return wb_lv_bool(!lt && !isnan(a.t == WB_LV_NUM ? a.as.n : (double)a.as.i)
-                                     && !isnan(b.t == WB_LV_NUM ? b.as.n : (double)b.as.i));
+        case T_LE: return wb_lv_bool(lt || eq);
+        case T_GE: return wb_lv_bool(gt || eq);
         }
     }
     /* metamethods __lt / __le. `a > b` is `b < a`, `a >= b` is `b <= a`. */
@@ -866,7 +905,8 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
             if (v.t == WB_LV_INT) return wb_lv_integer(~v.as.i);
             if (v.t == WB_LV_NUM) {
                 int ok; int64_t x = to_int(L, v, &ok);
-                if (!ok) { wb_lv_error(L, "number has no integer representation (line %d)", L->curline); return wb_lv_nil(); }
+                if (!ok) { wb_lv_error(L, "number%s has no integer representation (line %d)",
+                                       wb_lv_varinfo(L, 0), L->curline); return wb_lv_nil(); }
                 return wb_lv_integer(~x);
             }
             wb_lv_error(L, "attempt to perform bitwise operation on a %s value (line %d)", wb_lv_type_name(v.t), L->curline);
@@ -881,6 +921,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
         if (L->has_err) return wb_lv_nil();
         wb_lv_value b = eval(L, e->e2, en);
         if (L->has_err) return wb_lv_nil();
+        L->cur_left = e->e1; L->cur_right = e->e2; L->cur_env = en;
         if (e->op == T_CONCAT) return wb_lv_concat(L, a, b);
         if (e->op == T_EQ || e->op == T_NE || e->op == '<' || e->op == '>' ||
             e->op == T_LE || e->op == T_GE)

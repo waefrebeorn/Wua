@@ -91,6 +91,9 @@ struct wb_lv {
     int curline;                     /* line of the node being executed      */
     const char *chunkname;
     wb_lv_func *cur_fn;              /* function whose frame is executing     */
+    /* operands of the expression being evaluated, for luaG's varinfo suffix
+     * ("number has no integer representation (field 'huge')") */
+    ex *cur_left, *cur_right; void *cur_env; int err_which;   /* env* */
     int depth;                       /* Lua call nesting (recursion guard)   */
     int eval_depth;
     pool *pool;
@@ -210,6 +213,7 @@ typedef struct {
 
 void wb_lv_set_err(wb_lv *L, const char *fmt, ...);
 void wb_lv_error(wb_lv *L, const char *fmt, ...);
+const char *wb_lv_varinfo(wb_lv *L, int which);
 void wb_lv_format_err(char *out, size_t cap, const char *chunk, int line, const char *msg);   /* raises: longjmps or sets */
 void wb_lv_error_value(wb_lv *L, wb_lv_value v); /* raises a value, as error(obj) does */
 const char *wb_lv_type_name(wb_lv_type t);

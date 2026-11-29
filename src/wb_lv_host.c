@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 
 /* ---------------------------------------------------------------- state */
 
@@ -178,27 +179,74 @@ static wb_lv_value cfn_tostring(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     return wb_lv_str(wb_lv_tostring_intern(L, v));
 }
 
-static int str2num(const char *s, double *out, int *isint) {
-    char *end = NULL;
-    /* Lua accepts leading/trailing spaces and a sign */
-    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
-    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
-        long long v = strtoll(s + 2, &end, 16);
-        if (end == s + 2 || *end) return 0;
-        *out = (double)v; if (isint) *isint = 1;
+/* *ival is the exact integer when *isint; the double is only for the float
+ * case. Round-tripping through the double turned "9223372036854775807" into
+ * mininteger (2^63 does not fit an int64 cast): tonumber(tostring(maxint)) must
+ * be maxinteger (math.lua:341). */
+static int str2num(const char *s, double *out, int *isint, int64_t *ival) {
+    const char *p = s;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    int neg = 0;
+    if (*p == '-' || *p == '+') { neg = (*p == '-'); p++; }
+    /* luaO_str2num: an integer literal is built in unsigned arithmetic. Hex
+     * wraps modulo 2^64 (0xFFFFFFFFFFFFFFFF is -1); a decimal that overflows
+     * int64 is NOT an integer and falls through to the float conversion, which
+     * is why tonumber("9223372036854775808") must be a float. strtoll clamped
+     * instead and returned maxinteger. */
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        const char *q = p + 2;
+        uint64_t a = 0;
+        int any = 0;
+        for (; isxdigit((unsigned char)*q); q++) {
+            int d = (*q <= '9') ? *q - '0' : ((*q | 0x20) - 'a' + 10);
+            a = a * 16u + (uint64_t)d;
+            any = 1;
+        }
+        if (!any) return 0;
+        const char *r = q;
+        while (*r == ' ' || *r == '\t' || *r == '\n' || *r == '\r') r++;
+        if (*r) return 0;
+        int64_t v = (int64_t)(neg ? (uint64_t)0 - a : a);
+        if (out) *out = (double)v;
+        if (isint) *isint = 1;
+        if (ival) *ival = v;
         return 1;
     }
-    long long iv = strtoll(s, &end, 10);
-    if (end != s && (*end == 0 || *end == ' ' || *end == '\t' || *end == '\n' || *end == '\r')) {
-        while (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r') end++;
-        if (*end == 0) { *out = (double)iv; if (isint) *isint = 1; return 1; }
+    {
+        const char *q = p;
+        uint64_t a = 0;
+        int any = 0, ovf = 0;
+        for (; *q >= '0' && *q <= '9'; q++) {
+            unsigned d = (unsigned)(*q - '0');
+            if (a > (UINT64_MAX - d) / 10) ovf = 1;
+            else a = a * 10 + d;
+            any = 1;
+        }
+        if (any) {
+            const char *r = q;
+            while (*r == ' ' || *r == '\t' || *r == '\n' || *r == '\r') r++;
+            int isint_ok = !ovf && (*r == 0) &&
+                           (neg ? (a <= (uint64_t)INT64_MAX + 1u) : (a <= (uint64_t)INT64_MAX));
+            if (isint_ok) {
+                int64_t v = neg ? (int64_t)((uint64_t)0 - a) : (int64_t)a;
+                if (out) *out = (double)v;
+                if (isint) *isint = 1;
+                if (ival) *ival = v;
+                return 1;
+            }
+        }
     }
-    double d = strtod(s, &end);
-    if (end == s) return 0;
-    while (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r') end++;
-    if (*end != 0) return 0;
-    *out = d; if (isint) *isint = 0;
-    return 1;
+    /* float path: strtod over the whole (trimmed) text */
+    {
+        char *end = NULL;
+        double d = strtod(s, &end);
+        if (end == s) return 0;
+        while (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r') end++;
+        if (*end) return 0;
+        if (out) *out = d;
+        if (isint) *isint = 0;
+        return 1;
+    }
 }
 
 static wb_lv_value cfn_tonumber(wb_lv *L, wb_lv_value *args, int n, void *ud) {
@@ -216,9 +264,9 @@ static wb_lv_value cfn_tonumber(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         if (end == args[0].as.s || *end) return wb_lv_nil();
         return wb_lv_integer(v);
     }
-    double d; int isint;
-    if (!str2num(args[0].as.s, &d, &isint)) return wb_lv_nil();
-    return isint ? wb_lv_integer((int64_t)d) : wb_lv_number(d);
+    double d; int isint; int64_t iv = 0;
+    if (!str2num(args[0].as.s, &d, &isint, &iv)) return wb_lv_nil();
+    return isint ? wb_lv_integer(iv) : wb_lv_number(d);
 }
 
 static wb_lv_value cfn_assert(wb_lv *L, wb_lv_value *args, int n, void *ud) {
