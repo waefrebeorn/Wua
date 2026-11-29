@@ -678,12 +678,29 @@ static wb_lv_value cfn_rawequal(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     return wb_lv_bool(n >= 2 && wb_lv_rawequal(args[0], args[1]));
 }
 
+/* rawlen: the length WITHOUT consulting __len, and only tables and strings
+ * are accepted -- anything else is an argument error, never 0
+ * (events.lua:194-198). */
 static wb_lv_value cfn_rawlen(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
-    size_t len = 0;
-    if (n >= 1 && (args[0].t == WB_LV_TABLE || args[0].t == WB_LV_STR))
-        wb_lv_len(L, args[0], &len);
-    return wb_lv_integer((int64_t)len);
+    if (n < 1) { wb_lv_error(L, "bad argument #1 to 'rawlen' (table or string expected, got no value)"); return wb_lv_nil(); }
+    if (args[0].t == WB_LV_STR) return wb_lv_integer((int64_t)args[0].slen);
+    if (args[0].t == WB_LV_TABLE) {
+        /* handles and coroutines are tables internally but are not tables to
+         * Lua: rawlen(io.stdin) is an argument error */
+        if (args[0].as.tab->is_userdata) {
+            wb_lv_error(L, "bad argument #1 to 'rawlen' (table or string expected, got userdata)");
+            return wb_lv_nil();
+        }
+        if (args[0].as.tab->is_thread) {
+            wb_lv_error(L, "bad argument #1 to 'rawlen' (table or string expected, got thread)");
+            return wb_lv_nil();
+        }
+        return wb_lv_integer((int64_t)wb_lv_table_len(args[0].as.tab));
+    }
+    wb_lv_error(L, "bad argument #1 to 'rawlen' (table or string expected, got %s)",
+                wb_lv_type_name(args[0].t));
+    return wb_lv_nil();
 }
 
 static wb_lv_value cfn_setmetatable(wb_lv *L, wb_lv_value *args, int n, void *ud) {
