@@ -1390,3 +1390,24 @@ in the file.
 Also: `print` did not flush, so a harness log stayed empty until the process
 exited -- which is why the first two attempts to read this run showed nothing.
 
+## 134: finalizers ran before the weak clears -- twice, in two blocks
+
+The collector ended up with TWO finalizer loops: the original one, and the one
+added when weak values were moved ahead of the finalizers. The first one ran
+first and set `gc_done`, so the second never ran, and the ordering fix had no
+effect at all. With the duplicate removed, a __gc sees the weak table already
+cleared, exactly as lua54ref does:
+
+    __mode='v' table + a finalizable table holding the same object
+    lua54ref: in __gc C.key == nil     Wua before: table     after: nil
+
+gc.lua goes from :313 to :337 (the ephemeron section).
+
+Measured and REJECTED in the same pass: an ephemeron fixpoint (weak-key values
+marked only when the key is reachable, iterated to a fixpoint). It broke more
+than it fixed -- gc.lua 337 -> 293, gengc.lua:122, and closure.lua hung past 90 s
+-- so it was reverted rather than tuned. The remaining ephemeron gap (gc.lua:337,
+`next(a) == nil` after the 100-link chain dies) needs the fixpoint plus correct
+handling of the keys that are only reachable through a value that itself needs
+the fixpoint.
+

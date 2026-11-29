@@ -2322,6 +2322,7 @@ void wb_lv_gc_collect(wb_lv *L) {
             if (!kv->used || kv->tomb) continue;
             if (kv->dead) continue;              /* a released key is not a root */
             if (!(weak & GC_WEAK_K)) gcmark(&g, kv->k);
+            if (!(weak & GC_WEAK_K)) gcmark(&g, kv->k);
             if (!(weak & GC_WEAK_V)) gcmark(&g, kv->v);
         }
     }
@@ -2341,18 +2342,6 @@ void wb_lv_gc_collect(wb_lv *L) {
         L->gc_live_valid = 1;
     }
 
-    /* finalize unreachable tables that carry __gc */
-    for (int i = L->mtab_n - 1; i >= 0; i--) {        /* newest first, like Lua */
-        wb_lv_table *t = L->mtab[i];
-        if (!t || t->gc_done || !t->meta) continue;
-        if (t->gcgen == L->gc_epoch) continue;                 /* reachable */
-        wb_lv_value f = wb_lv_table_get(L, t->meta, wb_lv_str("__gc"));
-        if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) {
-            wb_lv_value self; self.t = WB_LV_TABLE; self.as.tab = t;
-            wb_lv_call(L, f, &self, 1);
-            t->gc_done = 1;
-        }
-    }
     /* Weak VALUES are cleared before the finalizers, weak KEYS after them.
      * Measured against lua54ref on gc.lua:312-315: for the SAME object it
      * reports __mode='v' key == nil (that entry is gone) while the __mode='k'
