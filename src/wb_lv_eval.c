@@ -1391,8 +1391,14 @@ void wb_lv_gc_collect(wb_lv *L) {
             if (!kv->used || kv->tomb) continue;
             if (((weak & GC_WEAK_K) && gc_dead_this_cycle(L, kv->k)) ||
                 ((weak & GC_WEAK_V) && gc_dead_this_cycle(L, kv->v))) {
-                kv->used = 0;
-                kv->tomb = 0;
+                /* Leave a TOMBSTONE, not an empty slot: lookups walk the probe
+                 * chain and clearing `used` made iteration stop early -- a weak
+                 * table with 20 live keys reported 2 entries. Releasing the key
+                 * and value keeps them collectable. */
+                kv->used = 1;
+                kv->tomb = 1;
+                kv->k = wb_lv_nil();
+                kv->v = wb_lv_nil();
                 t->count--;
                 t->seq_dirty = 1;
             }
