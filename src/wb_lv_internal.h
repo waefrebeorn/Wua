@@ -206,6 +206,9 @@ struct wb_lv_table {
     int seq_dirty;
     unsigned gcgen;                  /* last mark generation (0 = none)     */
     int gc_done;                     /* __gc already ran                     */
+    int gc_fin;                      /* unreachable but revived this cycle for
+                                      * its finalizer, so weak entries it holds
+                                      * are cleared before __gc runs          */
     /* A coroutine handle. Los Wua represents a coroutine as a table with a
      * hidden `_co` pointer, so `type(co)` said "table" while Lua says
      * "thread" -- coroutine.lua asserts on that in its first lines. The flag
@@ -299,6 +302,10 @@ typedef struct env { struct env *parent; wb_lv_table *t; wb_lv_table *consts;
                      wb_lv_table *decls; } env;   /* reused: repeat body scope re-filled per iteration */
 
 struct wb_lv_func {
+    unsigned gcgen;            /* the epoch this closure was last found live:
+                                * weak tables must be able to release a
+                                * function (gc.lua:438-443 stores __gc in a
+                                * __mode='v' table and expects it collected) */
     ex *body;                  /* N_BLOCK                                    */
     const char *name;
     int defline, endline;      /* debug.getinfo linedefined/lastlinedefined  */

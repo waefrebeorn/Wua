@@ -2237,6 +2237,9 @@ static void gcadd(gctx *g, wb_lv_table *t) {
 static void gcmark(gctx *g, wb_lv_value v) {
     if (v.t == WB_LV_TABLE) gcadd(g, v.as.tab);
     else if (v.t == WB_LV_FUNCTION) {
+        if (v.as.fn) v.as.fn->gcgen = g->L->gc_epoch;   /* closures are not
+                            * freed (arena), but a weak table must still be able
+                            * to drop one that nothing else holds */
         if (v.as.fn && v.as.fn->defining) {
             gcadd(g, v.as.fn->defining->t);
             gcadd(g, v.as.fn->defining->consts);
@@ -2277,7 +2280,8 @@ static int gc_weakness(wb_lv *L, wb_lv_table *t) {
 
 static int gc_dead_this_cycle(wb_lv *L, wb_lv_value v) {
     if (v.t == WB_LV_TABLE) return !v.as.tab || v.as.tab->gcgen != L->gc_epoch;
-    if (v.t == WB_LV_FUNCTION) return !v.as.fn;      /* closures are arena-lived */
+    if (v.t == WB_LV_FUNCTION)
+        return !v.as.fn || v.as.fn->gcgen != L->gc_epoch;
     return 0;
 }
 
@@ -2313,17 +2317,48 @@ void wb_lv_gc_collect(wb_lv *L) {
      * makes a weak table a cache rather than a leak. Without this the entries
      * never disappeared, so `while x[1] do ... end` (closure.lua) could never
      * end -- it waits for the collector to clear a weak value. */
-    for (int i = 0; i < g.wn; i++) {
-        wb_lv_table *t = g.wk[i];
+    /* Weak-key tables are EPHEMERONS: an entry's value keeps anything alive
+     * only when its key is itself reachable, and that value can reach another
+     * key of the same table -- so propagate until nothing new is found.
+     * Marking weak-key values unconditionally (what this did before) makes
+     * every entry in such a chain immortal: gc.lua:337 `next(a) == nil` never
+     * holds after `x` dies. */
+    /* Objects that carry a __gc are separated for finalization BEFORE weak
+     * entries are cleared, and their metatable is kept: a __gc stored in a
+     * weak table reachable only through such a metatable is then swept and the
+     * finalizer never runs (gc.lua:438-443 asserts exactly that). Only the
+     * metatable is marked, not the object's contents -- a value the dying
+     * object merely held must stay dead (gc.lua:305-313 expects C.key == nil). */
+    for (int i = 0; i < L->mtab_n; i++) {
+        wb_lv_table *t = L->mtab[i];
+        if (!t || t->gc_done) continue;
+        if (t->gcgen == L->gc_epoch) continue;
         if (t->meta) gcadd(&g, t->meta);
-        int weak = gc_weakness(L, t);
-        if (t->e) for (size_t j = 0; j < t->cap; j++) {
-            wb_lv_kv *kv = &t->e[j];
-            if (!kv->used || kv->tomb) continue;
-            if (kv->dead) continue;              /* a released key is not a root */
-            if (!(weak & GC_WEAK_K)) gcmark(&g, kv->k);
-            if (!(weak & GC_WEAK_K)) gcmark(&g, kv->k);
-            if (!(weak & GC_WEAK_V)) gcmark(&g, kv->v);
+        t->gc_fin = 1;
+    }
+    int changed = 1;
+    while (changed) {
+        changed = 0;
+        for (int i = 0; i < g.wn; i++) {
+            wb_lv_table *t = g.wk[i];
+            int before = g.wn;
+            if (t->meta) gcadd(&g, t->meta);
+            int weak = gc_weakness(L, t);
+            if (t->e) for (size_t j = 0; j < t->cap; j++) {
+                wb_lv_kv *kv = &t->e[j];
+                if (!kv->used || kv->tomb) continue;
+                if (kv->dead) continue;          /* a released key is not a root */
+                if (weak & GC_WEAK_K) {
+                    /* the value counts only once the key is alive */
+                    if (!(weak & GC_WEAK_V) && kv->k.t != WB_LV_NIL &&
+                        !gc_dead_this_cycle(L, kv->k))
+                        gcmark(&g, kv->v);
+                } else {
+                    gcmark(&g, kv->k);
+                    if (!(weak & GC_WEAK_V)) gcmark(&g, kv->v);
+                }
+            }
+            if (g.wn != before) changed = 1;
         }
     }
 
@@ -2368,9 +2403,9 @@ void wb_lv_gc_collect(wb_lv *L) {
     /* finalize unreachable tables that carry __gc */
     for (int i = L->mtab_n - 1; i >= 0; i--) {        /* newest first, like Lua */
         wb_lv_table *t = L->mtab[i];
-        if (!t || t->gc_done || !t->meta) continue;
-        if (t->gcgen == L->gc_epoch) continue;                 /* reachable */
+        if (!t || t->gc_done || !t->meta || !t->gc_fin) continue;
         wb_lv_value f = wb_lv_table_get(L, t->meta, wb_lv_str("__gc"));
+        t->gc_fin = 0;
         if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) {
             wb_lv_value self; self.t = WB_LV_TABLE; self.as.tab = t;
             wb_lv_call(L, f, &self, 1);

@@ -1427,3 +1427,34 @@ eval_depth, nframes, envtop, chunkname and curline when it fires. Measured:
 
 calls.lua moves past :356. (Wua prefixes the position, which PUC does not; the
 suite only looks for the message.)
+
+## 136: ephemerons, and a finalizable object's metatable
+
+Three changes, each measured against lua54ref:
+
+1. Weak-key tables are ephemerons. Marking their values unconditionally made
+   every entry in a chain immortal. The propagation now marks a weak-key value
+   only when its key is already reachable, and the whole pass repeats until it
+   stops finding objects. gc.lua goes from :337 (the ephemeron section's first
+   assert) to :449.
+
+2. Functions carry a mark generation. They are arena-allocated and never freed,
+   so a weak table could never release one -- and gc.lua:438-443 stores a `__gc`
+   in a `__mode='v'` table expecting exactly that. `wb_lv_func` gained `gcgen`,
+   gcmark stamps it, gc_dead_this_cycle reads it. The probe that used to print
+   `RAN` (the finalizer that must never run, because it calls os.exit(1)) now
+   prints nothing, like the reference.
+
+3. A finalizable object's METATABLE is marked before weak entries are cleared,
+   the object's contents are not. That is what lets a `__gc` stored inside a
+   weak table reachable only through that metatable be swept, while a value the
+   dying object merely held stays dead -- gc.lua needs both at once, at :438 and
+   at :305-313. Marking the object's contents made :313 fail again; marking only
+   the metatable satisfies both.
+
+Still open: gc.lua:449 -- `next(getmetatable(o).x) == nil` inside a finalizer,
+where x is `__mode='kv'`. That entry is only removable by the KEY pass, which
+runs after the finalizers, while keeping it is what :314 wants. So the
+distinction is not ordering: it is whether the weak table is reached through the
+dying object's own metatable.
+
