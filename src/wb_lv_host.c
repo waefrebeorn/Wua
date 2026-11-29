@@ -377,8 +377,18 @@ static wb_lv_value cfn_next(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     if (n < 1 || args[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'next' (table expected)"); return wb_lv_nil(); }
     wb_lv_value k = (n >= 2) ? args[1] : wb_lv_nil();
+    /* Lua distinguishes "iteration finished" from "that key is not in this
+     * table": next({10,20}, 3) raises "invalid key to 'next'", and so does a NaN
+     * key. Wua returned nil for both, so nextvar.lua's checkerror never saw an
+     * error. A key that is present always has a non-nil value, so a lookup is
+     * enough. */
     wb_lv_value v;
-    if (!wb_lv_table_next(args[0].as.tab, &k, &v)) return wb_lv_nil();
+    int r = wb_lv_table_next(args[0].as.tab, &k, &v);
+    if (r < 0) {                        /* key absent from this table altogether */
+        wb_lv_error(L, "invalid key to 'next'");
+        return wb_lv_nil();
+    }
+    if (!r) return wb_lv_nil();
     wb_lv_value all[2]; all[0] = k; all[1] = v;
     return wb_lv_multi_value(L, all, 2);
 }
@@ -757,6 +767,10 @@ void wb_lv_register_builtins(wb_lv *L) {
           wb_lv_table_set(L, pkg.as.tab, wb_lv_str("searchers"), sr); }
         wb_lv_value pv; pv.t = WB_LV_TABLE; pv.as.tab = pkg.as.tab;
         wb_lv_set_global(L, "package", pv);
+        /* package.loaded.package, as in real Lua. nextvar.lua walks _G and
+         * clears globals that are not in package.loaded -- without this entry
+         * `package` itself was cleared and the very next lookup indexed nil. */
+        wb_lv_table_set(L, loaded.as.tab, wb_lv_str("package"), pv);
     }
 
     /* _VERSION */
@@ -780,6 +794,7 @@ void wb_lv_register_builtins(wb_lv *L) {
         wb_lv_value df; df.t = WB_LV_CFUNCTION; df.as.cf.f = cfn_dofile; df.as.cf.ud = NULL;
         wb_lv_set_global(L, "dofile", df);
     }
+
 }
 
 void wb_lv_openlibs(wb_lv *L) {
@@ -816,5 +831,24 @@ void wb_lv_openlibs(wb_lv *L) {
         wb_lv_table_set(L, t, wb_lv_str("extensions"), ev);
         wb_lv_value tv; tv.t = WB_LV_TABLE; tv.as.tab = t;
         wb_lv_set_global(L, "wua", tv);
+    }
+
+    /* package.loaded is filled HERE, after every library exists: the package
+     * block in wb_lv_new runs before stdlib registration, so its copy of each
+     * library found nil and only "package" made it in. Real Lua has them all,
+     * and nextvar.lua walks _G clearing anything absent from package.loaded. */
+    {
+        wb_lv_value pkg = wb_lv_get_global(L, "package");
+        if (pkg.t == WB_LV_TABLE) {
+            wb_lv_value ld = wb_lv_table_get(L, pkg.as.tab, wb_lv_str("loaded"));
+            if (ld.t == WB_LV_TABLE) {
+                static const char *mods[] = {"string","table","math","os","io",
+                                             "coroutine","utf8","debug","_G","package",NULL};
+                for (int i = 0; mods[i]; i++) {
+                    wb_lv_value gv = wb_lv_get_global(L, mods[i]);
+                    if (gv.t != WB_LV_NIL) wb_lv_table_set(L, ld.as.tab, wb_lv_str(mods[i]), gv);
+                }
+            }
+        }
     }
 }

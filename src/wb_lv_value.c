@@ -219,7 +219,11 @@ static wb_lv_kv *tfind(wb_lv_table *t, wb_lv_value k) {
     if (!t->cap) return NULL;
     unsigned hi = valhash(k) % t->cap, j = hi;
     while (t->e[j].used) {
-        if (!t->e[j].tomb && keyeq(t->e[j].k, k)) return &t->e[j];
+        /* A deleted key keeps its identity in the slot (dead=1) so that
+         * next(t, k) can still find the position it refers to -- Lua tolerates
+         * deleting the key you are iterating over. Such a slot is never live:
+         * its value is nil, so lookups return nil. */
+        if ((!t->e[j].tomb || t->e[j].dead) && keyeq(t->e[j].k, k)) return &t->e[j];
         j = (j + 1) % t->cap;
     }
     return NULL;
@@ -237,9 +241,9 @@ void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
     wb_lv_kv *f = tfind(t, k);
     if (f) {
         if (v.t == WB_LV_NIL) {                /* assigning nil deletes the key */
-            f->used = 1; f->tomb = 1; f->k = wb_lv_nil(); f->v = wb_lv_nil(); t->count--;
+            f->used = 1; f->tomb = 1; f->dead = 1; f->v = wb_lv_nil(); t->count--;
         } else {
-            f->v = v;
+            f->v = v; f->dead = 0;
         }
         t->seq_dirty = 1;
         return;
@@ -247,7 +251,7 @@ void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
     if (v.t == WB_LV_NIL) return;              /* nil on an absent key is a no-op */
     unsigned hi = valhash(k) % t->cap, j = hi;
     while (t->e[j].used) j = (j + 1) % t->cap;
-    t->e[j].k = k; t->e[j].v = v; t->e[j].used = 1; t->e[j].tomb = 0; t->count++;
+    t->e[j].k = k; t->e[j].v = v; t->e[j].used = 1; t->e[j].tomb = 0; t->e[j].dead = 0; t->count++;
     t->seq_dirty = 1;
 }
 
@@ -296,7 +300,7 @@ int wb_lv_table_next(wb_lv_table *t, wb_lv_value *k, wb_lv_value *v) {
     static size_t slot;   /* single-step iterator; fine for non-reentrant use */
     if (k && k->t != WB_LV_NIL) {
         wb_lv_kv *f = tfind(t, *k);
-        if (!f) return 0;
+        if (!f) return -1;             /* the key is not in this table at all */
         slot = (size_t)(f - t->e) + 1;
     } else slot = 0;
     for (size_t i = slot; i < t->cap; i++) {

@@ -1496,6 +1496,7 @@ void wb_lv_gc_collect(wb_lv *L) {
         if (t->e) for (size_t j = 0; j < t->cap; j++) {
             wb_lv_kv *kv = &t->e[j];
             if (!kv->used || kv->tomb) continue;
+            if (kv->dead) continue;              /* a released key is not a root */
             if (!(weak & GC_WEAK_K)) gcmark(&g, kv->k);
             if (!(weak & GC_WEAK_V)) gcmark(&g, kv->v);
         }

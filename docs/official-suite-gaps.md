@@ -392,3 +392,27 @@ With that pop removed, gc.lua's weak-table sections pass again (314) *and* the
 loop leak stays fixed, so both halves of the scope work are in place. Measured
 with a temporary `[gc] epoch/tables/weak/dropped` trace, since "the keys survive"
 has three plausible causes and only the trace distinguishes them.
+
+
+## `next` after a delete, and `package.loaded`
+
+32. **`next(t, k)` with an absent key returned nil instead of raising.** Lua
+    raises `invalid key to 'next'` — but it also *tolerates* the key you are
+    iterating over being deleted, which is the part that bit: a plain
+    present-or-raise check broke `for k in pairs(t) do t[k] = nil end`. Deleted
+    slots now keep the key's identity with `dead = 1`: `tfind` can still locate
+    the position for `next`, the value is nil so lookups see nothing, the marker
+    does not keep the key alive for the collector, and `wb_lv_table_next` returns
+    -1 (key absent → raise) vs 0 (end of traversal).
+33. **`package.loaded` was filled before the libraries existed.** The package
+    block runs in `wb_lv_new`, before `wb_lv_openlibs` registers `string`, `math`
+    and friends, so every lookup found nil and only `package` itself was cached.
+    nextvar.lua walks `_G` clearing globals that are absent from
+    `package.loaded`, so `package` was cleared and the next lookup indexed nil.
+    The table is now populated at the end of `wb_lv_openlibs` and matches the
+    reference exactly (`_G, coroutine, debug, io, math, os, package, string,
+    table, utf8`).
+
+Measured: `pcall(next, {10,20}, 3)` → false, "invalid key to 'next'";
+`for k in pairs(t) do t[k]=nil end` visits every key (5 sequence + 3 hash);
+nextvar.lua 8 -> 456.
