@@ -762,6 +762,9 @@ void wb_lv_setindex(wb_lv *L, wb_lv_value obj, wb_lv_value key, wb_lv_value v) {
         wb_lv_error(L, "attempt to index a %s value (line %d)", wb_lv_type_name(obj.t), L->curline);
         return;
     }
+    /* a __newindex chain that comes back to itself: PUC stops at MAXTAGLOOP
+     * and says so (events.lua:485) */
+    wb_lv_error(L, "'__newindex' chain too long; possible loop (line %d)", L->curline);
 }
 
 /* ---------------------------------------------------------------- eval */
