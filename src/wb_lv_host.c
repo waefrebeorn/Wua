@@ -762,6 +762,25 @@ static wb_lv_value cfn_require(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         }
     }
 
+    /* 2b. package.preload: a module registered by the chunk itself. bitwise.lua
+     * builds its own bit32 library and registers it this way. */
+    if (pkg.t == WB_LV_TABLE) {
+        wb_lv_value pre = wb_lv_table_get(L, pkg.as.tab, wb_lv_str("preload"));
+        if (pre.t == WB_LV_TABLE) {
+            wb_lv_value l = wb_lv_table_get(L, pre.as.tab, wb_lv_str(name));
+            if (l.t == WB_LV_FUNCTION || l.t == WB_LV_CFUNCTION) {
+                wb_lv_value cargs[2]; cargs[0] = wb_lv_str(name); cargs[1] = wb_lv_str(":preload:");
+                wb_lv_value *out = NULL;
+                int nr = wb_lv_call_value(L, l, cargs, 2, &out);
+                if (L->has_err) return wb_lv_nil();
+                wb_lv_value res = (nr >= 1 && out && out[0].t != WB_LV_NIL) ? out[0] : wb_lv_bool(1);
+                if (loaded.t == WB_LV_TABLE)
+                    wb_lv_table_set(L, loaded.as.tab, wb_lv_str(name), res);
+                return res;
+            }
+        }
+    }
+
     /* 3. package.path: the real filesystem search Lua does ("bwcoercion" is a
      * .lua file next to the official tests, not a builtin). */
     const char *path = "?.lua;?/init.lua";
@@ -998,7 +1017,27 @@ void wb_lv_register_builtins(wb_lv *L) {
         wb_lv_table_set(L, pkg.as.tab, wb_lv_str("loadlib"), v);
         v.as.cf.f = cfn_pkg_searchpath;
         wb_lv_table_set(L, pkg.as.tab, wb_lv_str("searchpath"), v);
-        wb_lv_table_set(L, pkg.as.tab, wb_lv_str("path"), wb_lv_str("?.lua;?/init.lua"));
+        /* LUA_PATH overrides the default, exactly as in PUC; the default looks
+         * in the CWD and a sibling lua/ tree, which is where a stock Lua
+         * installation's optional libraries (bit32.lua, ...) live. */
+        {
+            const char *lp = getenv("LUA_PATH");
+            static char pathbuf[1024];
+            if (lp && *lp) {
+                /* ";;" in LUA_PATH means "the default path here" */
+                size_t o = 0;
+                for (const char *q = lp; *q && o < sizeof pathbuf - 32; q++) {
+                    if (q[0] == ';' && q[1] == ';') {
+                        o += (size_t)snprintf(pathbuf + o, sizeof pathbuf - o, ";?.lua;?/init.lua");
+                        q++;
+                    } else pathbuf[o++] = *q;
+                }
+                pathbuf[o] = 0;
+                wb_lv_table_set(L, pkg.as.tab, wb_lv_str("path"), wb_lv_str(pathbuf));
+            } else
+                wb_lv_table_set(L, pkg.as.tab, wb_lv_str("path"),
+                                wb_lv_str("?.lua;?/init.lua;lua/?.lua;lua/?/init.lua"));
+        }
         wb_lv_table_set(L, pkg.as.tab, wb_lv_str("cpath"), wb_lv_str(""));
         /* The four package fields the manual (and the official test suite) read.
          * config is the platform description; preload/searchers are the tables
