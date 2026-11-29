@@ -1025,3 +1025,16 @@ not match PUC's visibility rules, and turning it on rejects legal programs
 (goto.lua:77 reuses a name in a nested block). The record is in place; the
 check is a no-op until the block identity is right.
 
+## 113: activelines is a real table
+
+`debug.getinfo(f, "L").activelines` was a contiguous span between linedefined
+and lastlinedefined. It is now the set of lines that hold statements, collected
+by walking the AST at parse time (nested function bodies excluded; an empty
+body reports its own line; the closing 'end' is the implicit RETURN's line).
+Verified identical to lua54ref on four shapes: vararg {1,2,3}, one-arg
+{1,2,3}, empty {0}, if/return {1,2,4}.
+
+The walker must NOT follow N_FORIN's e4: that slot holds an expression COUNT
+cast to a pointer, and dereferencing it crashed the process. Only statement
+containers are followed for the same reason.
+

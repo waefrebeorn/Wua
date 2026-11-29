@@ -1174,6 +1174,8 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
         if (!fn) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
         fn->defline = e->line;
         fn->endline = e->endline;
+        fn->activelines = e->activelines; fn->nactivelines = e->nactivelines;
+        if (!e->activelines) { fn->activelines = NULL; fn->nactivelines = 0; }
 
         fn->src = L->chunkname;
         /* A closure created inside a scope whose tables are refilled per

@@ -1341,9 +1341,14 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
          * PUC's own tests only probe the boundaries (db.lua:45-48). */
         wb_lv_table *al = wb_lv_table_new(L, 0, 8);
         wb_lv_value av; av.t = WB_LV_TABLE; av.as.tab = al;
-        int ld = fn ? fn->defline : -1, le = fn ? fn->endline : -1;
-        for (int ln = ld + 1; ln <= le; ln++)
-            wb_lv_table_set(L, al, wb_lv_integer(ln), wb_lv_bool(1));
+        if (fn && fn->activelines && fn->nactivelines > 0) {
+            for (int i = 0; i < fn->nactivelines; i++)
+                wb_lv_table_set(L, al, wb_lv_integer(fn->activelines[i]), wb_lv_bool(1));
+        } else {
+            int ld = fn ? fn->defline : -1, le = fn ? fn->endline : -1;
+            for (int ln = ld + 1; ln <= le; ln++)
+                wb_lv_table_set(L, al, wb_lv_integer(ln), wb_lv_bool(1));
+        }
         wb_lv_table_set(L, t, wb_lv_str("activelines"), av);
     }
     if (strchr(what, 'f') && fn) {

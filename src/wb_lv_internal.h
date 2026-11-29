@@ -49,6 +49,7 @@ typedef struct ex {
     const char *label;               /* goto / label name                    */
     int is_method;
     int endline;                     /* N_FUNC: line of the closing 'end'     */
+    int *activelines; int nactivelines;   /* N_FUNC: lines that hold code      */
 } ex;
 
 #define WB_LV_MAX_EX 65536
@@ -278,6 +279,7 @@ struct wb_lv_func {
     ex *body;                  /* N_BLOCK                                    */
     const char *name;
     int defline, endline;      /* debug.getinfo linedefined/lastlinedefined  */
+    int *activelines; int nactivelines;   /* lines of code inside the function */
     const char *src;           /* chunk name where this function was defined */
     env *defining;
     int nparams;               /* number of param names                      */

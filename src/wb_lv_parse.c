@@ -317,6 +317,53 @@ static ex *parse_table(parser *P) {
 
 /* ------------------------------------------------------- function def */
 
+/* debug.getinfo(f, "L").activelines: the lines inside `f` that carry code.
+ * PUC builds it from the bytecode's line table; Wua walks the AST instead, so
+ * every node's line counts (statements and expressions), nested function
+ * bodies do not (they have their own table), and the closing 'end' is where
+ * the implicit RETURN sits. */
+static void al_add(parser *P, int line, int **v, int *n, int *cap) {
+    if (line <= 0) return;
+    for (int i = 0; i < *n; i++) if ((*v)[i] == line) return;
+    if (*n >= *cap) {
+        int nc = *cap ? *cap * 2 : 8;
+        int *nv = (int *)wb_lv_arena_alloc(P->L, (size_t)nc * sizeof(int));
+        if (*v) memcpy(nv, *v, (size_t)(*n) * sizeof(int));
+        *v = nv; *cap = nc;
+    }
+    (*v)[(*n)++] = line;
+}
+
+static void al_walk(parser *P, ex *e, int **v, int *n, int *cap) {
+    if (!e) return;
+    /* only STATEMENT containers are followed: some nodes keep ints in their
+     * e-slots (N_FORIN stores its expression COUNT in e4), and expressions
+     * share their statement's line anyway */
+    switch (e->t) {
+    case N_FUNC: case N_FUNCSTAT: case N_LOCALFUNC: return;   /* own table */
+    case N_BLOCK:
+        for (int i = 0; i < e->nlist; i++) al_walk(P, e->list[i], v, n, cap);
+        return;
+    case N_IF:
+        al_add(P, e->line, v, n, cap);
+        al_walk(P, e->e2, v, n, cap);
+        al_walk(P, e->e3, v, n, cap);
+        for (int i = 1; i < e->nlist; i += 2) al_walk(P, e->list[i], v, n, cap);
+        return;
+    case N_DO: case N_WHILE: case N_REPEAT:
+        al_add(P, e->line, v, n, cap);
+        al_walk(P, e->e2 ? e->e2 : e->e1, v, n, cap);
+        return;
+    case N_FORNUM: case N_FORIN:
+        al_add(P, e->line, v, n, cap);
+        al_walk(P, e->t == N_FORNUM ? e->e4 : e->e1, v, n, cap);
+        return;
+    default:
+        al_add(P, e->line, v, n, cap);
+        return;
+    }
+}
+
 static ex *parse_funcbody(parser *P, const char *name, int is_method) {
     int line = P->cur.line;
     ex *f = espawn(P->pl);
@@ -360,6 +407,14 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method) {
     f->e1 = parse_block(P, &m);
     if (!(m & U_END)) perr_here(P, "'end' expected");
     f->endline = P->endline;       /* line of the closing 'end' */
+    {   /* activelines: every line with code, plus the implicit RETURN's line */
+        int *v = NULL, n = 0, cap = 0;
+        al_walk(P, f->e1, &v, &n, &cap);
+        al_add(P, f->endline, &v, &n, &cap);
+        if (!f->e1 || f->e1->nlist == 0)                /* empty body: one line */
+            al_add(P, f->line, &v, &n, &cap);
+        f->activelines = v; f->nactivelines = n;
+    }
     p_validate_gotos(P);
     free(P->label); free(P->ldep); free(P->lline); free(P->lblk); free(P->gotol); free(P->gdep); free(P->gres);
     P->label = sL; P->ldep = sD; P->lline = sLL; P->lblk = sBK; P->nlabel = sN; P->clabel = sC;

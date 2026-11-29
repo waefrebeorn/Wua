@@ -1021,6 +1021,7 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     }
     wb_lv_func *fn = WB_LV_ALLOC(wb_lv_func, L);
     fn->body = root; fn->name = args[0].as.s; fn->defining = NULL;
+    fn->activelines = NULL; fn->nactivelines = 0;
     fn->nparams = 0; fn->params = NULL;
     if (n >= 4 && args[3].t == WB_LV_TABLE) fn->defining = wb_lv_env_for_table(L, args[3].as.tab);
     fn->src = L->chunkname;
@@ -1117,6 +1118,8 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         if (err) return load_syntax_error(L, err);
         wb_lv_func *fn = WB_LV_ALLOC(wb_lv_func, L);
         fn->body = root; fn->name = "=chunk"; fn->defining = NULL;
+    fn->activelines = NULL; fn->nactivelines = 0;
+    fn->activelines = NULL; fn->nactivelines = 0;
         fn->nparams = 0; fn->params = NULL;
     if (binary) { fn->defline = -1; fn->endline = -1; }
     fn->src = L->chunkname;
