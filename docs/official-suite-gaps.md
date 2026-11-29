@@ -1248,4 +1248,10 @@ Two distinct bugs sat behind "files.lua:220 sees a closed handle".
    local that holds it is alive. The GC stamped it unreachable, so this is a
    reachability bug in the mark phase, not an io bug -- the same defect that
    would let any metatabled table be finalized early.
+Tried and rejected: delaying every finalizer by one epoch (Lua's "free for a
+full cycle" rule) so a mid-statement temporary cannot be finalized. It moved
+files.lua BACKWARDS, 220 -> 116: the earlier part of the file depends on
+`collectgarbage()` closing handles in the same call, which is what PUC's
+fullgc does. So the reachability bug has to be fixed in the mark phase (make
+the temporaries visible to the collector), not by reshaping the finalizer.
 
