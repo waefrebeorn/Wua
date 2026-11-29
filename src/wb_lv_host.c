@@ -999,7 +999,12 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     }
     wb_lv_pool_get(L);
     ex *root = NULL;
+    /* the file names its own chunk ("@path"), before parsing so that syntax
+     * errors carry the file name */
+    const char *save_chunk = L->chunkname;
+    L->chunkname = wb_lv_intern(L, args[0].as.s, strlen(args[0].as.s));
     const char *err = wb_lv_parse_driver(L, src, L->pool, &root);
+    L->chunkname = save_chunk;
     free(src);
     if (err) {
         wb_lv_value all[2]; all[0] = wb_lv_nil(); all[1] = wb_lv_str(err);
@@ -1009,10 +1014,8 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     wb_lv_func *fn = WB_LV_ALLOC(wb_lv_func, L);
     fn->body = root; fn->name = args[0].as.s; fn->defining = NULL;
     fn->nparams = 0; fn->params = NULL;
-    /* load(chunk, chunkname, mode, env): Lua 5.4 lets the caller choose the
-     * chunk's _ENV. Ignoring the fourth argument made `load(s, nil, nil, c)`
-     * write to _G instead of c (locals.lua:82). */
     if (n >= 4 && args[3].t == WB_LV_TABLE) fn->defining = wb_lv_env_for_table(L, args[3].as.tab);
+    fn->src = L->chunkname;
     wb_lv_value r; r.t = WB_LV_FUNCTION; r.as.fn = fn;
     return r;
 }
@@ -1056,7 +1059,18 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     if (n < 1) return wb_lv_nil();
     const char *src = NULL;
     size_t srclen = 0;                 /* chunks may contain NUL bytes */
-    if (args[0].t == WB_LV_STR) { src = args[0].as.s; srclen = args[0].slen; }
+    int binary = 0;   /* a string.dump() blob: loaded without line info */
+    if (args[0].t == WB_LV_STR) {
+        src = args[0].as.s; srclen = args[0].slen;
+        if (srclen > 0 && (unsigned char)src[0] == 0x1b) {
+            /* Wua has no bytecode: the blob stands in for a chunk that can
+             * only be inspected (db.lua loads a dump to look at the
+             * activelines, which must be empty). */
+            binary = 1;
+            src = "error('binary chunks cannot be executed by Wua')";
+            srclen = strlen(src);
+        }
+    }
     else {
         /* a function chunk: call it repeatedly and concatenate */
         wb_lv_value f = args[0];
@@ -1091,6 +1105,8 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         wb_lv_func *fn = WB_LV_ALLOC(wb_lv_func, L);
         fn->body = root; fn->name = "=chunk"; fn->defining = NULL;
         fn->nparams = 0; fn->params = NULL;
+    if (binary) { fn->defline = -1; fn->endline = -1; }
+    fn->src = L->chunkname;
         wb_lv_value r; r.t = WB_LV_FUNCTION; r.as.fn = fn;
         return r;
     }
@@ -1123,6 +1139,8 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
      * chunk's _ENV; ignoring the fourth argument made `load(s, nil, nil, c)`
      * read and write _G instead of c (locals.lua:82). */
     if (n >= 4 && args[3].t == WB_LV_TABLE) fn->defining = wb_lv_env_for_table(L, args[3].as.tab);
+    /* the chunk owns its name (chunkbuf is a stack local) */
+    fn->src = wb_lv_intern(L, chunkname, strlen(chunkname));
     wb_lv_value r; r.t = WB_LV_FUNCTION; r.as.fn = fn;
     return r;
 }

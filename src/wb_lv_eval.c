@@ -1112,6 +1112,9 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
     case N_FUNC: {
         wb_lv_func *fn = WB_LV_ALLOC(wb_lv_func, L);
         if (!fn) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
+        fn->defline = e->line;
+        fn->endline = e->endline;
+        fn->src = L->chunkname;
         /* A closure created inside a scope whose tables are refilled per
          * iteration must capture THIS iteration's values: snapshot the chain
          * (closure.lua:189 `a[i] = function () i = x+1; return x end` inside a
@@ -1200,6 +1203,8 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
     int frame_base = L->nframes;
     for (;;) {
         L->cur_fn = fn;            /* debug.getinfo / traceback see the real frame */
+        /* fn->src is used by debug.getinfo(f).short_src; error message
+         * prefixes still come from the running chunk (see docs/gaps 106). */
         /* Frame stack for debug.getinfo(level): a tail call reuses the frame, so
          * drop the previous entry before pushing this one. */
         if (L->nframes > frame_base) L->nframes--;

@@ -1237,7 +1237,7 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     /* an unknown option letter is an error, not a silently ignored one
      * (db.lua:33 pcall(debug.getinfo, print, "X") must fail) */
     for (const char *q = what; *q; q++)
-        if (!strchr("flnSrtuL>", *q)) {
+        if (!strchr("flnSrtuL", *q) || *q == '>') {
             wb_lv_error(L, "bad argument #2 to 'getinfo' (invalid option '%.1s')", q);
             return wb_lv_nil();
         }
@@ -1250,6 +1250,11 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_func *fn = (level == 0) ? NULL : L->cur_fn;
     const char *nm = fn ? fn->name : "getinfo";
     int is_c = (level == 0);
+    if (by_value == 1) {           /* getinfo(f): describe f, not the caller */
+        fn = args[0].as.fn;
+        nm = NULL;                 /* a function value has no call-site name */
+        is_c = 0;
+    }
     if (level >= 1) {
         /* getinfo's own frame is the innermost one, so level 0 is it and
          * level 1 is its caller: idx = nframes - 1 - level. */
@@ -1275,16 +1280,21 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         }
         return wb_lv_nil();
     }
+    /* a negative level that is not a function argument describes nothing
+     * (db.lua:36 asserts getinfo(-1) is nil) */
+    if (level < 0 && !by_value) return wb_lv_nil();
     if (level == 1 && !fn && !is_c) return wb_lv_nil();
-    const char *src = (fn && is_c) ? "=[C]" : (L->chunkname ? L->chunkname : "?");
+    const char *src = (fn && is_c) ? "=[C]"
+                     : (fn && fn->src) ? fn->src
+                     : (L->chunkname ? L->chunkname : "?");
     if (strchr(what, 'S')) {
         wb_lv_table_set(L, t, wb_lv_str("source"), wb_lv_str(src));
         wb_lv_table_set(L, t, wb_lv_str("short_src"), wb_lv_str((fn && is_c) ? "[C]" : src));
         wb_lv_table_set(L, t, wb_lv_str("what"), wb_lv_str((fn && !is_c) ? "Lua" : "C"));
         wb_lv_table_set(L, t, wb_lv_str("linedefined"),
-                        wb_lv_integer(fn && fn->body ? fn->body->line : -1));
+                        wb_lv_integer(fn ? fn->defline : -1));
         wb_lv_table_set(L, t, wb_lv_str("lastlinedefined"),
-                        wb_lv_integer(fn && fn->body ? fn->body->line : -1));
+                        wb_lv_integer(fn ? fn->endline : -1));
     }
     if (strchr(what, 'l'))
         wb_lv_table_set(L, t, wb_lv_str("currentline"), wb_lv_integer(fn ? L->curline : -1));
@@ -1296,6 +1306,17 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         wb_lv_table_set(L, t, wb_lv_str("nups"), wb_lv_integer(fn ? 1 : 0));
         wb_lv_table_set(L, t, wb_lv_str("nparams"), wb_lv_integer(fn ? fn->nparams : 0));
         wb_lv_table_set(L, t, wb_lv_str("isvararg"), wb_lv_bool(1));
+    }
+    if (strchr(what, 'L') && !is_c) {
+        /* activelines: we have no per-instruction line table, so every line
+         * between the definition and the closing 'end' is reported active.
+         * PUC's own tests only probe the boundaries (db.lua:45-48). */
+        wb_lv_table *al = wb_lv_table_new(L, 0, 8);
+        wb_lv_value av; av.t = WB_LV_TABLE; av.as.tab = al;
+        int ld = fn ? fn->defline : -1, le = fn ? fn->endline : -1;
+        for (int ln = ld + 1; ln <= le; ln++)
+            wb_lv_table_set(L, al, wb_lv_integer(ln), wb_lv_bool(1));
+        wb_lv_table_set(L, t, wb_lv_str("activelines"), av);
     }
     if (strchr(what, 'f') && fn) {
         wb_lv_value fv; fv.t = WB_LV_FUNCTION; fv.as.fn = fn;

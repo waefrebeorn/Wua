@@ -48,6 +48,7 @@ typedef struct ex {
     const char **names;              /* param names / loop variables         */
     const char *label;               /* goto / label name                    */
     int is_method;
+    int endline;                     /* N_FUNC: line of the closing 'end'     */
 } ex;
 
 #define WB_LV_MAX_EX 65536
@@ -222,6 +223,7 @@ typedef struct { int type; int64_t i; double num; const char *str; size_t slen; 
 typedef struct {
     const char *src; size_t len, p; int line;   /* len: source may hold NULs */
     tok cur;
+    int endline;                     /* line of the last consumed 'end'      */
     wb_lv *L; pool *pl; int err;
     int depth;
     int loop_depth;                /* enclosing loop count (break validity)  */
@@ -273,6 +275,8 @@ typedef struct env { struct env *parent; wb_lv_table *t; wb_lv_table *consts;
 struct wb_lv_func {
     ex *body;                  /* N_BLOCK                                    */
     const char *name;
+    int defline, endline;      /* debug.getinfo linedefined/lastlinedefined  */
+    const char *src;           /* chunk name where this function was defined */
     env *defining;
     int nparams;               /* number of param names                      */
     const char **params;

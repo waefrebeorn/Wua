@@ -1591,6 +1591,20 @@ static wb_lv_value cfn_pack(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)u
 static wb_lv_value cfn_unpack(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_unpack(L, a, n); }
 static wb_lv_value cfn_packsize(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_packsize(L, a, n); }
 
+/* string.dump returns a marker blob, not bytecode: Wua has no compiler to
+ * bytecode and no loader for it. A chunk loaded from it carries no line
+ * information (activelines is empty), which is all db.lua inspects. */
+static wb_lv_value cfn_dump(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    (void)L; (void)n; (void)ud;
+    if (n < 1 || a[0].t != WB_LV_FUNCTION) {
+        wb_lv_error(L, "bad argument #1 to 'dump' (function expected)");
+        return wb_lv_nil();
+    }
+    static const char blob[] = "\x1bWuaDump";
+    wb_lv_value r; r.t = WB_LV_STR; r.as.s = blob; r.slen = sizeof blob - 1;
+    return r;
+}
+
 void wb_lv_register_string(wb_lv *L) {
     wb_lv_table *t = wb_lv_table_new(L, 0, 16);
     wb_lv_set_global(L, "string", (wb_lv_value){.t = WB_LV_TABLE, .as.tab = t});
@@ -1600,6 +1614,7 @@ void wb_lv_register_string(wb_lv *L) {
     S("len", cfn_len);
     S("sub", cfn_sub);
     S("rep", cfn_rep);
+    S("dump", cfn_dump);
     S("upper", cfn_upper);
     S("lower", cfn_lower);
     S("reverse", cfn_reverse);

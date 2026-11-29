@@ -353,6 +353,7 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method) {
     int m = 0;
     f->e1 = parse_block(P, &m);
     if (!(m & U_END)) perr_here(P, "'end' expected");
+    f->endline = P->endline;       /* line of the closing 'end' */
     p_validate_gotos(P);
     free(P->label); free(P->ldep); free(P->gotol); free(P->gdep); free(P->gres);
     P->label = sL; P->ldep = sD; P->nlabel = sN; P->clabel = sC;
@@ -799,7 +800,7 @@ static ex *parse_block_impl(parser *P, int until, int *matched) {
         int tt = P->cur.type;
         int hit = 0;
         if (tt == T_EOF) break;
-        if ((until & U_END)    && tt == T_END)    { wb_lv_next_tok(P); *matched = U_END;    hit = 1; }
+        if ((until & U_END)    && tt == T_END)    { P->endline = P->cur.line; wb_lv_next_tok(P); *matched = U_END;    hit = 1; }
         if ((until & U_ELSE)   && tt == T_ELSE)   { wb_lv_next_tok(P); *matched = U_ELSE;   hit = 1; }
         if ((until & U_ELSEIF) && tt == T_ELSEIF) { *matched = U_ELSEIF;                    hit = 1; }
         if ((until & U_UNTIL)  && tt == T_UNTIL)  { wb_lv_next_tok(P); *matched = U_UNTIL;  hit = 1; }
