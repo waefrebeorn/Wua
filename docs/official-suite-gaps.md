@@ -1644,3 +1644,21 @@ binding the declaration that was visible where it was CREATED. Measured:
 That is item 122 (a cell per declaration, not per name) showing up through a
 different door.
 
+## 147: a chain-wide shadow check was tried and rejected
+
+Item 146's :218 comes from `local x` in a function body shadowing an outer `x` in
+the SAME env table the body already had, so a closure created earlier saw the new
+variable. Making the redeclaration check walk the whole visible env chain (so the
+statement opens a child scope) is the obvious fix. Measured, and reverted:
+
+    coroutine.lua   :218 (right) -> :217 (the two-handler case broke)
+    closure.lua     further, then "attempt to perform arithmetic on a table
+                    value (local 'x')" -- a shadowed name became a cell table
+    calls.lua :403, goto.lua :203  unchanged
+
+So the child-scope trick alone is not enough: the write path resolves the name to
+whatever the nearest env holds, cells included. The real fix is still item 122 --
+a closure binds the DECLARATION visible where it was created, not the name it
+finds when it runs -- and the measurement says any partial version has to touch
+the read/write path together with the scope structure, not just the scope.
+
