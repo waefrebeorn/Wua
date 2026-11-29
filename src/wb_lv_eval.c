@@ -2323,21 +2323,31 @@ void wb_lv_gc_collect(wb_lv *L) {
      * Marking weak-key values unconditionally (what this did before) makes
      * every entry in such a chain immortal: gc.lua:337 `next(a) == nil` never
      * holds after `x` dies. */
-    /* Objects that carry a __gc are separated for finalization BEFORE weak
-     * entries are cleared, and their metatable is kept: a __gc stored in a
-     * weak table reachable only through such a metatable is then swept and the
-     * finalizer never runs (gc.lua:438-443 asserts exactly that). Only the
-     * metatable is marked, not the object's contents -- a value the dying
-     * object merely held must stay dead (gc.lua:305-313 expects C.key == nil). */
-    for (int i = 0; i < L->mtab_n; i++) {
-        wb_lv_table *t = L->mtab[i];
-        if (!t || t->gc_done) continue;
-        if (t->gcgen == L->gc_epoch) continue;
-        if (t->meta) gcadd(&g, t->meta);
-        t->gc_fin = 1;
-    }
+    /* Two passes: the first marks everything reachable from the roots, the
+     * second separates finalizable objects. It MUST come after the first: gcadd
+     * only queues a table and the propagation loop is what stamps gcgen, so
+     * asking "is this reachable?" before that loop has run says no to objects
+     * that are plainly alive -- io.output's handle is a global and was finalized
+     * mid-loop, closing the file and sending the rest of the writes to stdout. */
     int changed = 1;
-    while (changed) {
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 1) {
+            /* Objects that carry a __gc are separated for finalization BEFORE
+             * weak entries are cleared, and their metatable is kept: a __gc
+             * stored in a weak table reachable only through such a metatable is
+             * swept and its finalizer never runs (gc.lua:438-443). Only the
+             * metatable is marked, not the object's contents -- a value the
+             * dying object merely held must stay dead (gc.lua:305-313). */
+            for (int i = 0; i < L->mtab_n; i++) {
+                wb_lv_table *t = L->mtab[i];
+                if (!t || t->gc_done) continue;
+                if (t->gcgen == L->gc_epoch) continue;
+                if (t->meta) gcadd(&g, t->meta);
+                t->gc_fin = 1;
+            }
+        }
+        changed = 1;
+      while (changed) {
         changed = 0;
         for (int i = 0; i < g.wn; i++) {
             wb_lv_table *t = g.wk[i];
@@ -2360,6 +2370,7 @@ void wb_lv_gc_collect(wb_lv *L) {
             }
             if (g.wn != before) changed = 1;
         }
+      }
     }
 
     /* Live-set estimate for collectgarbage("count"): every table the mark phase

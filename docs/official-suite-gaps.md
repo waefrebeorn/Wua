@@ -1517,3 +1517,20 @@ returning, so the longjmp unwinds through whatever pcall the program has.
 heavy.lua: FAIL(139, timeout kill at 57 s) -> PASS, exit 0, 60 s,
 "expected error: heavy.lua:151: not enough memory", size 23 664 966.
 
+## 142: the finalizer pass must run AFTER the mark has stamped its objects
+
+The separation of finalizable objects (item 136) read `t->gcgen == gc_epoch` to
+decide "is this reachable?", but gcadd only QUEUES a table -- the propagation
+loop is what stamps gcgen, and the separation ran before it. Every object was
+therefore "unreachable" at that moment, including ones in a global.
+
+Consequence: io.output(filename) set __wua_stdout to a handle that the next
+cycle finalized mid-loop. The FILE* closed, io.type said "close" from iteration
+~350 on, and every later io.write went to stdout. verybig.lua builds its 1 MB
+program that way, so dofile parsed a truncated file and the sweep reported
+verybig FAIL(1) with the program text on the terminal.
+
+Fixed by making it two passes: mark from the roots first, then separate. Measured
+after: 2000 io.write calls -> 30 577 bytes in the file and nothing on stdout;
+verybig.lua PASS ("testing large programs (>64k) ... OK").
+
