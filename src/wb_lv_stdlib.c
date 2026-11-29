@@ -906,6 +906,10 @@ static FILE *get_file(wb_lv *L, wb_lv_value v, int argn) {
     return (FILE *)(intptr_t)f.as.i;
 }
 
+static void mark_file(wb_lv *L, wb_lv_value v, int is_std);   /* fwd: io.open */
+static wb_lv_value i_flush(wb_lv *L, wb_lv_value *a, int n, void *ud);
+static wb_lv_value i_close(wb_lv *L, wb_lv_value *a, int n, void *ud);
+
 static wb_lv_value i_open(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 1 || a[0].t != WB_LV_STR) {
@@ -923,11 +927,8 @@ static wb_lv_value i_open(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_table *t = wb_lv_table_new(L, 0, 4);
     wb_lv_table_set(L, t, wb_lv_str("f"), wb_lv_integer((int64_t)(intptr_t)f));
     wb_lv_table_set(L, t, wb_lv_str("closed"), wb_lv_bool(0));
-    /* the file metatable is registered by wb_lv_register_io; look it up as a
-     * global so the handle carries its methods */
-    wb_lv_value mt = wb_lv_get_global(L, "__file_meta");
-    if (mt.t == WB_LV_TABLE) wb_lv_setmetatable(L, t, mt.as.tab);
     wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = t;
+    mark_file(L, r, 0);          /* userdata with the shared method table */
     return r;
 }
 
@@ -1040,17 +1041,88 @@ static wb_lv_value i_read(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     return wb_lv_strl(wb_lv_intern(L, buf, l), l);
 }
 
+/* io.input()/io.output(): no argument returns the current default handle, a
+ * handle argument makes it the default and returns it, a string opens a file.
+ * file.lua checks `io.input(io.stdin) == io.stdin`. */
+static wb_lv_value io_default(wb_lv *L, const char *name, const char *fallback) {
+    wb_lv_value v = wb_lv_get_global(L, name);
+    if (v.t == WB_LV_NIL) {
+        wb_lv_value io = wb_lv_get_global(L, "io");
+        if (io.t == WB_LV_TABLE) v = wb_lv_table_get(L, io.as.tab, wb_lv_str(fallback));
+        wb_lv_set_global(L, name, v);
+    }
+    return v;
+}
+
+/* File handles are tables with a shared method table: io.stdin:close() has to
+ * work and io.close must refuse the standard streams (files.lua:27). */
+static wb_lv_table *file_methods(wb_lv *L) {
+    wb_lv_value cur = wb_lv_get_global(L, "__wua_filemt");
+    if (cur.t == WB_LV_TABLE && cur.as.tab->meta) return cur.as.tab->meta;
+    wb_lv_table *mt = wb_lv_table_new(L, 0, 8);
+    wb_lv_table *idx = wb_lv_table_new(L, 0, 8);
+    struct { const char *n; wb_lv_cfn f; } ms[] = {
+        {"close", i_close}, {"flush", i_flush},
+        {NULL, NULL}};
+    for (int i = 0; ms[i].n; i++) {
+        wb_lv_value f; f.t = WB_LV_CFUNCTION; f.as.cf.f = ms[i].f; f.as.cf.ud = NULL;
+        wb_lv_table_set(L, idx, wb_lv_str(ms[i].n), f);
+    }
+    wb_lv_table_set(L, mt, wb_lv_str("__index"), (wb_lv_value){ .t = WB_LV_TABLE, .as.tab = idx });
+    wb_lv_value holder; holder.t = WB_LV_TABLE; holder.as.tab = wb_lv_table_new(L, 0, 1);
+    wb_lv_table_set(L, holder.as.tab, wb_lv_str("m"), (wb_lv_value){ .t = WB_LV_TABLE, .as.tab = mt });
+    wb_lv_table_set(L, holder.as.tab, wb_lv_str("meta"), (wb_lv_value){ .t = WB_LV_BOOL, .as.b = 1 });
+    wb_lv_set_global(L, "__wua_filemt", holder);
+    return mt;
+}
+
+static void mark_file(wb_lv *L, wb_lv_value v, int is_std) {
+    if (v.t != WB_LV_TABLE) return;
+    v.as.tab->is_userdata = 1;
+    if (is_std) wb_lv_table_set(L, v.as.tab, wb_lv_str("__std"), wb_lv_bool(1));
+    v.as.tab->meta = file_methods(L);
+}
+
 static wb_lv_value i_input(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)a; (void)n; (void)ud;
-    return wb_lv_nil();   /* the default input handle */
+    (void)ud;
+    if (n < 1 || a[0].t == WB_LV_NIL) return io_default(L, "__wua_stdin", "stdin");
+    wb_lv_value h = a[0];
+    if (h.t == WB_LV_STR) {                 /* open a file for reading */
+        wb_lv_value oa[2]; oa[0] = h; oa[1] = wb_lv_str("r");
+        h = i_open(L, oa, 2, NULL);
+        if (L->has_err) return wb_lv_nil();
+        if (h.t != WB_LV_TABLE) {           /* nil, msg */
+            if (h.t == WB_LV_MULTI && h.as.multi && h.as.multi->n >= 2)
+                wb_lv_error(L, "%s", wb_lv_tostring_intern(L, h.as.multi->v[1]));
+            return wb_lv_nil();
+        }
+    }
+    wb_lv_set_global(L, "__wua_stdin", h);
+    return h;
 }
 static wb_lv_value i_output(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)a; (void)n; (void)ud;
-    return wb_lv_nil();   /* the default output handle */
+    (void)ud;
+    if (n < 1 || a[0].t == WB_LV_NIL) return io_default(L, "__wua_stdout", "stdout");
+    wb_lv_value h = a[0];
+    if (h.t == WB_LV_STR) {
+        wb_lv_value oa[2]; oa[0] = h; oa[1] = wb_lv_str("w");
+        h = i_open(L, oa, 2, NULL);
+        if (L->has_err) return wb_lv_nil();
+    }
+    wb_lv_set_global(L, "__wua_stdout", h);
+    return h;
 }
 static wb_lv_value i_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    if (n < 1 || a[0].t != WB_LV_TABLE) return wb_lv_nil();
+    /* calling close with no handle is an error, not a nil result */
+    if (n < 1) { wb_lv_error(L, "bad argument #1 to 'close' (FILE* expected, got no value)"); return wb_lv_nil(); }
+    if (a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'close' (FILE* expected)"); return wb_lv_nil(); }
+    if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t != WB_LV_NIL) {
+        wb_lv_value all[3];
+        all[0] = wb_lv_nil();
+        all[1] = wb_lv_str("cannot close standard file");
+        return wb_lv_multi_value(L, all, 2);
+    }
     FILE *f = get_file(L, a[0], 1);
     if (!f) return wb_lv_nil();
     fclose(f);
@@ -1552,15 +1624,18 @@ void wb_lv_register_io(wb_lv *L) {
     { wb_lv_value v; v.t = WB_LV_TABLE; v.as.tab = wb_lv_table_new(L,0,2);
       wb_lv_table_set(L, v.as.tab, wb_lv_str("f"), wb_lv_integer((int64_t)(intptr_t)stdin));
       wb_lv_table_set(L, v.as.tab, wb_lv_str("closed"), wb_lv_bool(0));
-      wb_lv_table_set(L, t, wb_lv_str("stdin"), v); }
+      wb_lv_table_set(L, t, wb_lv_str("stdin"), v);
+      mark_file(L, v, 1); }
     { wb_lv_value v; v.t = WB_LV_TABLE; v.as.tab = wb_lv_table_new(L,0,2);
       wb_lv_table_set(L, v.as.tab, wb_lv_str("f"), wb_lv_integer((int64_t)(intptr_t)stdout));
       wb_lv_table_set(L, v.as.tab, wb_lv_str("closed"), wb_lv_bool(0));
-      wb_lv_table_set(L, t, wb_lv_str("stdout"), v); }
+      wb_lv_table_set(L, t, wb_lv_str("stdout"), v);
+      mark_file(L, v, 1); }
     { wb_lv_value v; v.t = WB_LV_TABLE; v.as.tab = wb_lv_table_new(L,0,2);
       wb_lv_table_set(L, v.as.tab, wb_lv_str("f"), wb_lv_integer((int64_t)(intptr_t)stderr));
       wb_lv_table_set(L, v.as.tab, wb_lv_str("closed"), wb_lv_bool(0));
-      wb_lv_table_set(L, t, wb_lv_str("stderr"), v); }
+      wb_lv_table_set(L, t, wb_lv_str("stderr"), v);
+      mark_file(L, v, 1); }
 #undef I
     wb_lv_value tv; tv.t = WB_LV_TABLE; tv.as.tab = t;
     wb_lv_set_global(L, "io", tv);

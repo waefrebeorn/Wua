@@ -198,6 +198,7 @@ struct wb_lv_table {
      * "thread" -- coroutine.lua asserts on that in its first lines. The flag
      * keeps the internal representation and fixes what Lua sees. */
     int is_thread;
+    int is_userdata;                 /* a file handle: type(v) == "userdata" */
 };
 
 /* --------------------------------------------------------------- parser */

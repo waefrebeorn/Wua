@@ -100,7 +100,8 @@ const char *wb_lv_tostring_intern(wb_lv *L, wb_lv_value v) {
         /* A coroutine handle prints as "thread: 0x...", and a table with a
          * metatable __name prints that name instead of "table" (luaL_tolstring:
          * kind = __name or the type name). strings.lua:250 relies on it. */
-        const char *kind = (v.as.tab && v.as.tab->is_thread) ? "thread" : "table";
+        const char *kind = (v.as.tab && v.as.tab->is_thread) ? "thread"
+                         : (v.as.tab && v.as.tab->is_userdata) ? "userdata" : "table";
         wb_lv_table *mt = v.as.tab ? v.as.tab->meta : NULL;
         if (mt) {
             wb_lv_value nm = wb_lv_table_get(L, mt, wb_lv_str("__name"));
@@ -144,6 +145,7 @@ const char *wb_lv_tostring(wb_lv_value v) {
  * "thread". */
 const char *wb_lv_type_name_of(wb_lv_value v) {
     if (v.t == WB_LV_TABLE && v.as.tab && v.as.tab->is_thread) return "thread";
+    if (v.t == WB_LV_TABLE && v.as.tab && v.as.tab->is_userdata) return "userdata";
     return wb_lv_type_name(v.t);
 }
 
