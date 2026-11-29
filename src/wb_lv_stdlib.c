@@ -1002,32 +1002,109 @@ static wb_lv_value f_write(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     return a[0];
 }
 
-static wb_lv_value f_read(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)ud;
-    FILE *f = get_file(L, (n >= 1) ? a[0] : wb_lv_nil(), 1);
-    if (!f) return wb_lv_nil();
-    const char *fmt = (n >= 2 && a[1].t == WB_LV_STR) ? a[1].as.s : "l";
-    if (fmt[0] == 'n') {   /* read a number */
-        double d;
-        if (fscanf(f, "%lf", &d) == 1) return wb_lv_number(d);
-        return wb_lv_nil();
+/* One read format. Returns 0 when nothing could be read (which stops a
+ * multi-format read, like Lua). */
+static int read_one(wb_lv *L, FILE *f, wb_lv_value spec, wb_lv_value *out) {
+    if (spec.t == WB_LV_INT) {                     /* a byte count */
+        int64_t want = spec.as.i;
+        if (want < 0) { wb_lv_error(L, "bad argument to 'read' (invalid format)"); return 0; }
+        if (want == 0) {
+            int c = fgetc(f);
+            if (c == EOF) { *out = wb_lv_nil(); return 0; }
+            ungetc(c, f);
+            *out = wb_lv_strl(wb_lv_intern(L, "", 0), 0);
+            return 1;
+        }
+        char *buf = (char *)malloc((size_t)want);
+        if (!buf) return 0;
+        size_t got = fread(buf, 1, (size_t)want, f);
+        if (got == 0) { free(buf); *out = wb_lv_nil(); return 0; }
+        const char *in = wb_lv_intern(L, buf, got);
+        free(buf);
+        *out = wb_lv_strl(in, got);
+        return 1;
     }
-    if (fmt[0] == 'a') {   /* read the whole file */
+    if (spec.t != WB_LV_STR) { wb_lv_error(L, "bad argument to 'read' (invalid format)"); return 0; }
+    const char *fmt = spec.as.s;
+    if (fmt[0] == '*') fmt++;
+    if (fmt[0] == 'n') {
+        int c;
+        while ((c = fgetc(f)) != EOF && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) ;
+        if (c == EOF) { *out = wb_lv_nil(); return 0; }
+        char nb[256]; int nc = 0;
+        for (;;) {
+            if (c == ',' || c == EOF) break;
+            if (strchr("0123456789abcdefABCDEFxXpP+.-", c) == NULL) { ungetc(c, f); break; }
+            if (nc < (int)sizeof nb - 1) nb[nc++] = (char)c;
+            c = fgetc(f);
+        }
+        nb[nc] = 0;
+        if (nc == 0) { *out = wb_lv_nil(); return 0; }
+        int isfloat = 0;
+        for (int i = 0; i < nc; i++) {
+            if (nb[i] == '.') { isfloat = 1; break; }
+            if ((nb[i] == 'e' || nb[i] == 'E') && !(i > 1 && (nb[i-1] == 'x' || nb[i-1] == 'X'))) { isfloat = 1; break; }
+            if (nb[i] == 'p' || nb[i] == 'P') { isfloat = 1; break; }
+        }
+        if (!isfloat) {
+            char *e2 = NULL;
+            errno = 0;
+            long long v = strtoll(nb, &e2, 0);
+            if (e2 && *e2 == 0 && errno != ERANGE) { *out = wb_lv_integer((int64_t)v); return 1; }
+            unsigned long long u = strtoull(nb, &e2, 0);
+            if (e2 && *e2 == 0) { *out = wb_lv_integer((int64_t)u); return 1; }
+        }
+        { char *e2 = NULL; double d = strtod(nb, &e2);
+          if (e2 && e2 != nb) { *out = wb_lv_number(d); return 1; } }
+        *out = wb_lv_nil(); return 0;
+    }
+    if (fmt[0] == 'a') {
         char *buf = NULL; size_t len = 0, cap = 0; int c;
         while ((c = fgetc(f)) != EOF) {
             if (len + 1 >= cap) { cap = cap ? cap * 2 : 256; buf = (char *)realloc(buf, cap); }
             buf[len++] = (char)c;
         }
-        wb_lv_value r = wb_lv_str(wb_lv_intern(L, buf ? buf : "", len));
+        *out = wb_lv_strl(wb_lv_intern(L, buf ? buf : "", len), len);
         free(buf);
-        return r;
+        return 1;
     }
-    /* "l" (default) or "L": one line */
-    char buf[4096];
-    if (!fgets(buf, sizeof buf, f)) return wb_lv_nil();
-    size_t l = strlen(buf);
-    if (l && buf[l-1] == '\n') buf[--l] = 0;
-    return wb_lv_strl(wb_lv_intern(L, buf, l), l);
+    /* "l" (drop the newline, default) or "L" (keep it) */
+    {
+        char *buf = NULL; size_t len = 0, cap = 0; int c;
+        while ((c = fgetc(f)) != EOF) {
+            if (len + 1 >= cap) { cap = cap ? cap * 2 : 128; buf = (char *)realloc(buf, cap); }
+            buf[len++] = (char)c;
+            if (c == '\n') break;
+        }
+        if (len == 0) { free(buf); *out = wb_lv_nil(); return 0; }
+        if (fmt[0] != 'L' && buf[len-1] == '\n') len--;
+        *out = wb_lv_strl(wb_lv_intern(L, buf, len), len);
+        free(buf);
+        return 1;
+    }
+}
+
+static wb_lv_value f_read(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    (void)ud;
+    FILE *f = get_file(L, (n >= 1) ? a[0] : wb_lv_nil(), 1);
+    if (!f) return wb_lv_nil();
+    int nfmt = n - 1;
+    if (nfmt < 1) {                        /* no format: one line */
+        wb_lv_value l; wb_lv_value spec = wb_lv_str("l");
+        if (!read_one(L, f, spec, &l)) return wb_lv_nil();
+        return l;
+    }
+    wb_lv_value *out = (wb_lv_value *)malloc((size_t)nfmt * sizeof *out);
+    if (!out) return wb_lv_nil();
+    int got = 0;
+    for (int i = 0; i < nfmt; i++) {
+        if (!read_one(L, f, a[i + 1], &out[got])) break;
+        got++;
+    }
+    if (got == 0) { free(out); return wb_lv_nil(); }
+    wb_lv_value r = wb_lv_multi_value(L, out, got);
+    free(out);
+    return r;
 }
 
 /* f:seek([whence [, offset]]) -- whence is argument 2 and the offset 3, and a
