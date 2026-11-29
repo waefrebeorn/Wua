@@ -137,6 +137,15 @@ static wb_lv_table *env_envtbl(wb_lv *L, env *e) {
     for (env *c = e; c; c = c->parent) {
         wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str("_ENV"));
         if (r.t == WB_LV_TABLE && r.as.tab != L->nil_local) return r.as.tab;
+        /* `local _ENV <const> = 11` then `X = "hi"` is `_ENV.X = "hi"`: the
+         * error names the value's type (attrib.lua:446) */
+        if (r.t != WB_LV_NIL && r.as.tab != L->nil_local) {
+            wb_lv_error(L, "attempt to index a %s value",
+                        r.t == WB_LV_INT || r.t == WB_LV_NUM ? "number"
+                        : r.t == WB_LV_STR ? "string" : r.t == WB_LV_BOOL ? "boolean"
+                        : r.t == WB_LV_FUNCTION || r.t == WB_LV_CFUNCTION ? "function" : "userdata");
+            return L->globals;
+        }
     }
     return L->globals;
 }
