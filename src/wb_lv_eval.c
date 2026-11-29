@@ -60,8 +60,17 @@ void wb_lv_error(wb_lv *L, const char *fmt, ...) {
 
 /* Raise a VALUE, as error(obj) does: Lua returns the original object, not a
  * stringified copy. */
+static void wua_dbg_dump(wb_lv *L, const char *msg) {
+    if (!getenv("WUA_TRACE")) return;
+    fprintf(stderr, "ERROR [%s] at %s:%d\n", msg ? msg : "?", L->chunkname ? L->chunkname : "?", L->curline);
+    for (int i = L->nframes - 1; i >= 0 && i >= L->nframes - 14; i--)
+        fprintf(stderr, "  [%d] %s%s:%u\n", i, L->cframes[i] ? "C " : "Lua ",
+                L->fnames[i] ? L->fnames[i] : "?", (unsigned)L->flines[i]);
+}
+
 void wb_lv_error_value(wb_lv *L, wb_lv_value v) {
     if (!L->has_err) {
+        wua_dbg_dump(L, "value");
         L->has_err = 1;
         L->err_obj = v;
         L->has_err_obj = 1;
@@ -102,11 +111,8 @@ static void env_set(wb_lv *L, env *e, const char *name, wb_lv_value v) { if (L->
  * `do local _ENV = mt; A = 1 end` writes mt.A; the implicit per-call _ENV entry
  * keeps ordinary code talking to the real globals. */
 static wb_lv_table *env_envtbl(wb_lv *L, env *e) {
-    for (env *c = e; c; c = c->parent) {
-        wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str("_ENV"));
-        if (r.t == WB_LV_TABLE && r.as.tab != L->nil_local) return r.as.tab;
-    }
-    return L->globals;
+    (void)L;
+    return (e && e->envtbl) ? e->envtbl : L->globals;
 }
 
 static wb_lv_value env_get(wb_lv *L, env *e, const char *name) { if (L->prof_on) L->prof.envg++;
@@ -156,11 +162,27 @@ static env *new_env(wb_lv *L, env *parent) { if (L->prof_on) L->prof.newenv++;
     e->t = wb_lv_table_new(L, 0, 8);
     e->consts = wb_lv_table_new(L, 0, 4);
     e->parent = parent;
+    e->envtbl = parent ? parent->envtbl : L->globals;   /* inherited _ENV */
     env_push(L, e);                 /* track active scopes for the GC       */
     return e;
 }
+static void env_run_close(wb_lv *L, env *e, int has_err, wb_lv_value errv);   /* fwd */
+
 static void env_pop(wb_lv *L) {
-    if (L->envtop > 0) { L->envtop--; L->envst[L->envtop] = NULL; }
+    if (L->envtop > 0) {
+        env *e = L->envst[--L->envtop];
+        L->envst[L->envtop] = NULL;
+        /* Every scope exit funnels through here, so this is where <close>
+         * variables are closed -- block exit, return, break/goto, per-iteration
+         * loop scopes and frame teardown all get it without extra call sites. */
+        if (e && e->nclose > 0) {
+            int he = L->has_err;
+            wb_lv_value ev = he ? (L->has_err_obj ? L->err_obj : wb_lv_str(L->err)) : wb_lv_nil();
+            L->has_err = 0;
+            env_run_close(L, e, he, ev);
+            if (!L->has_err) L->has_err = he;
+        }
+    }
 }
 
 /* ---------------------------------------------------------- value stack */
@@ -673,11 +695,14 @@ static wb_lv_value eval(wb_lv *L, ex *e, env *en) {
     if (L->prof_on) L->prof.eval++;
     if (!e) return wb_lv_nil();
     if (L->eval_depth >= WB_LV_MAX_EVAL_DEPTH) {
-        wb_lv_error(L, "expression nested too deeply (limit %d)", WB_LV_MAX_EVAL_DEPTH);
+        /* PUC reports a blown C stack simply as "stack overflow"; the parser
+         * keeps "too many syntax levels" for genuinely nested source. */
+        wb_lv_error(L, "stack overflow");
         return wb_lv_nil();
     }
     int save = L->curline;
     L->curline = e->line;
+    if (L->nframes > 0 && L->nframes <= 512) L->flines[L->nframes - 1] = (unsigned short)(e->line > 65535 ? 0 : e->line);
     L->eval_depth++;
     wb_lv_value r = eval_impl(L, e, en);
     L->eval_depth--;
@@ -687,10 +712,40 @@ static wb_lv_value eval(wb_lv *L, ex *e, env *en) {
 
 /* call a function value. Results are copied into an arena buffer and left to
  * the caller; returns the result count. */
+/* Fire debug.sethook (locals.lua:787 records "return <name>" for each return). */
+static void fire_hook(wb_lv *L, int mask_bit, const char *name) {
+    if (L->in_hook || L->hook_fn.t == WB_LV_NIL || !(L->hook_mask & mask_bit)) return;
+    if (L->has_err) return;
+    int fi = L->nframes;
+    if (fi < 512) {
+        L->frames[fi] = NULL; L->cframes[fi] = 1;
+        L->fnames[fi] = name ? name : "?";
+        L->nframes = fi + 1;
+    }
+    L->in_hook = 1;
+    wb_lv_value ev = wb_lv_strl(mask_bit == 1 ? "call" : "return", mask_bit == 1 ? 4 : 6);
+    wb_lv_value *out = NULL;
+    wb_lv_call_value(L, L->hook_fn, &ev, 1, &out);
+    L->in_hook = 0;
+    if (L->nframes > fi) L->nframes = fi;
+}
+
 int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_lv_value **out) {
     *out = NULL;
     if (fn.t == WB_LV_CFUNCTION) {
+        /* C functions occupy a frame too: debug.getinfo(2) inside a __close
+         * handler must report the caller as "pcall" (locals.lua:444). */
+        int fi = L->nframes;
+        if (fi < 512) {
+            L->frames[fi] = NULL;
+            L->cframes[fi] = 1;
+            L->fnames[fi] = L->pending_name ? L->pending_name : "?";
+            L->nframes = fi + 1;
+        }
+        const char *cname = L->pending_name;
         wb_lv_value r = fn.as.cf.f(L, args, nargs, fn.as.cf.ud);
+        if (L->nframes > fi) L->nframes = fi;
+        if (!L->has_err) fire_hook(L, 2, cname);
         if (L->has_err) return 0;
         if (r.t == WB_LV_MULTI && r.as.multi) {
             int n = r.as.multi->n;
@@ -706,6 +761,7 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
     if (fn.t == WB_LV_FUNCTION) {
         int base = L->sp;
         int n = wb_lv_call_lua_results(L, fn.as.fn, args, nargs);
+        if (!L->has_err) fire_hook(L, 2, fn.as.fn->name);
         if (L->has_err) { L->sp = base; return 0; }
         if (n <= 0) { L->sp = base; return 0; }
         wb_lv_value *res = WB_LV_ALLOCN(wb_lv_value, n, L);
@@ -727,6 +783,7 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
             return r;
         }
     }
+    if (getenv("WUA_TRACE")) fprintf(stderr, "CALLNIL fn type=%d at %s:%d\n", (int)fn.t, L->chunkname ? L->chunkname : "?", L->curline);
     wb_lv_error(L, "attempt to call a %s value (line %d)", wb_lv_type_name(fn.t), L->curline);
     return 0;
 }
@@ -786,7 +843,17 @@ wb_lv_value wb_lv_eval_multi(wb_lv *L, ex *e, env *en, wb_lv_value **out, int *n
                 }
             }
         }
+        /* Record the callee's syntactic name so the frame can report it as
+         * debug.getinfo(level).name ("namewhat" = how it was called). */
+        if (e->t == N_CALL) {
+            if (e->e1 && e->e1->t == N_NAME) L->pending_name = e->e1->name;
+            else if (e->e1 && e->e1->t == N_INDEX && e->e1->e2 && e->e1->e2->t == N_STR)
+                L->pending_name = e->e1->e2->str;
+        } else if (e->e1 && e->e1->e2 && e->e1->e2->t == N_STR) {
+            L->pending_name = e->e1->e2->str;      /* method name */
+        }
         int nr = wb_lv_call_value(L, callee, args, na, out);
+        L->pending_name = NULL;
         free(args);
         if (L->has_err) return wb_lv_nil();
         *nout = nr;
@@ -1028,7 +1095,7 @@ int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int narg
 
 static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs) { if (L->prof_on) L->prof.call++;
     if (L->depth >= WB_LV_MAX_CALL) {
-        wb_lv_error(L, "call nesting too deep (limit %d)", WB_LV_MAX_CALL);
+        wb_lv_error(L, "stack overflow");
         return 0;
     }
     L->depth++;
@@ -1038,12 +1105,23 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
     int n = 0;
     wb_lv_value *pending = NULL;       /* malloc'd tail args, freed once bound */
 
+    int frame_base = L->nframes;
     for (;;) {
         L->cur_fn = fn;            /* debug.getinfo / traceback see the real frame */
+        /* Frame stack for debug.getinfo(level): a tail call reuses the frame, so
+         * drop the previous entry before pushing this one. */
+        if (L->nframes > frame_base) L->nframes--;
+        if (L->nframes < 512) {
+            L->cframes[L->nframes] = 0;
+            L->frames[L->nframes] = fn;
+            L->fnames[L->nframes] = L->pending_name ? L->pending_name : fn->name;
+            L->nframes++;
+        }
+        L->pending_name = NULL;
         env *e = new_env(L, fn->defining);
         if (!e) {
             free(pending);
-            L->va = save_va; L->nva = save_nva; L->depth--;
+            L->va = save_va; L->nva = save_nva; L->depth--; L->nframes = frame_base;
             wb_lv_error(L, "out of memory"); return 0;
         }
         /* Lua 5.4 gives every function an _ENV upvalue, captured at creation.
@@ -1057,7 +1135,8 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
               wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str("_ENV"));
               if (r.t == WB_LV_TABLE && r.as.tab != L->nil_local) { gv = r; break; }
           }
-          wb_lv_table_set(L, e->t, wb_lv_str("_ENV"), gv); }
+          wb_lv_table_set(L, e->t, wb_lv_str("_ENV"), gv);
+          e->envtbl = gv.as.tab; }
         for (int i = 0; i < fn->nparams; i++)
             env_set(L, e, fn->params[i], (i < nargs) ? args[i] : wb_lv_nil());
 
@@ -1077,7 +1156,7 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
         if (L->has_err) {
             env_pop(L);
             L->tail = 0; free(L->tail_args); L->tail_args = NULL;
-            L->va = save_va; L->nva = save_nva; L->depth--;
+            L->va = save_va; L->nva = save_nva; L->depth--; L->nframes = frame_base;
             return 0;
         }
 
@@ -1096,19 +1175,23 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
                 wb_lv_value *out = NULL; int r = wb_lv_call_value(L, tfn, ta, tn, &out);
                 free(ta);
                 if (L->has_err) {
-                    L->va = save_va; L->nva = save_nva; L->depth--;
+                    L->va = save_va; L->nva = save_nva; L->depth--; L->nframes = frame_base;
                     return 0;
                 }
                 for (int i = 0; i < r; i++) stk_push(L, out[i]);
                 n = r;
-                L->va = save_va; L->nva = save_nva; L->depth--;
+                L->va = save_va; L->nva = save_nva; L->depth--; L->nframes = frame_base;
                 return n;
             }
         }
 
         n = L->sp - base;
         env_pop(L);                     /* the call frame's scope is done   */
-        L->va = save_va; L->nva = save_nva; L->depth--;
+        L->va = save_va; L->nva = save_nva; L->depth--; L->nframes = frame_base;
+        /* A __close that raised while this frame was being torn down turns a
+         * successful return into an error (locals.lua:419: pcall(foo) must see
+         * the error raised by foo's last <close>). */
+        if (L->has_err) return 0;
         return n;
     }
 }
@@ -1131,6 +1214,128 @@ static int block_has_label(ex *b, const char *label) {
     return 0;
 }
 
+/* ---- to-be-closed variables ------------------------------------------- */
+/* Lua 5.4: a `local x <close>` whose value is a table with __close is closed
+ * when its scope ends -- normally, on return, on goto, or while unwinding an
+ * error (with the error object as the second argument). nil and false are not
+ * closed; any other non-closable value is an error at declaration time. */
+static int closable(wb_lv *L, wb_lv_value v) {
+    if (v.t != WB_LV_TABLE) return 0;
+    wb_lv_table *m = v.as.tab->meta;
+    if (!m) return 0;
+    return wb_lv_table_get(L, m, wb_lv_str("__close")).t != WB_LV_NIL;
+}
+
+static void env_push_close(wb_lv *L, env *e, wb_lv_value v) {
+    if (v.t == WB_LV_NIL || (v.t == WB_LV_BOOL && !v.as.b)) return;
+    if (e->nclose >= e->ccap) {
+        int nc = e->ccap ? e->ccap * 2 : 4;
+        wb_lv_value *nv = (wb_lv_value *)realloc(e->closev, (size_t)nc * sizeof(*nv));
+        if (!nv) return;
+        e->closev = nv; e->ccap = nc;
+    }
+    e->closev[e->nclose++] = v;
+    L->nclose_active++;
+}
+
+static void env_run_close(wb_lv *L, env *e, int has_err, wb_lv_value errv) {
+    
+    while (e && e->nclose > 0) {
+        wb_lv_value v = e->closev[--e->nclose];
+        /* Do NOT re-check closable() here: the metamethod may have been removed
+         * or replaced after the declaration, and that must be an error at close
+         * time, not a silent skip (locals.lua:511). */
+        wb_lv_table *m = (v.t == WB_LV_TABLE) ? v.as.tab->meta : wb_lv_getmetatable(L, v);
+        wb_lv_value h = m ? wb_lv_table_get(L, m, wb_lv_str("__close")) : wb_lv_nil();
+        if (h.t != WB_LV_FUNCTION && h.t != WB_LV_CFUNCTION) {
+            /* The metamethod was removed or replaced after the declaration: the
+             * close itself fails, and that failure replaces the error being
+             * unwound (locals.lua:511 "metamethod 'close'"). */
+            const char *tn = (h.t == WB_LV_NIL) ? "nil"
+                           : (h.t == WB_LV_INT || h.t == WB_LV_NUM) ? "number"
+                           : (h.t == WB_LV_STR) ? "string"
+                           : (h.t == WB_LV_BOOL) ? "boolean" : "table";
+            char b[160];
+            snprintf(b, sizeof b, "attempt to call a %s value (metamethod 'close')", tn);
+            errv = wb_lv_str(wb_lv_intern(L, b, strlen(b)));
+            has_err = 1;
+            continue;
+        }
+        wb_lv_value args[2]; args[0] = v; args[1] = has_err ? errv : wb_lv_nil();
+        wb_lv_value *out = NULL;
+        /* __close may raise, and an error longjmps straight to the enclosing
+         * pcall -- which would skip the remaining __close handlers. Catch it
+         * here, keep it as the error being unwound, and carry on
+         * (locals.lua:395-419 z -> y -> x1 -> x). */
+        int sd = L->depth, sed = L->eval_depth, se = L->envtop, sfr = L->nframes;
+        jmp_buf *jb = wb_lv_push_catch(L);
+        if (!jb) break;
+        if (setjmp(*jb) == 0) {
+            L->has_err = 0; L->has_err_obj = 0;
+            const char *save_pending = L->pending_name;
+        L->pending_name = "close";     /* tracebacks say: in metamethod 'close' */
+        wb_lv_call_value(L, h, args, 2, &out);
+        L->pending_name = save_pending;
+            wb_lv_pop_catch(L);
+        } else {
+            wb_lv_pop_catch(L);
+            L->depth = sd; L->eval_depth = sed; L->nframes = sfr; L->pending_name = NULL;
+            if (L->envtop > se) wb_lv_close_scopes(L, se, 1, L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err)));
+        }
+        if (L->has_err) {
+            L->close_err = 1; L->close_err_line = L->curline;
+            /* the new error replaces the old one and is what the next __close
+             * sees; copy it out of the reused message buffer */
+            errv = L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err));
+            has_err = 1;
+            L->has_err = 0; L->has_err_obj = 0;
+        }
+    }
+    L->nclose_active -= e->nclose; if (L->nclose_active < 0) L->nclose_active = 0;
+    free(e->closev); e->closev = NULL; e->nclose = e->ccap = 0;
+    if (has_err) {
+        L->has_err = 1;
+        if (errv.t != WB_LV_STR) {
+            L->err_obj = errv; L->has_err_obj = 1;
+            snprintf(L->err, sizeof L->err, "%s", wb_lv_tostring_intern(L, errv));
+        } else {
+            L->has_err_obj = 0;
+            snprintf(L->err, sizeof L->err, "%s", errv.as.s ? errv.as.s : "");
+        }
+    }
+}
+
+/* Close (and pop) every scope opened since envbase, innermost first. */
+static void env_close_to(wb_lv *L, env *top, int envbase, int has_err, wb_lv_value errv) {
+    (void)top; (void)has_err; (void)errv;   /* env_pop closes as it unwinds */
+    while (L->envtop > envbase) env_pop(L);
+}
+
+/* Close every scope still open above `envbase`, innermost first. Called while
+ * unwinding a caught error: the longjmp skipped the block executors that would
+ * normally have run their __close handlers. */
+void wb_lv_close_scopes(wb_lv *L, int envbase, int has_err, wb_lv_value errv) {
+    while (L->envtop > envbase) {
+        env *e = L->envst[L->envtop - 1];
+        L->envtop--;                  /* pop first: __close may call functions */
+        L->envst[L->envtop] = NULL;
+        env_run_close(L, e, has_err, errv);
+        /* Thread the error forward: a __close that raised replaces the value the
+         * next handler sees, instead of each one being told the original. */
+        if (L->has_err) {
+            has_err = 1;
+            errv = L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err));
+        }
+    }
+}
+
+/* A tail call drops the caller's frame, which would close its to-be-closed
+ * variables BEFORE the callee runs. Lua therefore does not tail-call out of a
+ * scope that still holds one (locals.lua:333 "not a tail call!"). */
+static int any_close_pending(wb_lv *L) {
+    return L->nclose_active > 0;
+}
+
 wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
     if (L->prof_on) L->prof.exec++;
     *was_return = 0;
@@ -1141,6 +1346,8 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
     switch (e->t) {
     case N_BLOCK: {
         env *be = new_env(L, en);           /* every block gets its own scope */
+        int envbase = L->envtop;            /* scopes opened by redeclarations too */
+        env *cur = be;
         int n = e->nlist;
         for (int i = 0; i < n; i++) {
             int wr = 0;
@@ -1153,10 +1360,17 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
                 * a statement's own temporaries are dead once it finishes, but
                 * a `return` must keep what it pushed -- so the reset below runs
                 * only after the return check. */
-            wb_lv_value r = exec(L, e->list[i], be, &wr);
-            if (wr) { *was_return = 1; L->curline = save; return r; }
+            wb_lv_value r = exec(L, e->list[i], cur, &wr);
+            if (L->shadow_env) { cur = L->shadow_env; L->shadow_env = NULL; }
+            if (wr) { env_close_to(L, cur, envbase, 0, wb_lv_nil()); *was_return = 1; L->curline = save; return r; }
             L->sp = sp0;
-            if (L->has_err) { L->curline = save; return wb_lv_nil(); }
+            if (L->has_err) {
+                /* Unwinding: leave the error in place while the scopes pop, so
+                 * every <close> sees the ORIGINAL error object (error(4) must
+                 * reach the handler as the integer 4, locals.lua:454). */
+                env_close_to(L, cur, envbase, 1, wb_lv_nil());
+                L->curline = save; return wb_lv_nil();
+            }
             if (L->has_goto) {
                 /* A goto whose label is in THIS block jumps; anything else
                  * (a break, or a goto to an outer block) propagates. */
@@ -1168,11 +1382,12 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
                     L->has_goto = 0; L->goto_label = NULL;
                     if (j < n) { i = j; continue; }   /* resume after the label */
                 }
+                env_close_to(L, cur, envbase, 0, wb_lv_nil());
                 L->curline = save;
                 return wb_lv_nil();
             }
         }
-        env_pop(L);
+        env_close_to(L, cur, envbase, 0, wb_lv_nil());
         L->curline = save;
         return wb_lv_nil();
     }
@@ -1197,10 +1412,36 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
         if (L->has_err) { L->curline = save; return wb_lv_nil(); }
         for (int i = 0; i < no && nt < 32; i++) tmp[nt++] = out[i];
         int *attrs = (int *)(intptr_t)e->e3;
+        /* Redeclaring a name that already lives in this scope must shadow it:
+         * create a child scope for the whole statement and let the block adopt
+         * it (a closure made before the redeclaration keeps the old variable). */
+        int clash = 0;
+        for (int i = 0; i < nn && !clash; i++)
+            if (en && wb_lv_table_get(L, en->t, wb_lv_str(e->names[i])).t != WB_LV_NIL) clash = 1;
+        if (clash) {
+            env *ns = new_env(L, en);
+            if (ns) { ns->consts = en->consts; ns->envtbl = en->envtbl; en = ns; L->shadow_env = ns; }
+        }
+        /* `local _ENV = t` redirects every later unresolved name in this scope */
+        for (int i = 0; i < nn; i++)
+            if (!strcmp(e->names[i], "_ENV")) {
+                wb_lv_value ev2 = (i < nt) ? tmp[i] : wb_lv_nil();
+                if (ev2.t == WB_LV_TABLE) en->envtbl = ev2.as.tab;
+            }
         for (int i = 0; i < nn; i++) {
-            env_set(L, en, e->names[i], (i < nt) ? tmp[i] : wb_lv_nil());
+            wb_lv_value lv = (i < nt) ? tmp[i] : wb_lv_nil();
+            env_set(L, en, e->names[i], lv);
             if (attrs && (attrs[i] & 1) && en->consts)
                 wb_lv_table_set(L, en->consts, wb_lv_str(e->names[i]), wb_lv_bool(1));
+            if (attrs && (attrs[i] & 2)) {
+                /* <close>: nil/false are ignored, anything else must be closable */
+                if (lv.t != WB_LV_NIL && !(lv.t == WB_LV_BOOL && !lv.as.b) && !closable(L, lv)) {
+                    wb_lv_error(L, "variable '%s' got a non-closable value", e->names[i]);
+                    L->curline = save;
+                    return wb_lv_nil();
+                }
+                env_push_close(L, en, lv);
+            }
         }
         L->curline = save;
         return wb_lv_nil();
@@ -1465,10 +1706,41 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
         int nv = (int)(intptr_t)e->e4;
         wb_lv_value f, s, ctrl;
         wb_lv_value *out = NULL; int no = 0;
-        wb_lv_eval_multi(L, e->list[nv - 1], en, &out, &no);
+        /* `for k,v in f, s, ctl, close do`: every expression before the last
+         * contributes exactly one value; only the last one expands. Evaluating
+         * just the last made `for k in next, {}, nil, o1` pass the TABLE as the
+         * iterator (locals.lua:374). */
+        for (int i = 0; i < nv - 1; i++) {
+            wb_lv_value v1 = eval(L, e->list[i], en);
+            if (L->has_err) { L->curline = save; return wb_lv_nil(); }
+            if (no < 4) out = out ? out : (wb_lv_value *)WB_LV_ALLOCN(wb_lv_value, 4, L);
+            if (out && no < 4) out[no++] = v1;
+        }
+        {
+            wb_lv_value *o2 = NULL; int n2 = 0;
+            wb_lv_eval_multi(L, e->list[nv - 1], en, &o2, &n2);
+            if (L->has_err) { L->curline = save; return wb_lv_nil(); }
+            for (int k = 0; k < n2 && no < 4; k++) {
+                if (!out) out = (wb_lv_value *)WB_LV_ALLOCN(wb_lv_value, 4, L);
+                if (out) out[no++] = o2[k];
+            }
+        }
         f = (no > 0) ? out[0] : wb_lv_nil();
         s = (no > 1) ? out[1] : wb_lv_nil();
         ctrl = (no > 2) ? out[2] : wb_lv_nil();
+        /* Lua 5.4: the FOURTH value of a generic-for's explist is a to-be-closed
+         * variable, closed when the loop ends (locals.lua:315). */
+        env *ls = new_env(L, en);
+        if (ls && no > 3) {
+            if (out[3].t != WB_LV_NIL && !(out[3].t == WB_LV_BOOL && !out[3].as.b) &&
+                !closable(L, out[3])) {
+                env_pop(L);
+                wb_lv_error(L, "variable '(for state)' got a non-closable value");
+                L->curline = save;
+                return wb_lv_nil();
+            }
+            env_push_close(L, ls, out[3]);
+        }
         while (!L->has_err) {
             wb_lv_value args[2]; args[0] = s; args[1] = ctrl;
             wb_lv_value *res = NULL; int nr = wb_lv_call_value(L, f, args, 2, &res);
@@ -1490,6 +1762,8 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
                 break;
             }
         }
+        if (ls) env_run_close(L, ls, L->has_err != 0, L->has_err_obj ? L->err_obj : wb_lv_str(L->err));
+        if (ls) env_pop(L);
         L->curline = save;
         return wb_lv_nil();
     }
@@ -1508,7 +1782,7 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
          * inside a function frame, becomes a pending tail call so the frame
          * reuses its depth instead of recursing. (depth>0 means we are inside
          * wb_lv_call_lua_results, which consumes the signal.) */
-        if (n == 1 && L->depth > 0 &&
+        if (n == 1 && L->depth > 0 && !any_close_pending(L) &&
             (vals[0]->t == N_CALL || vals[0]->t == N_METHOD)) {
             L->curline = save;
             if (wb_lv_eval_multi_tail(L, vals[0], en)) {

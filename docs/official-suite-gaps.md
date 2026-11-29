@@ -875,3 +875,34 @@ Three divergences, all measured against `locals.lua`:
 - **`function foo() end` on a `<const>` local is now the same compile-time error
   as `foo = ...`** (locals.lua:192-193); the check existed only for the
   assignment form.
+
+## 83-95: to-be-closed variables and the debug surface (locals.lua 148 -> 612)
+
+- `<close>` locals are closed on **every** scope exit because `env_pop` is the single
+  funnel: block exit, return, break/goto, per-iteration loop scopes, frame teardown
+  and error unwinding all close in reverse declaration order.
+- A generic `for k,v in f,s,ctl,close` takes the **fourth** value of its explist as a
+  to-be-closed variable, and every expression before the last contributes exactly one
+  value (evaluating only the last made `for k in next,{},nil,o1` pass a table as the
+  iterator).
+- A `return f()` is **not** a tail call when a to-be-closed variable is live: the
+  frame must survive to close after the callee returns.
+- `__close` may raise; that error replaces the one being unwound and is what the next
+  handler (and the eventual `pcall`) sees. Handlers run inside their own catch because
+  an error longjmps straight to the enclosing `pcall` otherwise.
+- A `__close` that is missing or not callable at close time is an error
+  ("attempt to call a nil/number value (metamethod 'close')"), not a silent skip.
+- `pcall`/`xpcall` treat a pending error raised during frame teardown (no longjmp) as
+  failure, drop the unwound frames *before* the handlers run (so `debug.getinfo(2).name
+  == "pcall"`), and reset the stack budget so a message handler can run after a
+  "stack overflow".
+- Stack exhaustion reports PUC's message, `stack overflow`, not a Wua-specific one.
+- `error(str)` prepends `chunk:line:`; `error(value)` raises the value unchanged.
+- `debug.getinfo(level)` walks a real frame stack (Lua *and* C frames, tail-call aware,
+  with the syntactic call-site name), and `debug.traceback` prints it. A `__close`
+  handler frames itself as `in metamethod 'close'`.
+- `debug.sethook(f, "r")` is implemented for the return event: the hook runs with a
+  synthetic frame named after the function that returned.
+- Divergences left in locals.lua: the section past line ~560 ("tbc inside close
+  methods" / coroutine-yielding closers) still fails; `debug.sethook` does not
+  implement line or call events; tracebacks show one line per frame, not exact ones.

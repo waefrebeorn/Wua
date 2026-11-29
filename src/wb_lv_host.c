@@ -109,7 +109,7 @@ int wb_lv_pcall(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs,
      * longjmp below skips the normal depth-- / env_pop of every frame in
      * between, which would otherwise LEAK +1 depth and a scope per caught
      * error (error-heavy scripts then hit a false 'nesting too deep'). */
-    int sd = L->depth, sed = L->eval_depth, se = L->envtop;
+    int sd = L->depth, sed = L->eval_depth, se = L->envtop, snf = L->nframes;
     jmp_buf *jb = wb_lv_push_catch(L);
     if (!jb) { wb_lv_set_err(L, "out of memory"); return 1; }
     if (setjmp(*jb) == 0) {
@@ -118,8 +118,16 @@ int wb_lv_pcall(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs,
         *nout = nr;
         return 0;
     }
-    L->depth = sd; L->eval_depth = sed; L->envtop = se;   /* unwind state */
-    wb_lv_pop_catch(L);
+    /* Unwinding an error must still close the <close> variables of every scope
+     * the longjmp skipped (locals.lua's error-path checks). */
+    /* Drop the unwound frames BEFORE closing: the function that errored is
+     * gone, so a __close handler must see 'pcall' as its caller
+     * (locals.lua:429 "after error, 'foo' was discarded"). */
+    L->depth = sd; L->eval_depth = sed; L->nframes = snf;
+    L->pending_name = NULL;   /* the call that raised never returned to clear it */
+    if (L->envtop > se)
+        wb_lv_close_scopes(L, se, 1, L->has_err_obj ? L->err_obj : wb_lv_str(L->err));
+    L->envtop = se;   /* unwind state */
     *nout = 0;
     /* Stash the message where the caller can find it. Prefer the raised VALUE
      * (error(obj) raises the object, exactly as in Lua). Otherwise intern the
@@ -433,6 +441,21 @@ static wb_lv_value cfn_collectgarbage(wb_lv *L, wb_lv_value *args, int n, void *
 
 static wb_lv_value cfn_error(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
+    /* A STRING message gains a "chunk:line: " prefix (level > 0, the default);
+     * any other value is raised unchanged (luaB_error / luaG_errormsg). */
+    if (n >= 1 && args[0].t == WB_LV_STR && args[0].as.s) {
+        int64_t level = 1;
+        if (n >= 2 && args[1].t == WB_LV_INT) level = args[1].as.i;
+        else if (n >= 2 && args[1].t == WB_LV_NUM) level = (int64_t)args[1].as.n;
+        if (level > 0) {
+            char buf[768];
+            snprintf(buf, sizeof buf, "%s:%d: %s",
+                     L->chunkname && L->chunkname[0] ? L->chunkname : "?",
+                     L->curline, args[0].as.s);
+            wb_lv_error_value(L, wb_lv_str(wb_lv_intern(L, buf, strlen(buf))));
+            return wb_lv_nil();
+        }
+    }
     /* error(obj) raises the ORIGINAL value; only the message is stringified */
     wb_lv_error_value(L, (n >= 1) ? args[0] : wb_lv_nil());
     return wb_lv_nil();
@@ -441,21 +464,34 @@ static wb_lv_value cfn_error(wb_lv *L, wb_lv_value *args, int n, void *ud) {
 static wb_lv_value cfn_pcall(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     if (n < 1) { wb_lv_error(L, "bad argument #1 to 'pcall' (value expected)"); return wb_lv_nil(); }
-    int sd = L->depth, sed = L->eval_depth, se = L->envtop;
+    int sd = L->depth, sed = L->eval_depth, se = L->envtop, snf = L->nframes;
     jmp_buf *jb = wb_lv_push_catch(L);
     if (!jb) { wb_lv_set_err(L, "out of memory"); return wb_lv_nil(); }
     if (setjmp(*jb) == 0) {
         wb_lv_value *out = NULL;
         int nr = wb_lv_call_value(L, args[0], args + 1, n - 1, &out);
+        /* A __close error raised while the callee's frame was torn down sets
+         * has_err WITHOUT a longjmp, so "success" must also check the flag
+         * (locals.lua:419). */
+        if (!L->has_err) {
+            wb_lv_pop_catch(L);
+            wb_lv_value *all = WB_LV_ALLOCN(wb_lv_value, nr + 1, L);
+            all[0] = wb_lv_bool(1);
+            for (int i = 0; i < nr; i++) all[i + 1] = out[i];
+            return wb_lv_multi_value(L, all, nr + 1);
+        }
         wb_lv_pop_catch(L);
-        if (L->has_err) { L->has_err = 0; L->err[0] = 0; }
-        wb_lv_value *all = WB_LV_ALLOCN(wb_lv_value, nr + 1, L);
-        all[0] = wb_lv_bool(1);
-        for (int i = 0; i < nr; i++) all[i + 1] = out[i];
-        return wb_lv_multi_value(L, all, nr + 1);
+    } else {
+        wb_lv_pop_catch(L);
     }
-    L->depth = sd; L->eval_depth = sed; L->envtop = se;   /* unwind state */
-    wb_lv_pop_catch(L);
+    /* Unwinding an error must still close the <close> variables of every scope
+     * the longjmp skipped (locals.lua's error-path checks). */
+    /* The frames that errored are gone before the handlers run, so a __close
+     * sees 'pcall' (or the chunk) as its caller (locals.lua:429). */
+    L->depth = sd; L->eval_depth = sed; L->nframes = snf; L->pending_name = NULL;
+    if (L->envtop > se)
+        wb_lv_close_scopes(L, se, 1, L->has_err_obj ? L->err_obj : wb_lv_str(L->err));
+    L->envtop = se;   /* unwind state */
     /* Copy the message into the arena BEFORE clearing L->err: wb_lv_str(L->err)
      * aliases the mutable error buffer, and the very next statement zeroes its
      * first byte, so a caught message came back as "\0ttempt to ...". */
@@ -470,30 +506,59 @@ static wb_lv_value cfn_pcall(wb_lv *L, wb_lv_value *args, int n, void *ud) {
 static wb_lv_value cfn_xpcall(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     if (n < 2) { wb_lv_error(L, "bad argument #2 to 'xpcall' (value expected)"); return wb_lv_nil(); }
-    int sd = L->depth, sed = L->eval_depth, se = L->envtop;
+    int sd = L->depth, sed = L->eval_depth, se = L->envtop, snf = L->nframes;
     jmp_buf *jb = wb_lv_push_catch(L);
     if (!jb) { wb_lv_set_err(L, "out of memory"); return wb_lv_nil(); }
     if (setjmp(*jb) == 0) {
         wb_lv_value *out = NULL;
         int nr = wb_lv_call_value(L, args[0], args + 2, n - 2, &out);
+        /* A __close error raised during the callee's teardown sets has_err
+         * without a longjmp: xpcall must report failure, not success. */
+        if (!L->has_err) {
+            wb_lv_pop_catch(L);
+            wb_lv_value *all = WB_LV_ALLOCN(wb_lv_value, nr + 1, L);
+            all[0] = wb_lv_bool(1);
+            for (int i = 0; i < nr; i++) all[i + 1] = out[i];
+            return wb_lv_multi_value(L, all, nr + 1);
+        }
         wb_lv_pop_catch(L);
-        wb_lv_value *all = WB_LV_ALLOCN(wb_lv_value, nr + 1, L);
-        all[0] = wb_lv_bool(1);
-        for (int i = 0; i < nr; i++) all[i + 1] = out[i];
-        return wb_lv_multi_value(L, all, nr + 1);
+    } else {
+        wb_lv_pop_catch(L);
     }
-    L->depth = sd; L->eval_depth = sed; L->envtop = se;   /* unwind state */
-    wb_lv_pop_catch(L);
-    /* Copy the message into the arena BEFORE clearing L->err: wb_lv_str(L->err)
-     * aliases the mutable error buffer, and the very next statement zeroes its
-     * first byte, so a caught message came back as "\0ttempt to ...". */
-    wb_lv_value msg = L->has_err_obj ? L->err_obj
-                     : wb_lv_str(wb_lv_intern(L, L->err[0] ? L->err : "error",
-                                              L->err[0] ? strlen(L->err) : 5));
-    L->has_err = 0; L->err[0] = 0; L->has_err_obj = 0;
-    wb_lv_value hargs[1]; hargs[0] = msg;
-    wb_lv_value h = wb_lv_call(L, args[1], hargs, 1);
-    wb_lv_value all[2]; all[0] = wb_lv_bool(0); all[1] = h;
+    /* The message handler runs while the failing frames are still live, so
+     * debug.traceback can still see them (locals.lua:493). */
+    wb_lv_value msgv = L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err));
+    L->has_err = 0; L->has_err_obj = 0;
+    /* The handler must run in the CALLER's stack budget: the callee died of a
+     * stack overflow, and its depth count would make the handler overflow too
+     * (locals.lua:588 "error handler will create tbc variable ... high in the
+     * stack"). */
+    L->depth = sd; L->eval_depth = sed;
+    wb_lv_value *hout = NULL;
+    jmp_buf *jb2 = wb_lv_push_catch(L);
+    if (jb2 && setjmp(*jb2) == 0) {
+        wb_lv_call_value(L, args[1], &msgv, 1, &hout);
+        wb_lv_pop_catch(L);
+    } else {
+        if (jb2) wb_lv_pop_catch(L);
+        hout = NULL;
+    }
+    if (L->has_err || !hout) {          /* the handler itself failed */
+        msgv = L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err));
+        L->has_err = 0; L->has_err_obj = 0;
+    } else {
+        msgv = hout[0];
+    }
+    L->err[0] = 0;
+    L->depth = sd; L->eval_depth = sed; L->nframes = snf; L->pending_name = NULL;
+    if (L->envtop > se) wb_lv_close_scopes(L, se, 1, msgv);
+    if (L->has_err) {                 /* a __close raised on the way out: it wins */
+        L->has_err = 0;
+        msgv = L->has_err_obj ? L->err_obj : wb_lv_strl(L->err, strlen(L->err));
+    }
+    L->has_err = 0; L->has_err_obj = 0; L->err[0] = 0;
+    L->envtop = se;
+    wb_lv_value all[2]; all[0] = wb_lv_bool(0); all[1] = msgv;
     return wb_lv_multi_value(L, all, 2);
 }
 

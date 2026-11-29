@@ -90,7 +90,31 @@ struct wb_lv {
     wb_lv_value err_obj;
     int curline;                     /* line of the node being executed      */
     const char *chunkname;
-    wb_lv_func *cur_fn;              /* function whose frame is executing     */
+    wb_lv_func *cur_fn;
+    /* Lightweight call stack for debug.getinfo(level) / __close's "name of the
+     * enclosing function". Filled by the Lua-call loop, cleared on frame exit;
+     * C functions (getinfo, pcall, ...) do not push. */
+    wb_lv_func *frames[512];
+    const char *fnames[512];
+    unsigned char cframes[512];     /* 1 = this level is a C function */
+    unsigned short flines[512];     /* last line executed in that frame */
+    int nframes;
+    const char *pending_name;        /* callee name of the call in flight */
+    /* A `local x` that redeclares a name already living in the current scope
+     * table must SHADOW it: a closure made before the redeclaration keeps the
+     * old variable (locals.lua:301 vs 309). N_LOCAL creates the child scope and
+     * leaves it here; the block executor adopts it for the following
+     * statements. */
+    struct env *shadow_env;
+    int nclose_active;              /* <close> variables live in some scope */
+    /* A __close handler raised: tracebacks synthesize the
+     * "in metamethod 'close'" frame from this (the real frame is gone by the
+     * time the message handler runs). */
+    int close_err; int close_err_line;
+    /* debug.sethook: bit 1 = call, 2 = return, 4 = line. Only "return" is
+     * implemented; the hook sees a synthetic frame named after the function that
+     * returned, so debug.getinfo(2).name works inside it. */
+    wb_lv_value hook_fn; int hook_mask; int in_hook;              /* function whose frame is executing     */
     /* operands of the expression being evaluated, for luaG's varinfo suffix
      * ("number has no integer representation (field 'huge')") */
     ex *cur_left, *cur_right; void *cur_env; int err_which;   /* env* */
@@ -222,6 +246,7 @@ void wb_lv_next_tok(parser *P);
 void wb_lv_perr(parser *P, const char *msg);
 
 ex *wb_lv_parse_expr(parser *P);
+void wb_lv_close_scopes(wb_lv *L, int envbase, int has_err, wb_lv_value errv);
 ex *wb_lv_parse_stmt(parser *P);
 ex *wb_lv_parse_block(parser *P, int *matched);
 const char *wb_lv_parse_driver(wb_lv *L, const char *src, pool *pl, ex **out);
@@ -229,7 +254,13 @@ const char *wb_lv_parse_driver(wb_lv *L, const char *src, pool *pl, ex **out);
 /* -------------------------------------------------------------- runtime */
 
 typedef struct env { struct env *parent; wb_lv_table *t; wb_lv_table *consts;
-                     int custom_env;   /* this scope IS the chunk's _ENV table */ } env;
+                     int custom_env;   /* this scope IS the chunk's _ENV table */
+                     /* <close> locals of this scope, in declaration order: the
+                      * scope's exit calls their __close in reverse order */
+                     wb_lv_value *closev; int nclose, ccap;
+                     /* resolved _ENV table for this scope: O(1) name resolution
+                      * instead of walking the chain on every global access */
+                     wb_lv_table *envtbl; } env;
 
 struct wb_lv_func {
     ex *body;                  /* N_BLOCK                                    */

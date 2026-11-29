@@ -1082,8 +1082,25 @@ static wb_lv_value i_tmpfile(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 static wb_lv_value d_traceback(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     const char *msg = (n >= 1 && a[0].t == WB_LV_STR) ? a[0].as.s : "";
-    char buf[1024];
-    snprintf(buf, sizeof buf, "%s\nstack traceback:\n", msg);
+    const char *chunk = (L->chunkname && L->chunkname[0]) ? L->chunkname : "?";
+    char buf[2048]; size_t o = 0;
+    o += (size_t)snprintf(buf + o, sizeof buf - o, "%s\nstack traceback:", msg);
+    int start = (n >= 2 && a[1].t == WB_LV_INT) ? (int)a[1].as.i : 1;
+    if (start < 1) start = 1;
+    for (int lvl = start; lvl < 20 && o < sizeof buf - 96; lvl++) {
+        int idx = L->nframes - 1 - lvl;
+        if (idx < 0) break;
+        const char *nm = L->fnames[idx] ? L->fnames[idx] : "?";
+        if (L->cframes[idx])
+            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t[C]: in function '%s'", nm);
+        else if (!strcmp(nm, "close"))
+            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in metamethod 'close'", chunk, L->curline);
+        else
+            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in function '%s'", chunk, L->curline, nm);
+    }
+    if (L->close_err && o < sizeof buf - 96)
+        o += (size_t)snprintf(buf + o, sizeof buf - o,
+                              "\n\t%s:%d: in metamethod 'close'", chunk, L->close_err_line);
     return wb_lv_str(wb_lv_intern(L, buf, strlen(buf)));
 }
 /* debug.getinfo([thread,] f [, what]) -- level 0 is this C function, level 1 the
@@ -1103,15 +1120,27 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 
     wb_lv_table *t = wb_lv_table_new(L, 0, 16);
     wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = t;
-    if (level > 1 || level < -1) return wb_lv_nil();
 
+    /* Level 1 is the function that called getinfo; level k walks outwards
+     * through the frame stack. Level 0 is getinfo itself (a C function). */
     wb_lv_func *fn = (level == 0) ? NULL : L->cur_fn;
-    if (level == 1 && !fn) return wb_lv_nil();
+    const char *nm = fn ? fn->name : "getinfo";
+    int is_c = (level == 0);
+    if (level >= 1) {
+        /* getinfo's own frame is the innermost one, so level 0 is it and
+         * level 1 is its caller: idx = nframes - 1 - level. */
+        int idx = L->nframes - 1 - (int)level;
+        if (idx < 0 || idx >= L->nframes) return wb_lv_nil();
+        fn = L->frames[idx];
+        is_c = L->cframes[idx] != 0;
+        nm = L->fnames[idx];
+    } else if (level < -1) return wb_lv_nil();
+    if (level == 1 && !fn && !is_c) return wb_lv_nil();
     const char *src = L->chunkname ? L->chunkname : "?";
     if (strchr(what, 'S')) {
         wb_lv_table_set(L, t, wb_lv_str("source"), wb_lv_str(src));
         wb_lv_table_set(L, t, wb_lv_str("short_src"), wb_lv_str(src));
-        wb_lv_table_set(L, t, wb_lv_str("what"), wb_lv_str(fn ? "Lua" : "C"));
+        wb_lv_table_set(L, t, wb_lv_str("what"), wb_lv_str((fn && !is_c) ? "Lua" : "C"));
         wb_lv_table_set(L, t, wb_lv_str("linedefined"),
                         wb_lv_integer(fn && fn->body ? fn->body->line : -1));
         wb_lv_table_set(L, t, wb_lv_str("lastlinedefined"),
@@ -1120,9 +1149,8 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (strchr(what, 'l'))
         wb_lv_table_set(L, t, wb_lv_str("currentline"), wb_lv_integer(fn ? L->curline : -1));
     if (strchr(what, 'n')) {
-        const char *nm = fn ? fn->name : "getinfo";
         wb_lv_table_set(L, t, wb_lv_str("name"), nm ? wb_lv_str(nm) : wb_lv_nil());
-        wb_lv_table_set(L, t, wb_lv_str("namewhat"), wb_lv_str(fn ? "local" : ""));
+        wb_lv_table_set(L, t, wb_lv_str("namewhat"), wb_lv_str(nm ? (fn ? "local" : "") : ""));
     }
     if (strchr(what, 'u')) {
         wb_lv_table_set(L, t, wb_lv_str("nups"), wb_lv_integer(fn ? 1 : 0));
@@ -1140,12 +1168,23 @@ static wb_lv_value d_getlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     return wb_lv_nil();
 }
 static wb_lv_value d_sethook(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)a; (void)n; (void)ud;
+    (void)ud;
+    L->hook_mask = 0;
+    L->hook_fn = wb_lv_nil();
+    if (n >= 1 && (a[0].t == WB_LV_FUNCTION || a[0].t == WB_LV_CFUNCTION)) {
+        L->hook_fn = a[0];
+        if (n >= 2 && a[1].t == WB_LV_STR && a[1].as.s) {
+            const char *m = a[1].as.s;
+            if (strchr(m, 'c')) L->hook_mask |= 1;
+            if (strchr(m, 'r')) L->hook_mask |= 2;
+            if (strchr(m, 'l')) L->hook_mask |= 4;
+        }
+    }
     return wb_lv_nil();
 }
 static wb_lv_value d_gethook(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)a; (void)n; (void)ud;
-    return wb_lv_bool(0);
+    (void)a; (void)n; (void)ud;
+    return (L->hook_fn.t == WB_LV_NIL) ? wb_lv_nil() : L->hook_fn;
 }
 static wb_lv_value d_getmetatable(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
