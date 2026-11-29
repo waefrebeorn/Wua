@@ -132,7 +132,10 @@ wb_lv_value wb_lv_multi_value(wb_lv *L, wb_lv_value *v, int n) {
 static int64_t to_int(wb_lv *L, wb_lv_value v, int *ok) {
     if (v.t == WB_LV_INT) { if (ok) *ok = 1; return v.as.i; }
     if (v.t == WB_LV_NUM) {
-        if (v.as.n >= -9.2233720368547758e18 && v.as.n < 9.2233720368547758e18) {
+        /* A float converts only when it has an EXACT integer value: 1.5 & 1 is
+         * "number has no integer representation" in Lua, not 1. */
+        if (v.as.n >= -9.2233720368547758e18 && v.as.n < 9.2233720368547758e18
+            && v.as.n == floor(v.as.n)) {
             if (ok) *ok = 1; return (int64_t)v.as.n;
         }
     }
@@ -190,11 +193,26 @@ static int coerce_num(wb_lv_value v, wb_lv_value *out) {
 }
 
 wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
-    /* coerce numeric strings, as Lua does */
-    {
+    /* Bitwise operators are integer-only and never coerce strings -- Lua raises
+     * "attempt to perform bitwise operation on a string value" for "0x10"|0,
+     * while arithmetic ("10"+1) does coerce. Coercing up front made Wua answer
+     * 16 where the reference errors. */
+    int is_bitwise = (op == '&' || op == '|' || op == '~' || op == T_SHL || op == T_SHR);
+    if (!is_bitwise) {
         wb_lv_value ca, cb;
         int an = coerce_num(a, &ca), bn = coerce_num(b, &cb);
         if (an && bn) { a = ca; b = cb; }
+    } else {
+        if (a.t == WB_LV_STR || b.t == WB_LV_STR) {
+            wb_lv_value bad = (a.t == WB_LV_STR) ? a : b;
+            const char *ev = arith_event(op);
+            wb_lv_table *m = wb_lv_getmetatable(L, bad);
+            wb_lv_value f = m ? wb_lv_table_get(L, m, wb_lv_str(ev)) : wb_lv_nil();
+            if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) return call_meta(L, f, a, b);
+            wb_lv_error(L, "attempt to perform bitwise operation on a %s value (line %d)",
+                        wb_lv_type_name(bad.t), L->curline);
+            return wb_lv_nil();
+        }
     }
 
     /* metamethods first, when neither operand is a plain number */
@@ -245,11 +263,15 @@ wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
         case '/': return wb_lv_number((double)x / (double)y);
         case T_IDIV:
             if (y == 0) { wb_lv_error(L, "attempt to divide by zero (line %d)", L->curline); return wb_lv_nil(); }
+            /* INT64_MIN / -1 overflows int64 and raises 0xC0000095 on Windows;
+             * Lua wraps and answers INT64_MIN. Same for the % below. */
+            if (y == -1) return wb_lv_integer((int64_t)(0u - (uint64_t)x));
             r = x / y;
             if ((x % y != 0) && ((x < 0) != (y < 0))) r--;
             return wb_lv_integer(r);
         case '%':
             if (y == 0) { wb_lv_error(L, "attempt to perform 'n%%0' (line %d)", L->curline); return wb_lv_nil(); }
+            if (y == -1) return wb_lv_integer(0);
             r = x % y;
             if (r != 0 && ((r < 0) != (y < 0))) r += y;
             return wb_lv_integer(r);
@@ -296,12 +318,28 @@ wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
 
     /* ordering */
     if (a.t == WB_LV_STR && b.t == WB_LV_STR) {
-        int c = strcmp(a.as.s, b.as.s);
+        /* Length-aware compare. strcmp stopped at the first NUL, so
+         * 'alo\0alo' < 'alo\0b' compared 'alo' against 'alo' and answered
+         * false; Lua compares the full byte strings. */
+        size_t nmin = a.slen < b.slen ? a.slen : b.slen;
+        int c = nmin ? memcmp(a.as.s, b.as.s, nmin) : 0;
+        if (c == 0) c = (a.slen < b.slen) ? -1 : (a.slen > b.slen ? 1 : 0);
         switch (op) {
         case '<': return wb_lv_bool(c < 0);
         case '>': return wb_lv_bool(c > 0);
         case T_LE: return wb_lv_bool(c <= 0);
         case T_GE: return wb_lv_bool(c >= 0);
+        }
+    }
+    if (a.t == WB_LV_INT && b.t == WB_LV_INT) {
+        /* integer pairs compare exactly; going through double made
+         * minint < minint+1 false (both round to the same double) */
+        int64_t x = a.as.i, y = b.as.i;
+        switch (op) {
+        case '<': return wb_lv_bool(x < y);
+        case '>': return wb_lv_bool(x > y);
+        case T_LE: return wb_lv_bool(x <= y);
+        case T_GE: return wb_lv_bool(x >= y);
         }
     }
     if ((a.t == WB_LV_INT || a.t == WB_LV_NUM) && (b.t == WB_LV_INT || b.t == WB_LV_NUM)) {

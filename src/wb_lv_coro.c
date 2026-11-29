@@ -181,7 +181,9 @@ static wb_lv_value cfn_resume(wb_lv *L, wb_lv_value *args, int n, void *ud) {
 
     wb_lv_value *out = NULL; int nr = 0;
     if (L->has_err) {
-        wb_lv_value msg = L->has_err_obj ? L->err_obj : wb_lv_str(L->err[0] ? L->err : "error");
+        wb_lv_value msg = L->has_err_obj ? L->err_obj
+                     : wb_lv_str(wb_lv_intern(L, L->err[0] ? L->err : "error",
+                                              L->err[0] ? strlen(L->err) : 5));
         L->has_err = 0; L->err[0] = 0; L->has_err_obj = 0;
         wb_lv_value all[2]; all[0] = wb_lv_bool(0); all[1] = msg;
         return wb_lv_multi_value(L, all, 2);

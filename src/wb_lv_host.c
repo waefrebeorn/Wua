@@ -159,13 +159,17 @@ static wb_lv_value cfn_print(wb_lv *L, wb_lv_value *args, int n, void *ud) {
 }
 
 static wb_lv_value cfn_type(wb_lv *L, wb_lv_value *args, int n, void *ud) {
-    (void)L; (void)ud;
-    return wb_lv_str(wb_lv_type_name(n > 0 ? args[0].t : WB_LV_NIL));
+    (void)ud;
+    /* Lua raises "bad argument #1 to 'type' (value expected)" when called with
+     * no argument -- pcall(type) must be false, not return "nil". */
+    if (n < 1) { wb_lv_error(L, "bad argument #1 to 'type' (value expected)"); return wb_lv_nil(); }
+    return wb_lv_str(wb_lv_type_name(args[0].t));
 }
 
 static wb_lv_value cfn_tostring(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
-    wb_lv_value v = (n > 0) ? args[0] : wb_lv_nil();
+    if (n < 1) { wb_lv_error(L, "bad argument #1 to 'tostring' (value expected)"); return wb_lv_nil(); }
+    wb_lv_value v = args[0];
     wb_lv_table *m = wb_lv_getmetatable(L, v);
     if (m) {
         wb_lv_value f = wb_lv_table_get(L, m, wb_lv_str("__tostring"));
@@ -220,8 +224,11 @@ static wb_lv_value cfn_tonumber(wb_lv *L, wb_lv_value *args, int n, void *ud) {
 static wb_lv_value cfn_assert(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     if (n < 1 || !wb_lv_truthy(args[0])) {
-        wb_lv_value m = (n >= 2) ? args[1] : wb_lv_str("assertion failed!");
-        wb_lv_error(L, "%s", wb_lv_tostring_intern(L, m));
+        /* Lua prefixes an assert failure with "chunk:line:" -- a bare
+         * "assertion failed!" is unusable when a 900-line conformance file
+         * fails one of 400 assertions. */
+        const char *m = (n >= 2) ? wb_lv_tostring_intern(L, args[1]) : "assertion failed!";
+        wb_lv_error(L, "%s:%d: %s", L->chunkname ? L->chunkname : "?", L->curline, m);
         return wb_lv_nil();
     }
     return wb_lv_multi_value(L, args, n);
@@ -263,7 +270,12 @@ static wb_lv_value cfn_pcall(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     }
     L->depth = sd; L->eval_depth = sed; L->envtop = se;   /* unwind state */
     wb_lv_pop_catch(L);
-    wb_lv_value msg = L->has_err_obj ? L->err_obj : wb_lv_str(L->err[0] ? L->err : "error");
+    /* Copy the message into the arena BEFORE clearing L->err: wb_lv_str(L->err)
+     * aliases the mutable error buffer, and the very next statement zeroes its
+     * first byte, so a caught message came back as "\0ttempt to ...". */
+    wb_lv_value msg = L->has_err_obj ? L->err_obj
+                     : wb_lv_str(wb_lv_intern(L, L->err[0] ? L->err : "error",
+                                              L->err[0] ? strlen(L->err) : 5));
     L->has_err = 0; L->err[0] = 0; L->has_err_obj = 0;
     wb_lv_value all[2]; all[0] = wb_lv_bool(0); all[1] = msg;
     return wb_lv_multi_value(L, all, 2);
@@ -286,7 +298,12 @@ static wb_lv_value cfn_xpcall(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     }
     L->depth = sd; L->eval_depth = sed; L->envtop = se;   /* unwind state */
     wb_lv_pop_catch(L);
-    wb_lv_value msg = L->has_err_obj ? L->err_obj : wb_lv_str(L->err[0] ? L->err : "error");
+    /* Copy the message into the arena BEFORE clearing L->err: wb_lv_str(L->err)
+     * aliases the mutable error buffer, and the very next statement zeroes its
+     * first byte, so a caught message came back as "\0ttempt to ...". */
+    wb_lv_value msg = L->has_err_obj ? L->err_obj
+                     : wb_lv_str(wb_lv_intern(L, L->err[0] ? L->err : "error",
+                                              L->err[0] ? strlen(L->err) : 5));
     L->has_err = 0; L->err[0] = 0; L->has_err_obj = 0;
     wb_lv_value hargs[1]; hargs[0] = msg;
     wb_lv_value h = wb_lv_call(L, args[1], hargs, 1);
@@ -409,11 +426,55 @@ static wb_lv_value cfn_getmetatable(wb_lv *L, wb_lv_value *args, int n, void *ud
     return r;
 }
 
+static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud);
+
+/* Search package.path for `name` and return the path that exists, or NULL.
+ * Lua's rule: '?' is replaced by the module name with '.' turned into the
+ * directory separator; ';' separates templates. */
+static char *lv_searchpath(const char *name, const char *path, char *out, size_t cap) {
+    if (!path) return NULL;
+    char mod[512];
+    size_t mi = 0;
+    for (const char *p = name; *p && mi + 1 < sizeof mod; p++)
+        mod[mi++] = (*p == '.') ? '/' : *p;
+    mod[mi] = 0;
+    const char *t = path;
+    while (*t) {
+        const char *semi = strchr(t, ';');
+        size_t tlen = semi ? (size_t)(semi - t) : strlen(t);
+        size_t o = 0;
+        for (size_t i = 0; i < tlen && o + mi + 1 < cap; i++) {
+            if (t[i] == '?') {
+                if (o + mi + 1 >= cap) break;
+                memcpy(out + o, mod, mi); o += mi;
+            } else out[o++] = t[i];
+        }
+        out[o] = 0;
+        FILE *f = fopen(out, "rb");
+        if (f) { fclose(f); return out; }
+        if (!semi) break;
+        t = semi + 1;
+    }
+    return NULL;
+}
+
 static wb_lv_value cfn_require(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     if (n < 1 || args[0].t != WB_LV_STR) { wb_lv_error(L, "bad argument #1 to 'require' (string expected)"); return wb_lv_nil(); }
     const char *name = args[0].as.s;
-    /* preloaded library modules: require returns the standard global table */
+
+    wb_lv_value pkg = wb_lv_get_global(L, "package");
+    wb_lv_value loaded = wb_lv_nil();
+    if (pkg.t == WB_LV_TABLE)
+        loaded = wb_lv_table_get(L, pkg.as.tab, wb_lv_str("loaded"));
+
+    /* 1. already loaded (Lua caches both stdlibs and earlier requires here) */
+    if (loaded.t == WB_LV_TABLE) {
+        wb_lv_value c = wb_lv_table_get(L, loaded.as.tab, wb_lv_str(name));
+        if (c.t != WB_LV_NIL) return c;
+    }
+
+    /* 2. preloaded library modules: require returns the standard global table */
     static const char *mods[] = {"_G", "string", "table", "math", "os", "io",
                                  "coroutine", "utf8", "debug", "package", NULL};
     for (int i = 0; mods[i]; i++) {
@@ -422,6 +483,36 @@ static wb_lv_value cfn_require(wb_lv *L, wb_lv_value *args, int n, void *ud) {
             if (g.t != WB_LV_NIL) return g;
         }
     }
+
+    /* 3. package.path: the real filesystem search Lua does ("bwcoercion" is a
+     * .lua file next to the official tests, not a builtin). */
+    const char *path = "?.lua;?/init.lua";
+    if (pkg.t == WB_LV_TABLE) {
+        wb_lv_value p = wb_lv_table_get(L, pkg.as.tab, wb_lv_str("path"));
+        if (p.t == WB_LV_STR) path = p.as.s;
+    }
+    char found[1024];
+    if (lv_searchpath(name, path, found, sizeof found)) {
+        wb_lv_value fargs[1]; fargs[0] = wb_lv_str(found);
+        wb_lv_value chunk = cfn_loadfile(L, fargs, 1, NULL);
+        if (L->has_err) return wb_lv_nil();
+        if (chunk.t != WB_LV_FUNCTION) {
+            const char *m = (chunk.t == WB_LV_MULTI && chunk.as.multi && chunk.as.multi->n >= 2)
+                            ? wb_lv_tostring_intern(L, chunk.as.multi->v[1])
+                            : "cannot load module";
+            wb_lv_error(L, "error loading module '%s' from file '%s': %s", name, found, m);
+            return wb_lv_nil();
+        }
+        wb_lv_value cargs[2]; cargs[0] = wb_lv_str(name); cargs[1] = wb_lv_str(found);
+        wb_lv_value *out = NULL;
+        int nr = wb_lv_call_value(L, chunk, cargs, 2, &out);
+        if (L->has_err) return wb_lv_nil();
+        wb_lv_value res = (nr >= 1 && out && out[0].t != WB_LV_NIL) ? out[0] : wb_lv_bool(1);
+        if (loaded.t == WB_LV_TABLE)
+            wb_lv_table_set(L, loaded.as.tab, wb_lv_str(name), res);
+        return res;
+    }
+
     wb_lv_error(L, "module '%s' not found", name);
     return wb_lv_nil();
 }
@@ -598,8 +689,17 @@ void wb_lv_register_builtins(wb_lv *L) {
         wb_lv_table_set(L, pkg.as.tab, wb_lv_str("loadlib"), v);
         v.as.cf.f = cfn_pkg_searchpath;
         wb_lv_table_set(L, pkg.as.tab, wb_lv_str("searchpath"), v);
-        wb_lv_table_set(L, pkg.as.tab, wb_lv_str("path"), wb_lv_str("?.lua"));
+        wb_lv_table_set(L, pkg.as.tab, wb_lv_str("path"), wb_lv_str("?.lua;?/init.lua"));
         wb_lv_table_set(L, pkg.as.tab, wb_lv_str("cpath"), wb_lv_str(""));
+        /* The four package fields the manual (and the official test suite) read.
+         * config is the platform description; preload/searchers are the tables
+         * a require implementation consults -- kept empty but present. */
+        wb_lv_table_set(L, pkg.as.tab, wb_lv_str("config"),
+                        wb_lv_str("/\n;\n?\n!\n-\n"));
+        { wb_lv_value pr; pr.t = WB_LV_TABLE; pr.as.tab = wb_lv_table_new(L, 0, 1);
+          wb_lv_table_set(L, pkg.as.tab, wb_lv_str("preload"), pr); }
+        { wb_lv_value sr; sr.t = WB_LV_TABLE; sr.as.tab = wb_lv_table_new(L, 0, 2);
+          wb_lv_table_set(L, pkg.as.tab, wb_lv_str("searchers"), sr); }
         wb_lv_value pv; pv.t = WB_LV_TABLE; pv.as.tab = pkg.as.tab;
         wb_lv_set_global(L, "package", pv);
     }
@@ -610,6 +710,12 @@ void wb_lv_register_builtins(wb_lv *L) {
     /* _G: the globals table, self-referential */
     wb_lv_value g; g.t = WB_LV_TABLE; g.as.tab = L->globals;
     wb_lv_table_set(L, L->globals, wb_lv_str("_G"), g);
+    /* _ENV: Lua 5.4 makes the globals table an upvalue named _ENV, so a chunk can
+     * write _ENV[k] = v. There are no upvalues in this VM yet, so _ENV is bound
+     * as a global holding the globals table itself: _ENV[k] / _ENV.x then behave
+     * exactly as in 5.4 for the default environment (a `local _ENV` redirect is
+     * still not honoured -- see docs/slerm-lua-gaps.md). */
+    wb_lv_table_set(L, L->globals, wb_lv_str("_ENV"), g);
 
     /* dofile / loadfile: load and run a script from the real filesystem.
      * require is registered for real above (a package table + preloaded libs). */

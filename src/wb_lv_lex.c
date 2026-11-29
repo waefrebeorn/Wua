@@ -110,10 +110,14 @@ static void lex_number(parser *P) {
         }
         if (isfloat) { P->cur.type = T_NUM; P->cur.num = acc; }
         else {
-            /* hex without a fraction/exponent is an integer */
-            if (acc >= -9.2233720368547758e18 && acc <= 9.2233720368547758e18) {
-                P->cur.type = T_INT; P->cur.i = (int64_t)acc;
-            } else { P->cur.type = T_NUM; P->cur.num = acc; }
+            /* Hex without a fraction/exponent is an INTEGER, and Lua wraps it
+             * modulo 2^64 rather than falling back to a float: the literal
+             * 0xFFFFFFFFFFFFFFFF is -1, not 1.8e19. Accumulating in a double
+             * lost the top bits and made every such literal a float. */
+            unsigned long long u = 0;
+            for (size_t q = st + 2; q < P->p; q++) u = u * 16u + (unsigned)hexval(s[q]);
+            P->cur.type = T_INT;
+            P->cur.i = (int64_t)u;
         }
         /* Lua: a number immediately followed by a letter or `_` is malformed */
         if (P->p < n && (s[P->p] == '_' || (s[P->p] >= 'a' && s[P->p] <= 'z') ||

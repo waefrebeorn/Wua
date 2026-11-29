@@ -297,10 +297,14 @@ static wb_lv_value m_fmod(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)ud;
     if (n < 2) return wb_lv_nil();
     if (a[0].t == WB_LV_INT && a[1].t == WB_LV_INT) {
-        if (a[1].as.i == 0) { wb_lv_error(L, "attempt to perform 'n%%0'"); return wb_lv_nil(); }
-        int64_t r = a[0].as.i % a[1].as.i;
-        if (r != 0 && ((r < 0) != (a[1].as.i < 0))) r += a[1].as.i;
-        return wb_lv_integer(r);
+        /* Lua 5.4's math.fmod is C fmod, not the floored '%' operator: the
+         * remainder takes the SIGN OF THE DIVIDEND (math.fmod(-7,3) == -1,
+         * while -7 % 3 == 2). The old code applied the floored adjustment
+         * here and answered 2. */
+        int64_t d = a[1].as.i;
+        if (d == 0) { wb_lv_error(L, "bad argument #2 to 'fmod' (zero)"); return wb_lv_nil(); }
+        if (d == -1) return wb_lv_integer(0);      /* INT64_MIN % -1 traps */
+        return wb_lv_integer(a[0].as.i % d);
     }
     return wb_lv_number(fmod(wb_lv_tonumber(a[0], NULL), wb_lv_tonumber(a[1], NULL)));
 }
@@ -326,11 +330,40 @@ static wb_lv_value m_modf(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     out[1] = (d == ip) ? wb_lv_number(0.0) : wb_lv_number(d - ip);
     return wb_lv_multi_value(L, out, 2);
 }
+/* Lua's string->integer rule (luaO_str2num): "3" -> 3, "0x10" -> 16, "3.0" -> 3
+ * (integral float), "3.5" -> no integer. Note "010" is TEN, not C octal, so the
+ * base is chosen explicitly instead of letting strtoll(s, NULL, 0) decide. */
+static int str_to_integer(const char *s, int64_t *out) {
+    char *end = NULL;
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r' || *s == '\f' || *s == '\v') s++;
+    int hex = (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) ||
+              ((s[0] == '-' || s[0] == '+') && s[1] == '0' && (s[2] == 'x' || s[2] == 'X'));
+    errno = 0;
+    long long iv = strtoll(s, &end, hex ? 16 : 10);
+    if (end != s && errno != ERANGE) {
+        while (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r') end++;
+        if (*end == 0) { *out = (int64_t)iv; return 1; }
+    }
+    /* not an integer literal -- accept an integral float ("3.0", "3e2") */
+    errno = 0;
+    double d = strtod(s, &end);
+    if (end == s) return 0;
+    while (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r') end++;
+    if (*end != 0) return 0;
+    if (!(d >= -9.2233720368547758e18 && d < 9.2233720368547758e18)) return 0;
+    if (d != floor(d)) return 0;
+    *out = (int64_t)d;
+    return 1;
+}
+
 static wb_lv_value m_tointeger(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)ud;
     if (n < 1) return wb_lv_nil();
     int ok; int64_t v = wb_lv_tointeger(a[0], &ok);
-    return ok ? wb_lv_integer(v) : wb_lv_nil();
+    if (ok) return wb_lv_integer(v);
+    /* math.tointeger("3") == 3: lua_tointegerx coerces numeric strings */
+    if (a[0].t == WB_LV_STR && str_to_integer(a[0].as.s, &v)) return wb_lv_integer(v);
+    return wb_lv_nil();
 }
 static wb_lv_value m_type(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)ud;
@@ -787,6 +820,17 @@ static wb_lv_value i_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_table_set(L, a[0].as.tab, wb_lv_str("closed"), wb_lv_bool(1));
     return wb_lv_bool(1);
 }
+static wb_lv_value i_flush(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    (void)L; (void)ud;
+    if (n >= 1 && a[0].t == WB_LV_TABLE) {
+        FILE *f = get_file(L, a[0], 0);
+        if (!f) return wb_lv_nil();
+        return fflush(f) == 0 ? wb_lv_bool(1) : wb_lv_nil();
+    }
+    fflush(NULL);                       /* every open output stream */
+    return wb_lv_bool(1);
+}
+
 static wb_lv_value i_type(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 1 || a[0].t != WB_LV_TABLE) return wb_lv_nil();
@@ -1041,6 +1085,11 @@ void wb_lv_register_utf8(wb_lv *L) {
     U("len", u_len); U("char", u_char); U("codepoint", u_codepoint);
     U("offset", u_offset); U("codes", u_codes);
 #undef U
+    /* lutf8lib.c: UTF8PATT "[\0-\x7F\xC2-\xFD][\x80-\xBF]*" -- one whole
+     * UTF-8 sequence. Carries an embedded NUL, so it is set with its length. */
+    static const char utf8patt[] = "[\0-\x7F\xC2-\xFD][\x80-\xBF]*";
+    wb_lv_table_set(L, t, wb_lv_str("charpattern"),
+                    wb_lv_strl(utf8patt, sizeof utf8patt - 1));
     wb_lv_value tv; tv.t = WB_LV_TABLE; tv.as.tab = t;
     wb_lv_set_global(L, "utf8", tv);
 }
@@ -1051,6 +1100,7 @@ void wb_lv_register_io(wb_lv *L) {
     wb_lv_table_set(L, t, wb_lv_str(name), v); }
     I("write", i_write); I("read", i_read); I("open", i_open); I("lines", i_lines);
     I("input", i_input); I("output", i_output); I("close", i_close);
+    I("flush", i_flush);
     I("type", i_type); I("popen", i_popen); I("tmpfile", i_tmpfile);
     { wb_lv_value v; v.t = WB_LV_TABLE; v.as.tab = wb_lv_table_new(L,0,2);
       wb_lv_table_set(L, v.as.tab, wb_lv_str("f"), wb_lv_integer((int64_t)(intptr_t)stdin));

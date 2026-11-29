@@ -4,7 +4,8 @@
 # GC dependency: one arena, one string interner, one hash table.
 #
 # Target: Lua 5.4 language parity + the base/string/table/math libraries.
-# Not implemented: coroutines, utf8, debug, string.pack, the C API.
+# Not implemented yet: upvalue _ENV redirection, string.dump, the C API
+# (see docs/official-suite-gaps.md for the measured list).
 #
 # Build:   make
 # Test:    make test          (two gates: core + script)
@@ -55,6 +56,13 @@ test-script: $(SCRIPT)
 	./$(SCRIPT)
 
 test: test-core test-script
+
+# PUC Lua's OWN suite (33 files) diffed against lua54ref.exe. Needs the suite on
+# disk: curl -O https://www.lua.org/tests/lua-5.4.8-tests.tar.gz && tar xzf ...
+# Absolute parity gate for the language, where the fuzzers only cover the
+# domains they generate.
+official:
+	python3 tests/official_suite.py
 
 # differential fuzzer vs the reference interpreter (needs python3 + lua54ref)
 fuzz:

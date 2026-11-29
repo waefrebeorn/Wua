@@ -7,3 +7,6 @@ __pycache__/
 *.pyc
 src/*.d
 *.d
+
+# PUC Lua official suite (make official) -- download, do not vendor
+lua-5.4.8-tests/

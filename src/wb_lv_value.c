@@ -297,7 +297,7 @@ int wb_lv_table_next(wb_lv_table *t, wb_lv_value *k, wb_lv_value *v) {
 wb_lv_table *wb_lv_getmetatable(wb_lv *L, wb_lv_value v) {
     (void)L;
     if (v.t == WB_LV_TABLE) return v.as.tab->meta;
-    if (v.t == WB_LV_STR) return NULL;   /* the string metatable is per-state */
+    if (v.t == WB_LV_STR) return L->string_meta;   /* per-state, set in register_string */
     return NULL;
 }
 

@@ -1,0 +1,111 @@
+# Official Lua 5.4 suite — measured gaps
+
+Gate: `make official` (`tests/official_suite.py`), which builds `wf` from `src/`
+against the same nine files the library ships and diffs every file against the
+real `lua54ref.exe` (Lua 5.4.8, PUC-Rio).
+
+Suite: `lua-5.4.8-tests` from <https://www.lua.org/tests/> — 33 files.
+
+Conditions for the numbers below: Windows 11, gcc 16.1.0 (MinGW/UCRT),
+`-O1`, `wf` linked with `-Wl,--stack,33554432`, 60 s per file, cwd = the suite
+directory, measured 2026-11-29.
+
+## Score
+
+```
+parity: 4/27 files pass under both (6 excluded: the reference fails them too)
+```
+
+The six excluded files (`all.lua`, `attrib.lua`, `big.lua`, `files.lua`,
+`main.lua`, plus one more) need PUC's private C test library `T` or the real
+`lua` binary's option parsing; they fail under the reference here too, so they
+say nothing about Wua.
+
+## Where each file first diverges
+
+| file | first divergence | class |
+|---|---|---|
+| bitwise.lua | `attempt to 'band' a string with a string` | string metatable `__band` dispatch on binary ops |
+| calls.lua | `calls.lua:140` | tail-call semantics |
+| closure.lua | TIMEOUT | infinite loop, upvalue/_ENV area |
+| constructs.lua | `constructs.lua:166` | operator/construct gap |
+| coroutine.lua | `coroutine.lua:11` | no `thread` type: `coroutine.running()` cannot return `(co, ismain)` |
+| cstack.lua | `expression nested too deeply (limit 200)` | parser depth cap too low / C-stack driven |
+| db.lua | `db.lua:33` | `debug` library surface (`getlocal`, `setlocal`, uservalues) |
+| errors.lua | `errors.lua:54` | error message text and position prefixes |
+| events.lua | `events.lua:15` | `local _ENV` redirection (no upvalues) |
+| gc.lua | `gc.lua:15` | `collectgarbage` is a stub: no `__gc`, no weak tables |
+| gengc.lua | `gengc.lua:122` | generations: `incremental`/`generational` modes |
+| goto.lua | `goto.lua:8` | `load` must return `nil, msg` for malformed code |
+| literals.lua | `literals.lua:9` | `load` returning a chunk that runs (`assert(load(x), "")()`) |
+| locals.lua | `locals.lua:75` | `debug` upvalue API |
+| math.lua | `math.lua:188` | float formatting / `%a` and integer edge cases |
+| nextvar.lua | `nextvar.lua:260` | `next` over `_G` (order + `find`) |
+| pm.lua | `pm.lua:148` | pattern matcher corner cases (`%f`, balanced, captures) |
+| sort.lua | `sort.lua:16` | error text from the sort comparator |
+| strings.lua | `strings.lua:51` | `string.format` / `%q`, `%a` |
+| tpack.lua | `invalid format option 'X'` | `string.pack` alignment options (`X`, `x`, `!`, `c`) |
+| utf8.lua | `utf8.lua:99` | `utf8.len` must return `nil, errpos` on invalid input |
+| vararg.lua | `bad argument #3 to 'unpack'` | `table.unpack` index normalization |
+| verybig.lua | `cannot open file` | needs the suite's generated fixture |
+
+## Fixed in this pass (all verified against the reference)
+
+Each of these was found by the suite or by the stdlib surface probe, and each
+moved a file's first divergence later (or removed it):
+
+1. **`math.fmod` used floored semantics.** `math.fmod(-7,3)` answered `2`;
+   Lua's is C `fmod`, sign of the dividend, so `-1`. Integer `/` and `%` with
+   `y == -1` also overflowed int64 (`0xC0000095` on Windows) — now wrap.
+2. **`math.tointeger("3")` returned nil.** Strings are coerced like
+   `lua_tointegerx`; `"010"` stays ten, not C octal.
+3. **Bitwise ops coerced strings.** `"0x10" | 0` evaluated to 16; Lua raises.
+   Arithmetic still coerces (`"10"+1 == 11`), so the coercion is now applied to
+   non-bitwise operators only.
+4. **Caught error messages began with a NUL.** `pcall` handed out a string
+   pointing into the mutable `L->err` buffer and then zeroed `err[0]`; the
+   message is now interned before the buffer is cleared.
+5. **`assert` reported no position.** Now `chunk:line: message`, which is what
+   made the suite's failures locatable in the first place.
+6. **`getmetatable("")` returned nil.** The string metatable existed but was
+   never reachable, so `bwcoercion.lua` — and every `smt.__band`-style
+   metamethod — was dead. `bwcoercion.lua` now passes.
+7. **String ordering used `strcmp`.** `'alo\0alo' < 'alo\0b'` was false; the
+   compare is now length-aware (`memcmp` over `min(len)` then length).
+8. **Integer comparison went through `double`.** `minint < minint+1` was false;
+   int64 pairs now compare exactly.
+9. **Hex literals above 2^63 became floats.** `0xFFFFFFFFFFFFFFFF` must be `-1`;
+   the hex path now accumulates in `unsigned long long` and wraps.
+10. **Missing stdlib entries**: `utf8.charpattern`, `io.flush`, `package.config`,
+    `package.preload`, `package.searchers`, `_ENV` bound to the globals table,
+    and a real `require` that searches `package.path` (this is what let
+    `bwcoercion.lua` load at all).
+11. **`type()`/`tostring()` with no argument returned values** instead of raising
+    `bad argument #1 ... (value expected)`.
+12. **Default C stack overflowed.** One C frame per Lua call means the default
+    Windows 1–2 MB stack dies on `calls.lua`; the runner links with 32 MB.
+
+## The ranking that follows
+
+Biggest lever first, because each unblocks several files at once:
+
+1. **A `thread` type** (`coroutine.running`, status strings, resume/close) —
+   coroutine.lua, and the events/gc areas that assume it.
+2. **Real upvalues** — `_ENV` redirection (events.lua), `debug.getupvalue` /
+   `setupvalue` (locals.lua, db.lua), closures (closure.lua's hang).
+3. **`debug` library** over that frame model — db.lua, locals.lua, cstack.lua.
+4. **`string.format` `%q`/`%a` and `string.pack` alignment** — strings.lua,
+   math.lua, tpack.lua. Contained, no VM change.
+5. **`load` returning `nil, err` on syntax errors** — goto.lua, literals.lua.
+6. **Pattern matcher corner cases** — pm.lua.
+7. **GC**: weak tables and `__gc` — gc.lua, gengc.lua. Largest single change;
+   last.
+
+## Reproducing
+
+```bash
+curl -O https://www.lua.org/tests/lua-5.4.8-tests.tar.gz
+tar xzf lua-5.4.8-tests.tar.gz          # next to the repo, or set WUA_LUA_TESTS
+make official                            # all 33 files
+python3 tests/official_suite.py strings pm   # named files only
+```
