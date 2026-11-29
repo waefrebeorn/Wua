@@ -1241,7 +1241,10 @@ int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int narg
     int save_line = L->curline;
     if (fn->src) { L->chunkname = fn->src; L->curline = fn->defline; }
     int save_ll = L->hook_lastline;
-    L->hook_lastline = -1;                 /* a new function starts un-traced */
+    /* a new function starts un-traced -- but NOT while a hook is running: the
+     * hook is itself a Lua function, and resetting on its entry/exit made the
+     * next traced line fire twice (db.lua's trace comparisons) */
+    if (!L->in_hook) L->hook_lastline = -1;
     int r = call_lua_results_inner(L, fn, args, nargs);
     /* the implicit return is attributed to the function's last line (PUC's
      * RETURN instruction); the line hook sees it before the call returns */
