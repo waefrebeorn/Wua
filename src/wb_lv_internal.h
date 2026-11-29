@@ -86,6 +86,7 @@ struct wb_lv {
     struct istr **buckets; size_t nbuckets;
     wb_lv_table *globals;
     wb_lv_table *string_meta;        /* metatable for the string type        */
+    wb_lv_table *type_meta[8];       /* per-TYPE metatables (debug.setmetatable) */
     wb_lv_table *nil_local;          /* sentinel standing for a local whose value is nil */
     char err[512]; int has_err;
     int has_err_obj;                /* error() raised a value, not a string */

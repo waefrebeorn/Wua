@@ -381,7 +381,12 @@ int wb_lv_table_next(wb_lv_table *t, wb_lv_value *k, wb_lv_value *v) {
 wb_lv_table *wb_lv_getmetatable(wb_lv *L, wb_lv_value v) {
     (void)L;
     if (v.t == WB_LV_TABLE) return v.as.tab->meta;
-    if (v.t == WB_LV_STR) return L->string_meta;   /* per-state, set in register_string */
+    if (v.t == WB_LV_STR) return L->type_meta[WB_LV_STR] ? L->type_meta[WB_LV_STR] : L->string_meta;
+    /* every other basic type can carry one too (debug.setmetatable(10, mt)) */
+    if (v.t < 8) {
+        int ti = (v.t == WB_LV_NUM) ? WB_LV_INT : (int)v.t;
+        if (L->type_meta[ti]) return L->type_meta[ti];
+    }
     return NULL;
 }
 

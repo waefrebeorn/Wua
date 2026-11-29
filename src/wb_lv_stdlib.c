@@ -1394,8 +1394,18 @@ static wb_lv_value d_getmetatable(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 }
 static wb_lv_value d_setmetatable(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    if (n >= 2 && a[0].t == WB_LV_TABLE) {
-        wb_lv_setmetatable(L, a[0].as.tab, (a[1].t == WB_LV_TABLE) ? a[1].as.tab : NULL);
+    if (n >= 2) {
+        if (a[0].t == WB_LV_TABLE) {
+            wb_lv_setmetatable(L, a[0].as.tab, (a[1].t == WB_LV_TABLE) ? a[1].as.tab : NULL);
+        } else if ((int)a[0].t < 8) {
+            /* debug.setmetatable works for ANY value: it sets the metatable of
+             * that value's TYPE (events.lua:454 sets one for numbers) */
+            /* numbers are ONE type to Lua: a metatable set on an integer also
+             * governs floats (#3.45 after debug.setmetatable(10, mt)) */
+            int ti = (a[0].t == WB_LV_NUM) ? WB_LV_INT : (int)a[0].t;
+            L->type_meta[ti] = (a[1].t == WB_LV_TABLE) ? a[1].as.tab : NULL;
+            if (a[0].t == WB_LV_STR) L->string_meta = L->type_meta[ti];
+        }
     }
     return (n >= 1) ? a[0] : wb_lv_nil();
 }

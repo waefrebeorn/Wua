@@ -625,6 +625,16 @@ wb_lv_value wb_lv_len_value(wb_lv *L, wb_lv_value v) {
         }
         return wb_lv_integer((int64_t)wb_lv_table_len(v.as.tab));
     }
+    /* a type metatable's __len applies to any value (#3.45 with a number
+     * metatable is events.lua:458) */
+    {
+        wb_lv_table *m = wb_lv_getmetatable(L, v);
+        wb_lv_value f = m ? wb_lv_table_get(L, m, wb_lv_str("__len")) : wb_lv_nil();
+        if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) {
+            wb_lv_value two[2]; two[0] = v; two[1] = v;
+            return wb_lv_call(L, f, two, 2);
+        }
+    }
     wb_lv_error(L, "attempt to get length of a %s value (line %d)", wb_lv_type_name(v.t), L->curline);
     return wb_lv_nil();
 }
@@ -642,6 +652,16 @@ int wb_lv_len(wb_lv *L, wb_lv_value v, size_t *out) {
         }
         *out = wb_lv_table_len(v.as.tab);
         return 1;
+    }
+    {   /* a type metatable's __len applies to any value */
+        wb_lv_table *m = wb_lv_getmetatable(L, v);
+        wb_lv_value f = m ? wb_lv_table_get(L, m, wb_lv_str("__len")) : wb_lv_nil();
+        if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) {
+            wb_lv_value two[2]; two[0] = v; two[1] = v;
+            wb_lv_value r = wb_lv_call(L, f, two, 2);
+            *out = (size_t)wb_lv_tonumber(r, NULL);
+            return 1;
+        }
     }
     wb_lv_error(L, "attempt to get length of a %s value (line %d)", wb_lv_type_name(v.t), L->curline);
     return 0;
