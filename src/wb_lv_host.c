@@ -234,14 +234,57 @@ static wb_lv_value cfn_assert(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     return wb_lv_multi_value(L, args, n);
 }
 
+/* collectgarbage([opt [, arg]]) -- the option set Lua 5.4 documents. The mode
+ * calls RETURN THE PREVIOUS MODE name, which gc.lua checks four times in its
+ * first block; answering 0 made every one of those asserts fail. */
 static wb_lv_value cfn_collectgarbage(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     const char *opt = (n >= 1 && args[0].t == WB_LV_STR) ? args[0].as.s : "collect";
     if (!strcmp(opt, "count")) return wb_lv_number((double)wb_lv_gc_count(L));
-    if (!strcmp(opt, "collect") || !strcmp(opt, "step")) { wb_lv_gc_collect(L); return wb_lv_integer(1); }
-    if (!strcmp(opt, "stop") || !strcmp(opt, "restart")) return wb_lv_integer(0);
-    if (!strcmp(opt, "isrunning")) return wb_lv_bool(1);
-    if (!strcmp(opt, "incremental")) return wb_lv_integer(0);
+    if (!strcmp(opt, "isrunning")) return wb_lv_bool(L->gc_disabled ? 0 : 1);
+    if (!strcmp(opt, "stop"))    { L->gc_disabled = 1; return wb_lv_integer(0); }
+    if (!strcmp(opt, "restart")) { L->gc_disabled = 0; L->gc_threshold = 0; return wb_lv_integer(0); }
+    if (!strcmp(opt, "incremental") || !strcmp(opt, "generational")) {
+        int want = (opt[0] == 'g');
+        int was = L->gc_mode;
+        L->gc_mode = want;
+        /* Wua has one mark/sweep cycle with no generational split, so both modes
+         * behave the same; the mode is reported so scripts that branch on it
+         * follow the branch they asked for. */
+        return wb_lv_str(wb_lv_intern(L, was ? "generational" : "incremental",
+                                     was ? 12 : 11));
+    }
+    if (!strcmp(opt, "collect")) { wb_lv_gc_collect(L); return wb_lv_integer(0); }
+    if (!strcmp(opt, "step")) {
+        int64_t want = (n >= 2) ? wb_lv_tointeger(args[1], NULL) : 0;
+        /* step(n) with n == 0 means "do at least one step": scripts rely on it
+         * to force a cycle (gengc.lua clears an all-weak table that way), so it
+         * runs a full collection instead of doing nothing. */
+        if (want == 0) {
+            L->gc_step_pending = 0;
+            L->gc_step_active = 0;
+            wb_lv_gc_collect(L);
+            return wb_lv_bool(1);
+        }
+        if (!L->gc_step_active) {
+            /* A cycle is sized in fixed work units. Sizing it from
+             * collectgarbage("count") looked natural but Wua's live estimate is
+             * ~500x Lua's number for the same program (the arena keeps table
+             * capacity, not just reachable payload), which made a 20000-unit
+             * step take three iterations where Lua takes one. */
+            L->gc_step_pending = 100;
+            L->gc_step_active = 1;
+        }
+        if (want < 0) want = 0;
+        if ((size_t)want >= L->gc_step_pending) {
+            L->gc_step_pending = 0;
+            L->gc_step_active = 0;
+            wb_lv_gc_collect(L);
+            return wb_lv_bool(1);          /* the cycle finished with this step */
+        }
+        L->gc_step_pending -= (size_t)want;
+        return wb_lv_bool(0);              /* more steps needed */
+    }
     return wb_lv_integer(0);
 }
 

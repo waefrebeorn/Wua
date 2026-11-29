@@ -112,6 +112,19 @@ struct wb_lv {
     size_t gc_threshold;                   /* arena_bytes at which to collect      */
     int    gc_disabled;                    /* collectgarbage("stop")               */
     int    gc_running;                     /* a collection is in progress          */
+    int    gc_mode;                        /* 0 = incremental, 1 = generational    */
+    /* Live-set accounting for collectgarbage("count"). The arena is freed
+     * wholesale at state teardown, so "bytes ever paid to the allocator" only
+     * ever grew -- gc.lua asserts count DROPS after a collection cycle. */
+    size_t gc_live_bytes;                  /* live set measured by the last sweep  */
+    size_t gc_arena_at_collect;            /* arena_bytes when that sweep ran      */
+    int    gc_live_valid;
+    /* Incremental-step accounting for collectgarbage("step", n). Wua's collector
+     * is a full mark/sweep, so a "step" queues the work and completes the cycle
+     * when the requested amount covers it -- enough for scripts that measure how
+     * many steps a cycle takes (gc.lua's dosteps). */
+    size_t gc_step_pending;
+    int    gc_step_active;
 
     /* optional counters; enabled when WB_LV_PROF is set (printed at free) */
     int prof_on;                              /* 1 when WB_LV_PROF set      */

@@ -1295,7 +1295,14 @@ static void gcmark(gctx *g, wb_lv_value v) {
 }
 
 size_t wb_lv_gc_count(wb_lv *L) {
-    return L ? (L->arena_bytes / 1024) : 0;   /* KB, as Lua's 'count' */
+    if (!L) return 0;
+    if (!L->gc_live_valid) return L->arena_bytes / 1024;   /* nothing swept yet */
+    /* Live set from the last sweep plus everything allocated since: it rises as
+     * a program allocates and falls when a cycle reclaims, which is what Lua's
+     * 'count' does and what gc.lua's dosteps() asserts. */
+    size_t since = (L->arena_bytes > L->gc_arena_at_collect)
+                 ? L->arena_bytes - L->gc_arena_at_collect : 0;
+    return (L->gc_live_bytes + since) / 1024;
 }
 
 /* Weak-table support for the collector. "Dead this cycle" means a collectable
@@ -1355,6 +1362,21 @@ void wb_lv_gc_collect(wb_lv *L) {
             if (!(weak & GC_WEAK_K)) gcmark(&g, kv->k);
             if (!(weak & GC_WEAK_V)) gcmark(&g, kv->v);
         }
+    }
+
+    /* Live-set estimate for collectgarbage("count"): every table the mark phase
+     * reached, with its entry array. Tables are the only heap objects the arena
+     * holds besides strings, so this tracks a script's real footprint closely
+     * enough for the "count drops after a cycle" contract. */
+    {
+        size_t live = 0;
+        for (int i = 0; i < g.wn; i++) {
+            wb_lv_table *t = g.wk[i];
+            live += sizeof(wb_lv_table) + t->cap * sizeof(wb_lv_kv);
+        }
+        L->gc_live_bytes = live;
+        L->gc_arena_at_collect = L->arena_bytes;
+        L->gc_live_valid = 1;
     }
 
     /* Drop the entries whose weak side did not survive this cycle. Runs before

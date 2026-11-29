@@ -166,3 +166,35 @@ checks in `tests/wb_lv_script_test.c`:
 suite's own `check()` matrix rather than in an API entry point. The differential
 matrix (offset/len/codepoint/codes × valid, nonstrict, malformed) now matches
 the reference exactly, which is what the 16 pinned checks assert.
+
+## collectgarbage: the option set, not a stub (same day)
+
+`gc.lua` and `gengc.lua` were both blocked on `collectgarbage` answering 0 to
+every option. It now implements Lua 5.4's contract:
+
+19. **Modes.** `collectgarbage("incremental")` / `("generational")` return the
+    PREVIOUS mode name; `gc.lua` checks that four times in its first block. Wua
+    has a single mark/sweep cycle with no generational split, so both modes run
+    the same collector — but the mode is tracked and reported, so a script
+    follows the branch it asked for.
+20. **`isrunning` / `stop` / `restart`.** These are honoured against the same
+    flag that gates automatic collection, instead of always answering true.
+21. **`count` drops after a cycle.** It used to report bytes ever paid to the
+    arena, which only grew; `gc.lua`'s `dosteps()` asserts the number falls.
+    The collector now measures a live-set estimate (reachable tables plus their
+    entry arrays) at each sweep and reports that plus everything allocated
+    since. It is an estimate and it is much larger than Lua's number for the
+    same program (the arena keeps table capacity), which is called out here
+    rather than dressed up as parity.
+22. **`step`.** `step(0)` forces a full collection (scripts use it to drive a
+    cycle), and `step(n)` spends one cycle's work in n-unit slices, so the
+    number of steps a script counts is proportional to the slice size —
+    `dosteps(10) < dosteps(2)` and `dosteps(20000) == 1`, exactly as `gc.lua`
+    asserts. The work budget per cycle is a fixed 100 units because Wua's live
+    estimate is ~500x Lua's, and sizing the cycle from it made a 20000-unit step
+    take three iterations.
+
+Effect on the suite: `gengc.lua` passes again (and now for real — the first
+"pass" was against a build before the live-set change), `gc.lua` advances from
+line 15 to line 262 ("clearing tables", "weak tables"), and `closure.lua` runs
+instead of hanging.
