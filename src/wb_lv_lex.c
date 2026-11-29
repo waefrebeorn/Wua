@@ -230,10 +230,16 @@ static int lex_quoted(parser *P, char q) {
         case '\\': sb_put(&b, '\\'); break;
         case '"': sb_put(&b, '"'); break;
         case '\'': sb_put(&b, '\''); break;
-        case '\n': sb_put(&b, '\n'); P->line++; break;
+        /* a REAL line break after the backslash is a continuation: it counts
+         * as a source line (and is stored as '\n') */
+        case '\n':
+            sb_put(&b, '\n');
+            if (P->p < n && s[P->p] == '\r') P->p++;   /* \n\r is one break */
+            P->line++;
+            break;
         case '\r':
             sb_put(&b, '\n');
-            if (P->p < n && s[P->p] == '\n') P->p++;
+            if (P->p < n && s[P->p] == '\n') P->p++;   /* \r\n is one break */
             P->line++;
             break;
         case 'x': {
@@ -404,7 +410,9 @@ void wb_lv_next_tok(parser *P) {
             long lvl = -1;
             if (P->p < n && s[P->p] == '[') lvl = longbracket(s, n, P->p);
             if (lvl >= 0) { if (skip_long(P, lvl) != 0) { P->cur.type = T_EOF; return; } }
-            else { while (P->p < n && s[P->p] != '\n') P->p++; }
+            /* a short comment ends at ANY line break: \n, \r, \r\n or \n\r
+             * (literals.lua's line-end program uses \r alone) */
+            else { while (P->p < n && s[P->p] != '\n' && s[P->p] != '\r') P->p++; }
             continue;
         }
         break;
