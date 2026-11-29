@@ -110,7 +110,8 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method);
  * enclosing block (forward labels resolve when the scope closes). Scopes are
  * function-local (labels do not cross functions). */
 
-static void p_label(parser *P, const char *name) {
+static void p_label(parser *P, const char *name, int line) {
+    (void)line;
     if (P->nlabel >= P->clabel) {
         int nc = P->clabel ? P->clabel * 2 : 8;
         P->label = (const char **)realloc(P->label, (size_t)nc * sizeof(char *));
@@ -126,9 +127,11 @@ static void p_goto(parser *P, const char *name) {
         P->gotol = (const char **)realloc(P->gotol, (size_t)nc * sizeof(char *));
         P->gdep  = (int *)realloc(P->gdep,   (size_t)nc * sizeof(int));
         P->gres  = (int *)realloc(P->gres,   (size_t)nc * sizeof(int));
+        P->gline = (int *)realloc(P->gline,  (size_t)nc * sizeof(int));
         P->cgoto = nc;
     }
     P->gotol[P->ngoto] = name; P->gdep[P->ngoto] = P->depth; P->gres[P->ngoto] = 0;
+    P->gline[P->ngoto] = P->cur.line;
     for (int i = 0; i < P->nlabel; i++)       /* backward: enclosing/current */
         if (P->ldep[i] <= P->depth && strcmp(P->label[i], name) == 0) {
             P->gres[P->ngoto] = 1; break;
@@ -145,8 +148,9 @@ static void p_validate_gotos(parser *P) {     /* resolve forward labels, err */
             }
         if (!P->gres[i]) {
             char msg[200];
-            snprintf(msg, sizeof msg, "no visible label '%s' for <goto>", P->gotol[i]);
-            perr_here(P, msg);
+            snprintf(msg, sizeof msg, "no visible label '%s' for <goto> at line %d",
+                     P->gotol[i], P->gline ? P->gline[i] : 0);
+            wb_lv_perr(P, msg);      /* PUC reports "at line", not "near" */
         }
     }
     P->nlabel = P->ngoto = 0;
@@ -490,7 +494,11 @@ static ex *parse_stmt(parser *P) {
 
     case T_BREAK:
         wb_lv_next_tok(P);
-        if (P->loop_depth == 0) perr_here(P, "break outside loop");
+        if (P->loop_depth == 0) {
+            char bm[80];
+            snprintf(bm, sizeof bm, "break outside loop at line %d", P->cur.line);
+            wb_lv_perr(P, bm);
+        }
         s->t = N_BREAK;
         return s;
 
@@ -506,7 +514,7 @@ static ex *parse_stmt(parser *P) {
         wb_lv_next_tok(P);
         if (!tok_is(P, T_NAME)) { perr_here(P, "label name expected"); return s; }
         s->t = N_LABEL; s->label = P->cur.str;
-        p_label(P, s->label);
+        p_label(P, s->label, s->line);
         wb_lv_next_tok(P);
         expect(P, T_DBCOLON, "'::' expected");
         return s;
@@ -826,6 +834,7 @@ const char *wb_lv_parse_driver_n(wb_lv *L, const char *src, size_t len, pool *pl
     free(P.label); free(P.ldep); free(P.gotol); free(P.gdep); free(P.gres);
     free(P.cname); free(P.cdep); free(P.cflag);
     free(P.lit); free(P.litlen);
+    free(P.lblk); free(P.lline); free(P.gline); free(P.bstack);
     if (P.err || L->has_err) {
         if (!L->err[0]) snprintf(L->err, sizeof L->err, "parse error");
         return L->err;

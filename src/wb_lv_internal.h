@@ -226,8 +226,9 @@ typedef struct {
     int loop_depth;                /* enclosing loop count (break validity)  */
     /* parse-time label/goto validation (Lua requires break/goto targets to
      * exist at compile time; scoped per function via nfunc nesting) */
-    const char **label; int *ldep; int nlabel, clabel;   /* ::name:: declared */
-    const char **gotol; int *gdep; int *gres;  int ngoto, cgoto; /* goto name */
+    const char **label; int *ldep; int *lblk; int *lline; int nlabel, clabel;
+    const char **gotol; int *gdep; int *gres; int *gline; int ngoto, cgoto;
+    int *bstack; int nbstack, cbstack;           /* open block ids           */
     int nfunc;                                   /* function-body nesting     */
     /* <const>/<close> tracking, so `local x <const> = 1; x = 2` is a COMPILE
      * error (constructs.lua) instead of a runtime miss. Newest declaration wins,
