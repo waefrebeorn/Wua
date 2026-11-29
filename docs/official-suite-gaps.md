@@ -2103,3 +2103,19 @@ still returns true and io.type says "file" -- the handle survives collection. So
 failing close is on a handle whose fopen produced NOTHING (0), and the earlier
 600-handle section is where to look next, not the mark phase.
 
+## 166: sweep hygiene -- the suite runner now refuses a dirty corpus
+
+The sweep after today's fixes reported 32 rows, one of them `dbr.lua`: an
+instrumented copy of db.lua I had left in the corpus directory was picked up by
+`for f in *.lua`. An earlier probe had already deleted the real `big.lua` the same
+way (item 144). Two runs of measurement were silently wrong because of it.
+
+suite.sh now counts the .lua files first and refuses to run unless there are exactly
+33, naming the reason. Verified: with one stray file present it exits 1 with
+
+    suite.sh: expected the 33 corpus files, found 34 ...
+
+The corpus is back to its 33 files, the runner is committed as docs/suite.sh, and
+the corrected sweep is 21 PASS / 31 runnable (all.lua and main.lua are drivers) --
+the same set as before today's work, with heavy and verybig still passing.
+
