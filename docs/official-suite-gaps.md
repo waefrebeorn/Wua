@@ -432,3 +432,17 @@ nextvar.lua 8 -> 456.
     `table.remove` in a row returned nil. The length now ignores dead slots.
 
 nextvar.lua: 456 -> 488.
+
+
+## The table library and proxies
+
+36. **`table.insert/remove/sort/concat/unpack` ignored metamethods.** Lua 5.3+
+    requires these to work on a proxy with `__index`, `__newindex` and `__len` —
+    nextvar.lua builds one (`setmetatable({}, {__len=..., __index=t,
+    __newindex=t})`) and runs the whole table library through it. Wua went
+    straight to the raw hash, so every operation hit the empty proxy instead of
+    the backing table. The library now uses `tgeti`/`tseti`/`tlen` helpers that
+    dispatch through the metamethods when a metatable is present and take the raw
+    path otherwise.
+
+nextvar.lua: 488 -> 519 through the proxy section.

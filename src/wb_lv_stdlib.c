@@ -19,6 +19,34 @@ static int64_t check_int(wb_lv *L, wb_lv_value v, const char *who, int n) {
     return i;
 }
 
+/* Table-library access that honours metamethods, as Lua 5.3+ requires: a proxy
+ * with __index/__newindex/__len must behave for table.insert/remove/sort/concat.
+ * The raw paths are still used when the table has no metatable, which is the
+ * common case. */
+static int has_meta_t(wb_lv_table *t) { return t && t->meta; }
+
+static wb_lv_value tgeti(wb_lv *L, wb_lv_table *t, int64_t i) {
+    wb_lv_value k; k.t = WB_LV_INT; k.as.i = i;
+    if (!has_meta_t(t)) return wb_lv_table_get(L, t, k);
+    wb_lv_value tv; tv.t = WB_LV_TABLE; tv.as.tab = t;
+    return wb_lv_index(L, tv, k);
+}
+
+static void tseti(wb_lv *L, wb_lv_table *t, int64_t i, wb_lv_value v) {
+    wb_lv_value k; k.t = WB_LV_INT; k.as.i = i;
+    if (!has_meta_t(t)) { wb_lv_table_set(L, t, k, v); return; }
+    wb_lv_value tv; tv.t = WB_LV_TABLE; tv.as.tab = t;
+    wb_lv_setindex(L, tv, k, v);
+}
+
+static int64_t tlen(wb_lv *L, wb_lv_value tv) {
+    if (tv.t != WB_LV_TABLE) return 0;
+    if (!has_meta_t(tv.as.tab)) return (int64_t)wb_lv_table_len(tv.as.tab);
+    size_t n = 0;
+    if (wb_lv_len(L, tv, &n)) return (int64_t)n;
+    return (int64_t)wb_lv_table_len(tv.as.tab);
+}
+
 static wb_lv_value t_insert(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 2 || a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'insert' (table expected)"); return wb_lv_nil(); }
@@ -31,21 +59,15 @@ static wb_lv_value t_insert(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         wb_lv_error(L, "wrong number of arguments to 'insert'");
         return wb_lv_nil();
     }
-    size_t len = wb_lv_table_len(t);
+    int64_t len = tlen(L, a[0]);
     if (n == 2) {
-        wb_lv_value k; k.t = WB_LV_INT; k.as.i = (int64_t)len + 1;
-        wb_lv_table_set(L, t, k, a[1]);
+        tseti(L, t, len + 1, a[1]);
     } else {
         int64_t pos = check_int(L, a[1], "insert", 2);
-        if (pos < 1 || pos > (int64_t)len + 1) { wb_lv_error(L, "bad argument #2 to 'insert' (position out of bounds)"); return wb_lv_nil(); }
-        for (int64_t i = (int64_t)len; i >= pos; i--) {
-            wb_lv_value k; k.t = WB_LV_INT; k.as.i = i;
-            wb_lv_value v = wb_lv_table_get(L, t, k);
-            k.as.i = i + 1;
-            wb_lv_table_set(L, t, k, v);
-        }
-        wb_lv_value k; k.t = WB_LV_INT; k.as.i = pos;
-        wb_lv_table_set(L, t, k, a[2]);
+        if (pos < 1 || pos > len + 1) { wb_lv_error(L, "bad argument #2 to 'insert' (position out of bounds)"); return wb_lv_nil(); }
+        for (int64_t i = len; i >= pos; i--)
+            tseti(L, t, i + 1, tgeti(L, t, i));
+        tseti(L, t, pos, a[2]);
     }
     return wb_lv_nil();
 }
@@ -54,7 +76,7 @@ static wb_lv_value t_remove(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 1 || a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'remove' (table expected)"); return wb_lv_nil(); }
     wb_lv_table *t = a[0].as.tab;
-    size_t len = wb_lv_table_len(t);
+    int64_t len = tlen(L, a[0]);
     /* luaL_optinteger: the position defaults to #t, and an explicit position is
      * VALIDATED (not clamped). With #t == 0 the default position is 0, so
      * table.remove({[0]="ban"}) removes index 0 -- nextvar.lua:456 checks it. */
@@ -69,17 +91,10 @@ static wb_lv_value t_remove(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     /* luaB/tremove deletes the entry at the FINAL position, not at #t: with
      * pos == #t + 1 the shift loop never runs, so nothing is removed
      * (nextvar.lua:474 checks table.remove(a, #a+1) leaves a[#a] intact). */
-    wb_lv_value k; k.t = WB_LV_INT; k.as.i = pos;
-    wb_lv_value v = wb_lv_table_get(L, t, k);
+    wb_lv_value v = tgeti(L, t, pos);
     int64_t p = pos;
-    for (; p < (int64_t)len; p++) {
-        wb_lv_value k2; k2.t = WB_LV_INT; k2.as.i = p + 1;
-        wb_lv_value v2 = wb_lv_table_get(L, t, k2);
-        k2.as.i = p;
-        wb_lv_table_set(L, t, k2, v2);
-    }
-    wb_lv_value k3; k3.t = WB_LV_INT; k3.as.i = p;
-    wb_lv_table_set(L, t, k3, wb_lv_nil());
+    for (; p < len; p++) tseti(L, t, p, tgeti(L, t, p + 1));
+    tseti(L, t, p, wb_lv_nil());
     return v;
 }
 
@@ -88,11 +103,10 @@ static wb_lv_value t_concat(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (n < 1 || a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'concat' (table expected)"); return wb_lv_nil(); }
     const char *sep = (n >= 2 && a[1].t == WB_LV_STR) ? a[1].as.s : "";
     int64_t i = (n >= 3) ? check_int(L, a[2], "concat", 3) : 1;
-    int64_t j = (n >= 4) ? check_int(L, a[3], "concat", 4) : (int64_t)wb_lv_table_len(a[0].as.tab);
+    int64_t j = (n >= 4) ? check_int(L, a[3], "concat", 4) : tlen(L, a[0]);
     char *buf = NULL; size_t len = 0, cap = 0;
     for (int64_t k = i; k <= j; k++) {
-        wb_lv_value key; key.t = WB_LV_INT; key.as.i = k;
-        wb_lv_value v = wb_lv_table_get(L, a[0].as.tab, key);
+        wb_lv_value v = tgeti(L, a[0].as.tab, k);
         if (v.t != WB_LV_STR && v.t != WB_LV_INT && v.t != WB_LV_NUM) {
             free(buf);
             wb_lv_error(L, "invalid value (at index %lld) in table for 'concat'", (long long)k);
@@ -118,7 +132,7 @@ static wb_lv_value t_unpack(wb_lv *L, wb_lv_value *a, int n, void *ud) {
      * that as the default rather than raising "number expected". */
     int64_t i = (n >= 2 && a[1].t != WB_LV_NIL) ? check_int(L, a[1], "unpack", 2) : 1;
     int64_t j = (n >= 3 && a[2].t != WB_LV_NIL) ? check_int(L, a[2], "unpack", 3)
-                                                : (int64_t)wb_lv_table_len(a[0].as.tab);
+                                                : tlen(L, a[0]);
     /* Compute the span in unsigned arithmetic: j - i + 1 overflows int64 for
      * unpack(t, 0, math.maxinteger) or unpack(t, math.mininteger, math.maxinteger),
      * and the wrapped negative count made Wua return no values where Lua raises
@@ -128,10 +142,7 @@ static wb_lv_value t_unpack(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (span >= 4096u) { wb_lv_error(L, "too many results to unpack"); return wb_lv_nil(); }
     int cnt = (int)span + 1;
     wb_lv_value *out = WB_LV_ALLOCN(wb_lv_value, cnt, L);
-    for (int k = 0; k < cnt; k++) {
-        wb_lv_value key; key.t = WB_LV_INT; key.as.i = i + k;
-        out[k] = wb_lv_table_get(L, a[0].as.tab, key);
-    }
+    for (int k = 0; k < cnt; k++) out[k] = tgeti(L, a[0].as.tab, i + k);
     return wb_lv_multi_value(L, out, cnt);
 }
 
@@ -196,19 +207,13 @@ static wb_lv_value t_sort(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 1 || a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'sort' (table expected)"); return wb_lv_nil(); }
     wb_lv_table *t = a[0].as.tab;
-    size_t len = wb_lv_table_len(t);
+    int64_t len = tlen(L, a[0]);
     if (len < 2) return wb_lv_nil();
-    wb_lv_value *arr = WB_LV_ALLOCN(wb_lv_value, len, L);
-    for (size_t i = 0; i < len; i++) {
-        wb_lv_value k; k.t = WB_LV_INT; k.as.i = (int64_t)i + 1;
-        arr[i] = wb_lv_table_get(L, t, k);
-    }
+    wb_lv_value *arr = WB_LV_ALLOCN(wb_lv_value, (size_t)len, L);
+    for (int64_t i = 0; i < len; i++) arr[i] = tgeti(L, t, i + 1);
     wb_lv_value cmp = (n >= 2) ? a[1] : wb_lv_nil();
     quicksort(L, arr, 0, (int)len - 1, cmp);
-    for (size_t i = 0; i < len; i++) {
-        wb_lv_value k; k.t = WB_LV_INT; k.as.i = (int64_t)i + 1;
-        wb_lv_table_set(L, t, k, arr[i]);
-    }
+    for (int64_t i = 0; i < len; i++) tseti(L, t, i + 1, arr[i]);
     return wb_lv_nil();
 }
 
