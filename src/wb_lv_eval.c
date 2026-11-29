@@ -1549,6 +1549,11 @@ static void env_push_close(wb_lv *L, env *e, wb_lv_value v) {
 }
 
 static void env_run_close(wb_lv *L, env *e, int has_err, wb_lv_value errv) {
+    /* A close-unwind is not an error: the handler is told nil, not the marker
+     * that is unwinding the fiber (coroutine.lua:191 asserts err == nil). Done
+     * here, not in the caller: the handler is reached through more than one
+     * unwind path and only this one sees them all. */
+    if (has_err && wb_lv_is_close_marker(errv)) { has_err = 0; errv = wb_lv_nil(); }
     
     while (e && e->nclose > 0) {
         wb_lv_value v = e->closev[--e->nclose];
@@ -1629,7 +1634,14 @@ void wb_lv_close_scopes(wb_lv *L, int envbase, int has_err, wb_lv_value errv) {
         env *e = L->envst[L->envtop - 1];
         L->envtop--;                  /* pop first: __close may call functions */
         L->envst[L->envtop] = NULL;
-        env_run_close(L, e, has_err, errv);
+        /* A close-unwind is not an error: the handler sees nil, not the marker
+         * that is unwinding the fiber (coroutine.lua:191 asserts err == nil). */
+        int hseen = has_err;
+        wb_lv_value seen = errv;
+        if (hseen && wb_lv_is_close_marker(seen)) {
+            hseen = 0; seen = wb_lv_nil();
+        }
+        env_run_close(L, e, hseen, seen);
         /* Thread the error forward: a __close that raised replaces the value the
          * next handler sees, instead of each one being told the original. */
         if (L->has_err) {

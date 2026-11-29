@@ -48,8 +48,19 @@ typedef struct wb_lv_coro {
     int njmp, nframes, envtop;      /* catches and scopes live on this stack */
     wb_lv_value *va; int nva;
     int has_err; int has_err_obj; wb_lv_value err_obj;
+    int closing;                     /* close() is resuming this fiber to run
+                                      * its to-be-closed variables            */
     char err[512];
 } wb_lv_coro;
+
+/* The value error(coroutine.close) raises INSIDE a fiber to unwind it. An
+ * integer, not a table: it compares by value and cannot be collected, so
+ * recognising it never depends on an address staying valid. */
+static void co_raise_close(wb_lv *L) {
+    wb_lv_value v = wb_lv_strl(wb_lv_intern(L, WB_LV_CLOSE_MARK_STR, WB_LV_CLOSE_MARK_LEN),
+                               WB_LV_CLOSE_MARK_LEN);
+    wb_lv_error_value(L, v);
+}
 
 /* ------------------------------------------------------------------ state */
 
@@ -111,7 +122,12 @@ static void __stdcall coro_entry(void *param) {
             wb_lv_value *out = NULL; int nr = 0;
             if (co->fn.t == WB_LV_FUNCTION || co->fn.t == WB_LV_CFUNCTION)
                 nr = wb_lv_call_value(L, co->fn, co->args, co->nargs, &out);
-            if (L->has_err) {
+            if (L->has_err && L->has_err_obj && wb_lv_is_close_marker(L->err_obj)) {
+                /* close() unwound it: the to-be-closed variables ran, and this
+                 * is not an error to report. */
+                L->has_err = 0; L->has_err_obj = 0; L->err[0] = 0;
+                nr = 0; out = NULL;
+            } else if (L->has_err) {
                 /* The body raised: hand the error to resume() instead of
                  * longjmp-ing into the resumer's stack (different fiber). */
                 co->has_err = 1;
@@ -149,6 +165,14 @@ static wb_lv_value cfn_yield(wb_lv *L, wb_lv_value *args, int n, void *ud) {
 #ifdef WB_LV_FIBERS
     SwitchToFiber(co->resumer_fiber);
 #endif
+    if (co->closing) {
+        /* close() resumed this fiber only to run its pending to-be-closed
+         * variables (item 127). Raising here unwinds every enclosing scope, so
+         * each <close> runs, and coro_entry recognises the marker as a clean
+         * death. */
+        co_raise_close(L);
+        return wb_lv_nil();
+    }
     /* resumed again: the new arguments are ours */
     free(co->rets);
     co->rets = (wb_lv_value *)malloc((size_t)(co->nargs ? co->nargs : 1) * sizeof(*co->rets));
@@ -211,11 +235,19 @@ static wb_lv_value cfn_resume(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     wb_lv_value co_errv = co->err_obj;
     char co_errmsg[512]; memcpy(co_errmsg, co->err, sizeof co_errmsg);
     co_save(co, L);
+    /* co_save copies the RESUMER's flags over the coroutine's, so the body's
+     * error has to be put back: close() on a coroutine that died raising reports
+     * it (coroutine.lua:184 expects (false, 100) after the resume already
+     * returned it), and a second close is then true because close clears it. */
+    co->has_err = co_err; co->has_err_obj = co_err_obj; co->err_obj = co_errv;
+    memcpy(co->err, co_errmsg, sizeof co_errmsg);
     current = prev;
     if (prev) co_restore(prev, L);
 
     if (co_err) {
-        co->has_err = 0; co->has_err_obj = 0; co->err[0] = 0;
+        /* The error stays in the coroutine: coroutine.lua:184 closes a body
+         * that died raising 100 and expects (false, 100) even though the resume
+         * already reported it. close() clears it, so a second close is true. */
         wb_lv_value msg = co_err_obj ? co_errv
                          : wb_lv_str(wb_lv_intern(L, co_errmsg[0] ? co_errmsg : "error",
                                                   co_errmsg[0] ? strlen(co_errmsg) : 5));
@@ -331,6 +363,14 @@ static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         wb_lv_error(L, "bad argument #1 to 'close' (coroutine expected)");
         return wb_lv_nil();
     }
+    if (co == current) {
+        /* Closing the coroutine that is running -- including one of its own
+         * __close handlers trying to close it again -- RAISES: coroutine.lua:173
+         * expects the outer close to come back with "running coroutine", which
+         * only happens if this attempt is an error and not a return value. */
+        wb_lv_error(L, "cannot close a running coroutine");
+        return wb_lv_nil();
+    }
     if (co->state == CO_RUNNING || co->state == CO_NORMAL) {
         /* coroutine.close returns false + a message for a coroutine that cannot
          * be closed; only the MAIN thread case raises (coroutine.lua:173 reads
@@ -341,8 +381,64 @@ static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
                                                   : "cannot close a running coroutine");
         return wb_lv_multi_value(L, out, 2);
     }
+    if (co->state == CO_DEAD && co->has_err) {
+        int eo = co->has_err_obj; wb_lv_value ev = co->err_obj;
+        char em[512]; memcpy(em, co->err, sizeof em);
+        co->has_err = 0; co->has_err_obj = 0; co->err[0] = 0;
+        wb_lv_value msg = eo ? ev
+                         : wb_lv_str(wb_lv_intern(L, em[0] ? em : "error", em[0] ? strlen(em) : 5));
+        wb_lv_value out[2]; out[0] = wb_lv_bool(0); out[1] = msg;
+        return wb_lv_multi_value(L, out, 2);
+    }
+    if (!co->started || co->state == CO_DEAD) {
+        co->state = CO_DEAD;               /* nothing to unwind */
+        return wb_lv_bool(1);
+    }
+#ifdef WB_LV_FIBERS
+    /* Resume the suspended fiber once with `closing` set: cfn_yield raises the
+     * close marker there, everything it still has pending is unwound and its
+     * to-be-closed variables run. A __close that raises makes close return
+     * false + that error (coroutine.lua, cstack.lua's 1000-deep close chain). */
+    co->closing = 1;
+    co->args = NULL; co->nargs = 0;
+    co->resumer = current;
+    co->resumer_fiber = current ? current->fiber : main_fiber;
+    co->state = CO_RUNNING;
+    wb_lv_coro *prev = current;
+    if (prev) { co_save(prev, L); prev->state = CO_NORMAL; }
+    current = co;
+    co_restore(co, L);
+
+    SwitchToFiber(co->fiber);
+
+    current = co->resumer;
+    if (current) current->state = CO_RUNNING;
+    int co_err = co->has_err; int co_err_obj = co->has_err_obj;
+    wb_lv_value co_errv = co->err_obj;
+    char co_errmsg[512]; memcpy(co_errmsg, co->err, sizeof co_errmsg);
+    co_save(co, L);
+    current = prev;
+    if (prev) co_restore(prev, L);
+    co->state = CO_DEAD;
+    if (co_err && wb_lv_is_close_marker(co_errv)) {
+        /* The unwind marker reached the closer instead of coro_entry: the close
+         * itself succeeded (every <close> ran), so say so. */
+        co->has_err = 0; co->has_err_obj = 0; co->err[0] = 0;
+        return wb_lv_bool(1);
+    }
+    if (co_err) {
+        co->has_err = 0; co->has_err_obj = 0; co->err[0] = 0;
+        wb_lv_value msg = co_err_obj ? co_errv
+                         : wb_lv_str(wb_lv_intern(L, co_errmsg[0] ? co_errmsg : "error",
+                                                  co_errmsg[0] ? strlen(co_errmsg) : 5));
+        wb_lv_value out[2]; out[0] = wb_lv_bool(0); out[1] = msg;
+        return wb_lv_multi_value(L, out, 2);
+    }
+    return wb_lv_bool(1);
+#else
     co->state = CO_DEAD;
     return wb_lv_bool(1);
+#endif
 }
 
 /* wrap: a function that resumes and raises on error */

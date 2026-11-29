@@ -281,6 +281,23 @@ void wb_lv_perr(parser *P, const char *msg);
 
 ex *wb_lv_parse_expr(parser *P);
 void wb_lv_perr_near(parser *P, const char *msg, const char *text, size_t len);
+/* The value error() raises inside a fiber to unwind it for coroutine.close.
+ * An integer, not a table: it compares by value and cannot be collected. A
+ * __close handler must NOT see it as "the error that closed me" -- Lua's close
+ * is not an error (coroutine.lua:191 asserts err == nil). */
+/* A string, not an integer: the value has to survive being handed through
+ * frames and interned without changing type. Numbers were converted to WB_LV_NUM
+ * and lost their exact value, so the marker check missed and __close handlers
+ * received it as "the error". */
+#define WB_LV_CLOSE_MARK_STR "\1wua-close"
+#define WB_LV_CLOSE_MARK_LEN 11
+static inline int wb_lv_is_close_marker(wb_lv_value v) {
+    if (v.t != WB_LV_STR || !v.as.s) return 0;
+    /* the interned copy may carry its terminator in the length: accept both */
+    if (v.slen != WB_LV_CLOSE_MARK_LEN && v.slen != WB_LV_CLOSE_MARK_LEN + 1) return 0;
+    return memcmp(v.as.s, WB_LV_CLOSE_MARK_STR, WB_LV_CLOSE_MARK_LEN) == 0;
+}
+
 void wb_lv_close_scopes(wb_lv *L, int envbase, int has_err, wb_lv_value errv);
 const char *wb_lv_parse_driver_n(wb_lv *L, const char *src, size_t len, pool *pl, ex **out);
 ex *wb_lv_parse_stmt(parser *P);

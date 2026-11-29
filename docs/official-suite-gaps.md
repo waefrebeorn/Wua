@@ -1576,3 +1576,39 @@ probe that reused the name and removed it afterwards, so two sweeps silently ran
 31 files with big missing instead of 32. Restored from lua-tests.tgz; the driver
 now covers 33 .lua files, 31 of them runnable.
 
+## 145: coroutine.close resumes the fiber so its <close> handlers run
+
+Item 127 said close marked the fiber dead without unwinding, so a suspended
+`local x <close>` was never closed. close now RESUMES the suspended fiber with a
+`closing` flag: cfn_yield sees it and raises the close marker, which unwinds every
+enclosing scope, so each __close runs; coro_entry recognises the marker as a
+clean death rather than an error.
+
+Verified against lua54ref, one probe per rule:
+
+    suspended fiber with <close>          CLOSING runs, close -> true   (same)
+    body died raising 100                 close -> false, 100, a second
+                                          close -> true                 (same)
+    __close handler sees err == nil on a  clean close                   (same)
+    closing the running coroutine        RAISES "running coroutine"     (same)
+
+Two details that took measurement:
+
+  - The marker is a STRING. An integer marker was converted to WB_LV_NUM on its
+    way through a frame and lost its exact value, so the handler received the
+    marker as "the error" and coroutine.lua:191 (`assert(err == nil)`) failed.
+  - The "this is not an error" substitution lives in env_run_close, not in the
+    caller: the handler is reached through more than one unwind path and only
+    that one sees them all.
+  - A coroutine that died raising keeps its error for close(), which clears it:
+    coroutine.lua:184 wants (false, 100) after the resume already reported it,
+    and :186 then wants true. co_save() copies the RESUMER's flags over the
+    coroutine's, so the error has to be put back after it.
+
+Still open, both in the same place -- a __close handler that RAISES during a
+close-unwind must become the value close() reports, and the marker must not
+shadow it. coroutine.lua:173 (a handler that closes its own coroutine) and
+cstack.lua:108 (a 1000-deep chain of closes that must hit "C stack overflow").
+Attempted and reverted: saving the MAIN thread's interpreter state around the
+switch, which made locals.lua die of a stack overflow.
+
