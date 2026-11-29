@@ -45,6 +45,7 @@ typedef struct wb_lv_coro {
     int started;
     /* interpreter state saved across a switch */
     int sp, curline, eval_depth, depth;
+    int njmp, nframes, envtop;      /* catches and scopes live on this stack */
     wb_lv_value *va; int nva;
     int has_err; int has_err_obj; wb_lv_value err_obj;
     char err[512];
@@ -78,6 +79,7 @@ static void co_save(wb_lv_coro *co, wb_lv *L) {
     co->eval_depth = L->eval_depth;
     co->depth = L->depth;
     co->va = L->va; co->nva = L->nva;
+    co->njmp = L->njmp; co->nframes = L->nframes; co->envtop = L->envtop;
     co->has_err = L->has_err;
     co->has_err_obj = L->has_err_obj;
     co->err_obj = L->err_obj;
@@ -90,6 +92,7 @@ static void co_restore(wb_lv_coro *co, wb_lv *L) {
     L->eval_depth = co->eval_depth;
     L->depth = co->depth;
     L->va = co->va; L->nva = co->nva;
+    L->njmp = co->njmp; L->nframes = co->nframes; L->envtop = co->envtop;
     L->has_err = co->has_err;
     L->has_err_obj = co->has_err_obj;
     L->err_obj = co->err_obj;
@@ -108,6 +111,16 @@ static void __stdcall coro_entry(void *param) {
             wb_lv_value *out = NULL; int nr = 0;
             if (co->fn.t == WB_LV_FUNCTION || co->fn.t == WB_LV_CFUNCTION)
                 nr = wb_lv_call_value(L, co->fn, co->args, co->nargs, &out);
+            if (L->has_err) {
+                /* The body raised: hand the error to resume() instead of
+                 * longjmp-ing into the resumer's stack (different fiber). */
+                co->has_err = 1;
+                co->has_err_obj = L->has_err_obj;
+                co->err_obj = L->err_obj;
+                memcpy(co->err, L->err, sizeof co->err);
+                L->has_err = 0; L->has_err_obj = 0; L->err[0] = 0;
+                nr = 0; out = NULL;
+            }
             co->nrets = nr;
             if (out) {
                 co->rets = (wb_lv_value *)malloc((size_t)(nr ? nr : 1) * sizeof(*co->rets));
@@ -191,9 +204,24 @@ static wb_lv_value cfn_resume(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     current = co->resumer;
     if (current) current->state = CO_RUNNING;
     if (co->state != CO_DEAD) co->state = CO_SUSPENDED;
+    /* An error raised inside the fiber (possibly before it died) must be
+     * reported here, in the RESUMER's context: co_save() below overwrites the
+     * coroutine's saved flags with the resumer's, so take a copy first. */
+    int co_err = co->has_err; int co_err_obj = co->has_err_obj;
+    wb_lv_value co_errv = co->err_obj;
+    char co_errmsg[512]; memcpy(co_errmsg, co->err, sizeof co_errmsg);
     co_save(co, L);
     current = prev;
     if (prev) co_restore(prev, L);
+
+    if (co_err) {
+        co->has_err = 0; co->has_err_obj = 0; co->err[0] = 0;
+        wb_lv_value msg = co_err_obj ? co_errv
+                         : wb_lv_str(wb_lv_intern(L, co_errmsg[0] ? co_errmsg : "error",
+                                                  co_errmsg[0] ? strlen(co_errmsg) : 5));
+        wb_lv_value all[2]; all[0] = wb_lv_bool(0); all[1] = msg;
+        return wb_lv_multi_value(L, all, 2);
+    }
 
     wb_lv_value *out = NULL; int nr = 0;
     if (L->has_err) {

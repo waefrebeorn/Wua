@@ -47,6 +47,14 @@ void wb_lv_format_err(char *out, size_t cap, const char *chunk, int line, const 
 }
 
 void wb_lv_error(wb_lv *L, const char *fmt, ...) {
+    if (getenv("WUA_TRACE") && !L->has_err) {
+        va_list ap0; va_start(ap0, fmt);
+        char raw0[400]; vsnprintf(raw0, sizeof raw0, fmt, ap0); va_end(ap0);
+        fprintf(stderr, "ERRV [%s] at %s:%d\n", raw0, L->chunkname ? L->chunkname : "?", L->curline);
+        for (int k = L->nframes - 1; k >= 0 && k >= L->nframes - 12; k--)
+            fprintf(stderr, "  [%d] %s%s:%u\n", k, L->cframes[k] ? "C " : "Lua ",
+                    L->fnames[k] ? L->fnames[k] : "?", (unsigned)L->flines[k]);
+    }
     if (!L->has_err) {
         char raw[512];
         va_list ap; va_start(ap, fmt);
@@ -845,6 +853,15 @@ wb_lv_value wb_lv_eval_multi(wb_lv *L, ex *e, env *en, wb_lv_value **out, int *n
         }
         /* Record the callee's syntactic name so the frame can report it as
          * debug.getinfo(level).name ("namewhat" = how it was called). */
+        if (callee.t == WB_LV_NIL && getenv("WUA_TRACE")) {
+            fprintf(stderr, "NILCALLEE at %s:%d nframes=%d kind=%d name=%s line=%d\n", L->chunkname?L->chunkname:"?", L->curline, L->nframes,
+                    e->e1 ? (int)e->e1->t : -1, (e->e1 && e->e1->t == N_NAME && e->e1->name) ? e->e1->name : "?",
+                    e->e1 ? e->e1->line : -1);
+            for (env *q = en; q; q = q->parent)
+                fprintf(stderr, "   env=%p envtbl=%p (G=%p) has_ENV=%d setmt=%d\n", (void*)q, (void*)q->envtbl, (void*)L->globals,
+                        wb_lv_table_get(L, q->t, wb_lv_str("_ENV")).t == WB_LV_TABLE,
+                        q->envtbl ? (int)wb_lv_table_get(L, q->envtbl, wb_lv_str("setmetatable")).t : -1);
+        }
         const char *save_pn = L->pending_name;   /* nested calls restore it */
         if (e->t == N_CALL) {
             if (e->e1 && e->e1->t == N_NAME) L->pending_name = e->e1->name;
