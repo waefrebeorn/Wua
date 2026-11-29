@@ -230,3 +230,12 @@ per nested **argument evaluation**, so its depth counter climbs far faster than
 Lua's call depth. Fixing those two files needs the call path to evaluate
 arguments iteratively rather than recursively — a structural change, not a
 constant.
+
+26. **Integer/float comparison went through `double`.** Lua compares an integer
+    with a float exactly: `math.maxinteger == math.maxinteger + 0.0` is **false**
+    (the sum rounds to 2^63, which is not the integer 2^63-1), and anything above
+    2^53 is ordered by value, not by rounded value. Wua converted both sides to
+    `double`, so that comparison was true and near-2^53 orderings were wrong.
+    Equality and the four orderings now use luaV_lessthan's rules: a float that
+    is not integral or lies outside the int64 range can only lose against an
+    integer, and NaN compares false everywhere. `math.lua` advances 188 -> 275.

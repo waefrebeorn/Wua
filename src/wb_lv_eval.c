@@ -304,11 +304,41 @@ wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
     return wb_lv_nil();
 }
 
+/* Exact int64/double comparison, the way luaV_lessthan does it. Going through
+ * double made math.maxinteger == math.maxinteger + 0.0 true (both round to
+ * 2^63) where Lua says false, and mis-ordered values near 2^53. A float that is
+ * not integral, or outside the int64 range, can only lose against an integer. */
+static int int_flt_equal(int64_t i, double n) {
+    if (!(n >= -9223372036854775808.0 && n < 9223372036854775808.0)) return 0;
+    int64_t t = (int64_t)n;
+    return (double)t == n && t == i;
+}
+
+static int int_lt_flt(int64_t i, double n) {
+    if (isnan(n)) return 0;
+    if (n >= 9223372036854775808.0) return 1;                 /* float above every int */
+    if (n < -9223372036854775808.0) return 0;                 /* float below every int */
+    double f = floor(n);
+    int64_t t = (int64_t)f;
+    return (n == f) ? (i < t) : (i <= t);
+}
+
+static int flt_lt_int(double n, int64_t i) {
+    if (isnan(n)) return 0;
+    if (n >= 9223372036854775808.0) return 0;
+    if (n < -9223372036854775808.0) return 1;
+    /* floor() is enough for both cases: for a non-integral n, n < i iff
+     * floor(n) < i. */
+    return (int64_t)floor(n) < i;
+}
+
 wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
     /* equality is defined across numeric types */
     if (op == T_EQ || op == T_NE) {
         int eq;
-        if ((a.t == WB_LV_INT || a.t == WB_LV_NUM) && (b.t == WB_LV_INT || b.t == WB_LV_NUM)) {
+        if (a.t == WB_LV_INT && b.t == WB_LV_NUM)      eq = int_flt_equal(a.as.i, b.as.n);
+        else if (a.t == WB_LV_NUM && b.t == WB_LV_INT) eq = int_flt_equal(b.as.i, a.as.n);
+        else if ((a.t == WB_LV_INT || a.t == WB_LV_NUM) && (b.t == WB_LV_INT || b.t == WB_LV_NUM)) {
             double x = (a.t == WB_LV_INT) ? (double)a.as.i : a.as.n;
             double y = (b.t == WB_LV_INT) ? (double)b.as.i : b.as.n;
             eq = (x == y);
@@ -343,13 +373,26 @@ wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
         }
     }
     if ((a.t == WB_LV_INT || a.t == WB_LV_NUM) && (b.t == WB_LV_INT || b.t == WB_LV_NUM)) {
-        double x = (a.t == WB_LV_INT) ? (double)a.as.i : a.as.n;
-        double y = (b.t == WB_LV_INT) ? (double)b.as.i : b.as.n;
+        int lt, le, gt;
+        if (a.t == WB_LV_INT && b.t == WB_LV_NUM) {
+            lt = int_lt_flt(a.as.i, b.as.n);
+            le = lt || int_flt_equal(a.as.i, b.as.n);
+            gt = !le;
+        } else if (a.t == WB_LV_NUM && b.t == WB_LV_INT) {
+            lt = flt_lt_int(a.as.n, b.as.i);
+            le = lt || int_flt_equal(b.as.i, a.as.n);
+            gt = !le;
+        } else {                       /* both floats; NaN makes all four false */
+            lt = (a.as.n < b.as.n);
+            le = (a.as.n <= b.as.n);
+            gt = (a.as.n > b.as.n);
+        }
         switch (op) {
-        case '<': return wb_lv_bool(x < y);
-        case '>': return wb_lv_bool(x > y);
-        case T_LE: return wb_lv_bool(x <= y);
-        case T_GE: return wb_lv_bool(x >= y);
+        case '<': return wb_lv_bool(lt);
+        case '>': return wb_lv_bool(gt);
+        case T_LE: return wb_lv_bool(le);
+        case T_GE: return wb_lv_bool(!lt && !isnan(a.t == WB_LV_NUM ? a.as.n : (double)a.as.i)
+                                     && !isnan(b.t == WB_LV_NUM ? b.as.n : (double)b.as.i));
         }
     }
     /* metamethods __lt / __le. `a > b` is `b < a`, `a >= b` is `b <= a`. */

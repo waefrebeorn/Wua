@@ -228,6 +228,34 @@ int main(void) {
         }
     }
 
+    /* Exact int/float comparison. Going through double made
+     * math.maxinteger == math.maxinteger + 0.0 true (both round to 2^63) where
+     * Lua says false, which is what constructs.lua:166 trips over. */
+    {
+        const char *s =
+            "n1 = math.maxinteger ~= math.maxinteger + 0.0\n"
+            "n2 = 1 == 1.0 and not (2 ~= 2.0)\n"
+                        "n3 = 3 < 3.5 and 3.5 > 3 and 3 <= 3.0 and 3 >= 3.0\n"
+            "n4 = (2^53) == (2^53 + 0.0) and ((2^53+1) == ((2^53+1) + 0.0))\n"
+            "local z = 0/0\n"
+            "n5 = not (z == z) and not (z < 1) and not (z <= z) and (z ~= z)\n"
+            "n6 = math.mininteger < -0.0 and math.maxinteger > 0.0\n"
+            "n7 = 1e300 > math.maxinteger and -1e300 < math.mininteger\n"
+            "n8 = (3.5 < 4) and not (3.5 < 3) and (4.5 > 4)\n";
+        const char *en = wb_lv_run(L, s, "num_compare");
+        CHECK(en == NULL, "numeric comparison probes compiled + ran");
+        if (!en) {
+            const char *names[] = {"maxinteger != maxinteger+0.0","int/float equality",
+                "int/float ordering","2^53 boundary","NaN compares false",
+                "minint/maxint against zero","float beyond int64 range",
+                "non-integral float ordering"};
+            for (int i = 1; i <= 8; i++) {
+                char key[8]; snprintf(key, sizeof key, "n%d", i);
+                CHECK(wb_lv_truthy(wb_lv_get_global(L, key)), names[i-1]);
+            }
+        }
+    }
+
     free(src);
     wb_lv_free(L);
     printf("\n=== LV-SCRIPT TESTS: %d pass, %d fail ===\n", g_pass, g_fail);
