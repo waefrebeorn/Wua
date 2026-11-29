@@ -267,7 +267,7 @@ typedef struct env { struct env *parent; wb_lv_table *t; wb_lv_table *consts;
                      wb_lv_value *closev; int nclose, ccap;
                      /* resolved _ENV table for this scope: O(1) name resolution
                       * instead of walking the chain on every global access */
-                     wb_lv_table *envtbl; } env;
+                     wb_lv_table *envtbl; int reused; } env;   /* reused: repeat body scope re-filled per iteration */
 
 struct wb_lv_func {
     ex *body;                  /* N_BLOCK                                    */

@@ -1105,7 +1105,42 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
     case N_FUNC: {
         wb_lv_func *fn = WB_LV_ALLOC(wb_lv_func, L);
         if (!fn) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
-        fn->body = e->e1; fn->name = e->name; fn->defining = en;
+        /* A closure created inside a scope whose tables are refilled per
+         * iteration must capture THIS iteration's values: snapshot the chain
+         * (closure.lua:189 `a[i] = function () i = x+1; return x end` inside a
+         * repeat). Only the scopes up to the reused one are copied. */
+        env *def = en;
+        {
+            env *snap = NULL;
+            for (env *c = en; c; c = c->parent) {
+                if (c->reused) { snap = c; break; }
+            }
+            if (snap) {
+                env *tail = snap->parent;          /* shared above the loop body */
+                env *build = tail;
+                env *chain[64]; int nch = 0;
+                for (env *c = en; c && nch < 64; c = c->parent) {
+                    chain[nch++] = c;
+                    if (c == snap) break;
+                }
+                for (int i = nch - 1; i >= 0; i--) {
+                    env *cp = new_env(L, build);
+                    if (!cp) break;
+                    cp->consts = chain[i]->consts;
+                    cp->custom_env = chain[i]->custom_env;
+                    cp->envtbl = chain[i]->envtbl;
+                    wb_lv_table *src = chain[i]->t;
+                    for (size_t k = 0; k < src->cap; k++) {
+                        if (!src->e[k].used || src->e[k].dead) continue;
+                        wb_lv_table_set(L, cp->t, src->e[k].k, src->e[k].v);
+                    }
+                    env_pop(L);                    /* it only lives in the chain */
+                    build = cp;
+                }
+                if (build) def = build;
+            }
+        }
+        fn->body = e->e1; fn->name = e->name; fn->defining = def;
         fn->nparams = e->nlist;
         fn->params = e->names;
         fn->varargs = NULL; fn->nvarargs = 0;
@@ -1615,6 +1650,7 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
          * collector-progress question, not a retention one; the shared scope is
          * the safe side of that trade until it is understood. */
         env *be = new_env(L, en);
+        if (be) be->reused = 1;   /* tables are refreshed per iteration */
         for (;;) {
             be->t = wb_lv_table_new(L, 0, 8);
             be->consts = wb_lv_table_new(L, 0, 4);
