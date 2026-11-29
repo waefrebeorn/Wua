@@ -1969,3 +1969,29 @@ assignments (and the analogous rule for local declarations, which the same data
 shows: `local b = {10}` alone reports 2 in both engines, so plain declarations
 already agree).
 
+## 161: the 266-chunk replay was not a valid oracle
+
+Item 158 reported "266 chunks compared, 0 mismatches" and called the line model
+proven. That number is not trustworthy, and the reason matters: the replay ran each
+chunk as
+
+    pcall(function() local fn = load(s); if fn then fn() end end)
+
+so the chunk executed inside an ANONYMOUS WRAPPER under pcall, with a fresh hook
+state. That suppresses exactly the events in question. Run the same chunk the way
+db.lua does -- `debug.sethook(f,"l"); load(s)(); debug.sethook()` on one line, at
+function level -- and the same content differs:
+
+    chunk                          lua54ref        wua
+    a = 1 <nl> + <nl> 2            3               1,3
+    a = 1 <nl> + 2                 2               1,2
+    (db.lua's multi-line case)     1,3,4,3,4,5     1,2,5
+
+A passing replay that cannot fail is not evidence. The replay harness has to call
+the chunk the way the harness under test does before its count means anything; the
+per-chunk table above is the trustworthy measurement.
+
+What is still true from item 158: db.lua's chunks are extracted correctly (266 of
+them), and the loop/if/while line work (items 149-151) is confirmed by the same
+three-case table (the if and while cases match exactly).
+
