@@ -1222,3 +1222,15 @@ instruction carries the operator's line. Firing a line event from N_BINOP when
 its line differs was implemented and measured: it did not move db.lua and it
 adds events elsewhere, so it was reverted rather than kept.
 
+## 125: files.lua runs to 220; the wall is a handle closed too early
+
+`f` opened at files.lua:208 is already "file (closed)" by :220. Nothing between
+those lines closes it, a live handle survives a forced collectgarbage (checked),
+and a plain open/write/close works, so the cause is the `<close>` variables
+earlier in the file: they register the NAME in the scope and, at scope exit,
+close whatever that name currently holds -- including a handle a later statement
+put there. Lua closes the value the variable held when it was created.
+
+Second divergence found on the way: closing an already-closed file returns true
+in Wua where Lua raises "attempt to use a closed file".
+
