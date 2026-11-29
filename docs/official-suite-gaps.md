@@ -1411,3 +1411,16 @@ than it fixed -- gc.lua 337 -> 293, gengc.lua:122, and closure.lua hung past 90 
 handling of the keys that are only reachable through a value that itself needs
 the fixpoint.
 
+## 135: a reader that raises must fail the load, not raise out of it
+
+calls.lua:356 is `cannotload("hhi", load(function () error("hhi") end))`, and
+`cannotload` asserts the call RETURNED `nil, msg` -- PUC runs the reader under
+its own protection. Wua lets the reader's error propagate: the message reaches
+the enclosing pcall and the assert sees a raised error instead of nil+msg.
+
+Tried and reverted: returning `nil, msg` when `L->has_err` was set after the
+reader loop. It hung -- the raise longjmps past the loop, so the flag is not the
+mechanism; a real catch (push_catch/setjmp around the reader call, with the same
+depth/envtop/nframes restore pcall does) is needed. The tree is clean at the
+commit before that attempt.
+
