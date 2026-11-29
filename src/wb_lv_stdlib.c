@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <locale.h>
 
 /* ---------------------------------------------------------------- table */
 
@@ -832,10 +833,34 @@ static wb_lv_value o_difftime(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     double t1 = (n >= 2) ? wb_lv_tonumber(a[1], NULL) : 0;
     return wb_lv_number(t2 - t1);
 }
+/* os.setlocale([locale [, category]]): a real setlocale call, so a locale the C
+ * library does not have returns nil instead of pretending success -- the test
+ * suite guards whole blocks with `if os.setlocale("ptb","collate") then ... end`
+ * (strings.lua:435). */
 static wb_lv_value o_setlocale(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    if (n < 1 || a[0].t == WB_LV_NIL) return wb_lv_str(wb_lv_intern(L, "C", 1));
-    return wb_lv_str(wb_lv_intern(L, "C", 1));
+    int lc = LC_ALL;
+    if (n >= 2 && a[1].t != WB_LV_NIL) {
+        if (a[1].t != WB_LV_STR) {
+            wb_lv_error(L, "bad argument #2 to 'setlocale' (string expected)");
+            return wb_lv_nil();
+        }
+        const char *c = a[1].as.s;
+        if (!strcmp(c, "all")) lc = LC_ALL;
+        else if (!strcmp(c, "collate")) lc = LC_COLLATE;
+        else if (!strcmp(c, "ctype")) lc = LC_CTYPE;
+        else if (!strcmp(c, "monetary")) lc = LC_MONETARY;
+        else if (!strcmp(c, "numeric")) lc = LC_NUMERIC;
+        else if (!strcmp(c, "time")) lc = LC_TIME;
+        else {
+            wb_lv_error(L, "bad argument #2 to 'setlocale' (invalid option '%s')", c);
+            return wb_lv_nil();
+        }
+    }
+    const char *loc = (n >= 1 && a[0].t != WB_LV_NIL) ? a[0].as.s : NULL;
+    const char *r = setlocale(lc, loc);
+    if (!r) return wb_lv_nil();
+    return wb_lv_str(wb_lv_intern(L, r, strlen(r)));
 }
 
 void wb_lv_register_os(wb_lv *L) {

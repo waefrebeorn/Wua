@@ -782,3 +782,16 @@ strings.lua: 176 -> the %a/%A block.
     mininteger and errored on a missing element. The loop counts items now.
 
 strings.lua: 194 -> 436 (the locale block).
+
+91. **`os.setlocale` was a stub that always claimed success.** The suite guards
+    whole blocks with `if os.setlocale("ptb", "collate") then ... end`, so a
+    pretend success runs locale-dependent assertions the C library would have
+    skipped. It calls the real `setlocale` now and returns nil when the locale is
+    unavailable.
+92. **String ordering ignored the locale.** lvm's `l_strcmp` compares with
+    `strcoll` segment by segment (segments split at embedded NULs, which strcoll
+    cannot see past); Wua used `memcmp` over the whole byte string, so once a
+    collate locale was active the order of string keys was wrong
+    (strings.lua:436).
+
+strings.lua now **passes** (rc=0, "OK").

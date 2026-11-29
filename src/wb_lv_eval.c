@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <locale.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -419,6 +420,22 @@ static int flt_lt_int(double n, int64_t i) {
     return (int64_t)floor(n) < i;
 }
 
+/* lvm.c's l_strcmp: strings compare with strcoll SEGMENT BY SEGMENT, so a
+ * locale set through os.setlocale affects the order of string keys -- the suite
+ * checks exactly that (strings.lua:436 sorts under a collate locale). Segments
+ * are split at embedded NULs, which strcoll cannot see past. */
+static int l_strcmp(const char *s1, size_t l1, const char *s2, size_t l2) {
+    for (;;) {
+        int temp = strcoll(s1, s2);
+        if (temp != 0) return temp;
+        size_t zl1 = strlen(s1), zl2 = strlen(s2);
+        if (zl2 == l2) return (l1 == l2) ? 0 : 1;
+        if (zl1 == l1) return -1;
+        l1 -= zl1 + 1; l2 -= zl2 + 1;
+        s1 += zl1 + 1; s2 += zl2 + 1;
+    }
+}
+
 wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
     /* equality is defined across numeric types */
     if (op == T_EQ || op == T_NE) {
@@ -436,12 +453,7 @@ wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
 
     /* ordering */
     if (a.t == WB_LV_STR && b.t == WB_LV_STR) {
-        /* Length-aware compare. strcmp stopped at the first NUL, so
-         * 'alo\0alo' < 'alo\0b' compared 'alo' against 'alo' and answered
-         * false; Lua compares the full byte strings. */
-        size_t nmin = a.slen < b.slen ? a.slen : b.slen;
-        int c = nmin ? memcmp(a.as.s, b.as.s, nmin) : 0;
-        if (c == 0) c = (a.slen < b.slen) ? -1 : (a.slen > b.slen ? 1 : 0);
+        int c = l_strcmp(a.as.s, a.slen, b.as.s, b.slen);
         switch (op) {
         case '<': return wb_lv_bool(c < 0);
         case '>': return wb_lv_bool(c > 0);
