@@ -2075,3 +2075,31 @@ Both single-event rules score the same 10/266, so the fix is not a better line f
 one event -- it is emitting per-operand events. That is the next piece of work, and
 it now has a counter to move (10 -> 266) instead of an opinion.
 
+## 165: case 11's instruction lines, and what files.lua:220 actually is
+
+The 266-case scorer reports its first db.lua failure at case 11. Got that chunk's
+PER-INSTRUCTION lines from the oracle (item 162):
+
+    chunk                                 instruction lines   line events
+    1  local b = {10}                      1 1 1              1
+    2  a = b[1] <sp>
+    3  + <sp>
+    4  b[1]
+    5  b = 4                               5 5                5
+                                           3 4 3 4            3 4 3 4
+
+The assignment spans source lines 2-4 and PUC emits FOUR instructions on lines
+3,4,3,4 -- neither the statement's first line (2) nor its last (4). That comes out
+of its code generator: instructions carry the lexer's current line when they are
+emitted, and the parser has already consumed the operator (line 3) and the second
+operand (line 4) by then. Reproducing it means modelling the emission order of
+PUC's expression compiler, not picking a better line for one event. No code change;
+this is why both single-event rules scored the same 10/266.
+
+files.lua:220 is NOT a collector problem, which the old note claimed. Instrumented
+f_close over the whole run: 18 closes, 5 of them on handles whose FILE* is already
+0. A replica of lines 208-220 with a forced collectgarbage() before the close
+still returns true and io.type says "file" -- the handle survives collection. So the
+failing close is on a handle whose fopen produced NOTHING (0), and the earlier
+600-handle section is where to look next, not the mark phase.
+
