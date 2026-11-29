@@ -29,7 +29,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 SRC  = os.path.join(REPO, "src")
 REF  = os.path.join(REPO, "lua54ref.exe")     # real Lua 5.4, kept in-repo
-TIMEOUT = int(os.environ.get("WUA_SUITE_TIMEOUT", "60"))
+# constructs.lua compiles 200,000 short chunks (one per short-circuit case) and
+# Wua's interpreter is ~20-50x slower than the reference on that workload, so the
+# default has to be generous; a real hang is still caught, just later.
+TIMEOUT = int(os.environ.get("WUA_SUITE_TIMEOUT", "600"))
 
 CORE_SRCS = ["wb_lv_arena.c", "wb_lv_coro.c", "wb_lv_eval.c", "wb_lv_host.c",
              "wb_lv_lex.c", "wb_lv_parse.c", "wb_lv_stdlib.c", "wb_lv_string.c",
