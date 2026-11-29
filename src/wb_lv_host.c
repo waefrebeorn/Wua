@@ -779,11 +779,25 @@ static wb_lv_value cfn_require(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     if (n < 1 || args[0].t != WB_LV_STR) { wb_lv_error(L, "bad argument #1 to 'require' (string expected)"); return wb_lv_nil(); }
     const char *name = args[0].as.s;
 
-    wb_lv_value pkg = wb_lv_get_global(L, "package");
+    /* the real package table: PUC keeps it in the registry, so a program that
+     * replaces the global `package` (attrib.lua:318) does not break require */
+    wb_lv_value pkg = wb_lv_get_global(L, "__wua_package");
+    if (pkg.t != WB_LV_TABLE) pkg = wb_lv_get_global(L, "package");
     wb_lv_value loaded = wb_lv_nil();
     if (pkg.t == WB_LV_TABLE)
         loaded = wb_lv_table_get(L, pkg.as.tab, wb_lv_str("loaded"));
 
+    /* package.searchers is what require consults; when a program replaces it
+     * with a non-table, require must say so (attrib.lua:243) */
+    {
+        if (pkg.t == WB_LV_TABLE) {
+            wb_lv_value se = wb_lv_table_get(L, pkg.as.tab, wb_lv_str("searchers"));
+            if (se.t != WB_LV_NIL && se.t != WB_LV_TABLE) {
+                wb_lv_error(L, "'package.searchers' must be a table");
+                return wb_lv_nil();
+            }
+        }
+    }
     /* 1. already loaded (Lua caches both stdlibs and earlier requires here).
      * The cache is consulted by TRUTHINESS: a module that stored FALSE is
      * loaded again on the next require (attrib.lua:184/185 "should reload it"). */
@@ -816,7 +830,10 @@ static wb_lv_value cfn_require(wb_lv *L, wb_lv_value *args, int n, void *ud) {
                 wb_lv_value res = (nr >= 1 && out && out[0].t != WB_LV_NIL) ? out[0] : wb_lv_bool(1);
                 if (loaded.t == WB_LV_TABLE)
                     wb_lv_table_set(L, loaded.as.tab, wb_lv_str(name), res);
-                return res;
+                {   /* require returns (value, loaderdata): ":preload:" here */
+                    wb_lv_value pair[2]; pair[0] = res; pair[1] = wb_lv_str(":preload:");
+                    return wb_lv_multi_value(L, pair, 2);
+                }
             }
         }
     }
@@ -904,9 +921,19 @@ static wb_lv_value cfn_require(wb_lv *L, wb_lv_value *args, int n, void *ud) {
 
 /* `package` table: package.loaded is preloaded with the stdlibs so a later,
  * richer require has a cache to consult. */
+/* package.loadlib(path, sym): Wua has no dynamic loader, so every library is
+ * reported absent -- but with Lua's shape: nil, a message, and "absent", which
+ * is what the standard tests check (attrib.lua:272). */
 static wb_lv_value cfn_pkg_loadlib(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)a; (void)n; (void)ud;
-    return wb_lv_nil();
+    (void)ud;
+    const char *path = (n >= 1 && a[0].t == WB_LV_STR) ? a[0].as.s : "?";
+    char msg[600];
+    snprintf(msg, sizeof msg, "%s: cannot open shared object file", path);
+    wb_lv_value out[3];
+    out[0] = wb_lv_nil();
+    out[1] = wb_lv_str(wb_lv_intern(L, msg, strlen(msg)));
+    out[2] = wb_lv_str("absent");
+    return wb_lv_multi_value(L, out, 3);
 }
 /* package.searchpath(name, path [, sep [, rep]]): try every template and
  * return the first file that exists; otherwise nil plus the "no file '...'"
@@ -1264,6 +1291,8 @@ void wb_lv_register_builtins(wb_lv *L) {
                         wb_lv_str("/\n;\n?\n!\n-\n"));
         { wb_lv_value pr; pr.t = WB_LV_TABLE; pr.as.tab = wb_lv_table_new(L, 0, 1);
           wb_lv_table_set(L, pkg.as.tab, wb_lv_str("preload"), pr); }
+    /* require's own handle on this table (see cfn_require) */
+    wb_lv_set_global(L, "__wua_package", pkg);
         { wb_lv_value sr; sr.t = WB_LV_TABLE; sr.as.tab = wb_lv_table_new(L, 0, 2);
           wb_lv_table_set(L, pkg.as.tab, wb_lv_str("searchers"), sr); }
         wb_lv_value pv; pv.t = WB_LV_TABLE; pv.as.tab = pkg.as.tab;
