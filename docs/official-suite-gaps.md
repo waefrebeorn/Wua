@@ -2050,3 +2050,28 @@ So the scorer must be rebuilt to drive db.lua's REAL hook, with the expected lis
 extracted alongside the chunks (the same-line instrumentation prints both). Until
 that exists, "266/266" here means only "the sequences agree when nothing can raise".
 
+## 164: a scorer that can actually fail -- baseline 10 / 266
+
+Built what items 161-163 asked for: the chunks AND their expected lists, replayed
+through db.lua's real hook (consume the expectation, compare, raise), with the
+sethook/load/call on ONE line as db.lua has it. The reference validates the rig:
+
+    lua54ref : 266 cases, 266 PASS, 0 FAIL
+    wua      : 266 cases,  10 PASS, 256 FAIL, first failure case 11 "want=3 got=2"
+
+So the rig can fail, which the two earlier ones could not. The rig is
+scratch/wua/scorer.lua against scratch/wua/dbcases.txt.
+
+Diagnosis of the first failure, and why a one-line rule cannot fix it: for a
+multi-line assignment PUC emits SEVERAL line events, one per operand line, in
+evaluation order (case C: 3 4 3 4 for `a = b[1] <nl> + <nl> b[1]`), while our
+interpreter fires exactly one event per statement. Tried and measured:
+
+    fire at the statement start (current)   first failure want=3 got=2
+    fire at the LAST operand's line         first failure want=3 got=4   (also 10/266)
+    fire at the FIRST operand's line        cannot produce 3,4,3,4 either
+
+Both single-event rules score the same 10/266, so the fix is not a better line for
+one event -- it is emitting per-operand events. That is the next piece of work, and
+it now has a counter to move (10 -> 266) instead of an opinion.
+
