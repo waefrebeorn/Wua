@@ -913,9 +913,24 @@ static wb_lv_value d_setmetatable(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     }
     return (n >= 1) ? a[0] : wb_lv_nil();
 }
+/* debug.getupvalue(f, n). Wua's closures capture their defining *environment*
+ * rather than a list of upvalues, so there is one thing worth reporting: a
+ * chunk's `_ENV`, which is the only upvalue a top-level function has in Lua 5.4.
+ * locals.lua checks exactly that (`getenv(load"a=3") == _G`). Anything else
+ * honestly reports "no upvalue" (nil) instead of inventing a name. */
 static wb_lv_value d_getupvalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)a; (void)n; (void)ud;
-    return wb_lv_nil();
+    (void)ud;
+    if (n < 2 || a[0].t != WB_LV_FUNCTION || !a[0].as.fn) return wb_lv_nil();
+    wb_lv_func *fn = a[0].as.fn;
+    int idx = (int)wb_lv_tointeger(a[1], NULL);
+    if (idx != 1) return wb_lv_nil();
+    wb_lv_value out[2];
+    out[0] = wb_lv_str("_ENV");
+    /* Report the chunk's actual _ENV: the real globals, or the table a caller
+     * handed to load(chunk, name, mode, env). */
+    out[1].t = WB_LV_TABLE;
+    out[1].as.tab = (fn->defining && fn->defining->custom_env) ? fn->defining->t : L->globals;
+    return wb_lv_multi_value(L, out, 2);
 }
 static wb_lv_value d_upvalueid(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)a; (void)n; (void)ud;

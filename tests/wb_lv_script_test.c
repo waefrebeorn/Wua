@@ -298,6 +298,29 @@ int main(void) {
         }
     }
 
+    /* load(chunk, name, mode, env) and debug.getupvalue's _ENV. */
+    {
+        const char *s =
+            "local c = {a = 7}\n"
+            "local f = load('return a', nil, nil, c)\n"
+            "le1 = (f() == 7)\n"
+            "local g = load('b = 5', nil, nil, c)\n"
+            "g()\n"
+            "le2 = (c.b == 5 and _G.b == nil)\n"
+            "local nm, ev = debug.getupvalue(load('x=1'), 1)\n"
+            "le3 = (nm == '_ENV' and ev == _G)\n"
+            "local _, ev2 = debug.getupvalue(f, 1)\n"
+            "le4 = (ev2 == c)\n";
+        const char *en = wb_lv_run(L, s, "load_env");
+        CHECK(en == NULL, "load-env probes compiled + ran");
+        if (!en) {
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "le1")), "load's env is read as _ENV");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "le2")), "a write lands in the given env, not _G");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "le3")), "getupvalue reports _ENV == _G by default");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "le4")), "getupvalue reports the env load was given");
+        }
+    }
+
     free(src);
     wb_lv_free(L);
     printf("\n=== LV-SCRIPT TESTS: %d pass, %d fail ===\n", g_pass, g_fail);

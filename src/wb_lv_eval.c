@@ -80,6 +80,10 @@ static wb_lv_value env_get(wb_lv *L, env *e, const char *name) { if (L->prof_on)
         if (r.t == WB_LV_TABLE && r.as.tab == L->nil_local) return wb_lv_nil();
         return r;
     }
+    /* A chunk loaded with an explicit _ENV must not see the real globals: its
+     * unresolved names belong to that table (and are nil if absent). */
+    for (env *c = e; c; c = c->parent)
+        if (c->custom_env) return wb_lv_table_get(L, c->t, wb_lv_str(name));
     return wb_lv_table_get(L, L->globals, wb_lv_str(name));
 }
 
@@ -93,6 +97,11 @@ static void env_assign(wb_lv *L, env *e, const char *name, wb_lv_value v) {
             return;
         }
     }
+    for (env *c = e; c; c = c->parent)
+        if (c->custom_env) {           /* a chunk with its own _ENV writes there */
+            wb_lv_table_set(L, c->t, wb_lv_str(name), v);
+            return;
+        }
     wb_lv_table_set(L, L->globals, wb_lv_str(name), v);
 }
 
@@ -1355,6 +1364,18 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
         return r;
     }
     }
+}
+
+/* A function loaded with an explicit environment (load(chunk, name, mode, env))
+ * runs with `env` as its _ENV. Wua models _ENV as the function's defining scope,
+ * so build one whose table IS that env and root it for the collector. */
+env *wb_lv_env_for_table(wb_lv *L, wb_lv_table *t) {
+    env *e = new_env(L, NULL);
+    if (!e) return NULL;
+    e->t = t;
+    e->consts = wb_lv_table_new(L, 0, 4);
+    e->custom_env = 1;             /* unresolved names land HERE, not in _G */
+    return e;                      /* stays on the env stack: the function owns it */
 }
 
 wb_lv_value wb_lv_exec_root(wb_lv *L, ex *root) {

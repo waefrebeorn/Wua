@@ -210,7 +210,8 @@ const char *wb_lv_parse_driver(wb_lv *L, const char *src, pool *pl, ex **out);
 
 /* -------------------------------------------------------------- runtime */
 
-typedef struct env { struct env *parent; wb_lv_table *t; wb_lv_table *consts; } env;
+typedef struct env { struct env *parent; wb_lv_table *t; wb_lv_table *consts;
+                     int custom_env;   /* this scope IS the chunk's _ENV table */ } env;
 
 struct wb_lv_func {
     ex *body;                  /* N_BLOCK                                    */
@@ -229,6 +230,7 @@ int         wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, 
 int         wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_lv_value **out);
 wb_lv_value wb_lv_multi_value(wb_lv *L, wb_lv_value *v, int n);
 wb_lv_value wb_lv_exec_root(wb_lv *L, ex *root);
+env        *wb_lv_env_for_table(wb_lv *L, wb_lv_table *t);
 
 /* operators with metamethod dispatch */
 wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b);

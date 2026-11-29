@@ -354,3 +354,21 @@ A fresh env per `repeat` iteration gives the right closure semantics
 loop fix, so this is a collector-progress question rather than retention. The
 shared, per-iteration-refreshed scope is the safe side of that trade: gc.lua runs
 to 261 and closure.lua sits at 193 until the value-stack work lands.
+
+
+## `load`'s env argument, and `debug.getupvalue`'s `_ENV`
+
+30. **`load(chunk, chunkname, mode, env)` ignored `env`.** The chunk read and
+    wrote `_G` instead of the table the caller handed in (locals.lua:82). Wua
+    models `_ENV` as the function's defining scope, so a loaded chunk now gets a
+    scope whose table IS that env, marked `custom_env`: unresolved reads and
+    writes land there and do **not** fall through to the real globals.
+31. **`debug.getupvalue` was a stub returning nil.** A chunk's only upvalue in
+    Lua 5.4 is `_ENV`, so that is what it reports — the real globals, or the
+    table `load` was given. Any other index honestly answers nil rather than
+    inventing a name: Wua's closures capture an environment, not a list of
+    upvalues, so a real `getupvalue(f, 2)` needs closure-capture bookkeeping
+    first.
+
+Measured: `load('return a', nil, nil, {a=7})()` reads 7, `load('b=5', nil, nil,
+c)` writes `c.b` and leaves `_G.b` nil, and locals.lua advances 75 -> 148.
