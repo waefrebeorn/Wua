@@ -1555,3 +1555,24 @@ Measured: `local f, e = loadfile("e1.lua")` -> len 36, "e1.lua:1: unexpected
 symbol near '='", identical to lua54ref; `pcall(dofile, "e1.lua")` -> false,
 same text.
 
+## 144: the tally, and a corpus that had lost a file
+
+Sweep with the current engine over the 31 runnable files of lua-5.4.8-tests
+(all.lua and main.lua are the drivers and are skipped):
+
+    PASS 21 / 31
+    FAIL  big calls closure coroutine cstack db errors files gc goto
+
+heavy.lua is now PASS (it was FAIL(139), a timeout kill, before items 140-141).
+verybig.lua is PASS once more: item 142 had broken it by finalizing io.output's
+handle.
+
+big.lua is NOT a Wua gap: lua54ref fails it identically --
+"big.lua:56: attempt to yield from outside a coroutine", rc 1, same line. It is
+counted as a fail because the file fails, not because the engine diverges.
+
+Corpus repair: big.lua had been deleted from the scratch corpus by an earlier
+probe that reused the name and removed it afterwards, so two sweeps silently ran
+31 files with big missing instead of 32. Restored from lua-tests.tgz; the driver
+now covers 33 .lua files, 31 of them runnable.
+

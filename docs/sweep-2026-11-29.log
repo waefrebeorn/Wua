@@ -1,0 +1,32 @@
+api.lua          PASS        0s   >>> testC not active: skipping API tests <<<
+attrib.lua       PASS        1s  OK
+big.lua          FAIL(1)     6s  --- frames (0) ---
+bitwise.lua      PASS        0s  OK
+bwcoercion.lua   PASS        0s  
+calls.lua        FAIL(1)     0s  --- frames (0) ---
+closure.lua      FAIL(1)     0s  --- frames (0) ---
+code.lua         PASS        0s   >>> testC not active: skipping opcode tests <<<
+constructs.lua   PASS      118s  OK
+coroutine.lua    FAIL(1)     0s  --- frames (0) ---
+cstack.lua       FAIL(1)     0s  --- frames (0) ---
+db.lua           FAIL(1)     1s  --- frames (0) ---
+errors.lua       FAIL(1)     0s  --- frames (0) ---
+events.lua       PASS        0s  OK
+files.lua        FAIL(1)     0s  --- frames (0) ---
+gc.lua           FAIL(1)     1s  --- frames (0) ---
+gengc.lua        PASS        0s  OK
+goto.lua         FAIL(1)     0s  --- frames (0) ---
+heavy.lua        PASS       56s  OK
+literals.lua     PASS        0s  OK
+locals.lua       PASS        0s  .OK
+math.lua         PASS        1s  OK
+nextvar.lua      PASS        0s  OK
+pm.lua           PASS        0s  OK
+sort.lua         PASS        3s  OK
+strings.lua      PASS        0s  OK
+tpack.lua        PASS        0s  OK
+tracegc.lua      PASS        1s  
+utf8.lua         PASS        0s  ok
+vararg.lua       PASS        0s  OK
+verybig.lua      PASS       14s  OK
+DONE
