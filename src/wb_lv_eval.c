@@ -824,23 +824,7 @@ static wb_lv_value eval(wb_lv *L, ex *e, env *en) {
     }
     int save = L->curline;
     L->curline = e->line;
-    if (L->hook_mask & 4) {
-        /* a block reports its OWN entry line (the 'then'/'else' the VM jumps to),
-         * not the line of its first statement; the chunk root has neither */
-        switch (e->t) {
-        case N_BLOCK: if (e->op == 1) fire_line_hook(L, e->line); break;   /* jump target */
-        case N_FORNUM: case N_FORIN: case N_WHILE: case N_REPEAT: break;  /* per iteration */
-        /* a function DEFINITION reports the function's last line, which is where
-         * PUC's CLOSURE instruction sits (probe: "
-local function f()
-end" -> 3) */
-        case N_LOCALFUNC: if (e->e1) fire_line_hook(L, e->e1->endline); break;
-        case N_FUNCSTAT:  if (e->e2) fire_line_hook(L, e->e2->endline); break;
-        case N_FUNC: break;                                              /* its statement owns it */
-        case N_DO: break;   /* a do-block's own line is its inner statements' */
-        default: fire_line_hook(L, e->line);
-        }
-    }
+    /* EXPERIMENT: no line hook from expression evaluation (statements only) */
     if (L->nframes > 0 && L->nframes <= 512) L->flines[L->nframes - 1] = (unsigned short)(e->line > 65535 ? 0 : e->line);
     L->eval_depth++;
     wb_lv_value r = eval_impl(L, e, en);

@@ -1695,3 +1695,18 @@ captures, so the outer variable ends up inside a scope owned by the closure --
 the marker says "local" anyway, and it made `aaa.bbb:ddd(9)` report
 "upvalue 'aaa'". errors.lua mismatches 22 -> 23; reverted.
 
+## 149: line events come from statements, not from every subexpression
+
+The line hook fired from eval(), i.e. once per AST node, and deduplicated by line.
+PUC fires per VM instruction whose line differs, which is closer to "each
+statement that starts a new line". Firing from exec() alone was measured:
+
+    db.lua:25 "wrong trace!!"  ->  db.lua:28 `assert(#l == 0)`
+    two trace cases that used to mismatch now match, e.g.
+      chunk "if / math.sin(1) / then a=1 else a=2 end"  {2,3,4,7} -> 2,3,4,7
+    green set 18/18 unchanged (locals, events, tracegc all still pass)
+
+:28 means the expected list was not exhausted: we now emit the right VALUES but
+one fewer event, because a block's closing `end` line is only reported when the
+block is a jump target (e->op == 1). That last line is the next thing to model.
+
