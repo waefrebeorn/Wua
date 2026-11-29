@@ -747,3 +747,22 @@ internalized, see below).
     the identity pm.lua:413 checks.
 
 pm.lua now **passes** (rc=0, "OK").
+
+83. **`%q` was a C-string formatter for every type.** It quoted numbers
+    (`"9223372036854775807"` instead of `9223372036854775807`), so
+    `load("return " .. string.format("%q", v))` did not round-trip. Integers print
+    decimal (mininteger as hex, since it has no positive literal), floats print as
+    hex floats `%a` for an exact round trip, infinities as `1e9999`/`-1e9999`,
+    NaN as `(0/0)`, and tables/functions raise "value has no literal form".
+84. **`%s` truncated at a fixed 512-byte buffer** and stderr, so a 2000-byte
+    argument with `%20s` came back 518 bytes long (strings.lua:216). The temporary
+    is now sized from the argument.
+85. **`%s` with modifiers accepted embedded NULs**: lstrlib raises "string
+    contains zeros" because the C formatter cannot see past them (strings.lua:240).
+86. **A metatable `__name` was ignored when stringifying.** `tostring(t)` on a
+    table whose metatable says `__name = "hi"` must be `hi: 0x...`, and
+    `string.format("%.4s", t)` is `"hi: "` (strings.lua:250).
+87. **`__tostring` returning a non-string was accepted**; Lua raises
+    "'__tostring' must return a string" (strings.lua:253).
+
+strings.lua: 176 -> the %a/%A block.

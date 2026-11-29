@@ -96,12 +96,19 @@ const char *wb_lv_tostring_intern(wb_lv *L, wb_lv_value v) {
         if (!strpbrk(buf, ".eEnN")) strncat(buf, ".0", sizeof buf - strlen(buf) - 1);
         return wb_lv_intern(L, buf, strlen(buf));
     case WB_LV_STR:   return v.as.s;
-    case WB_LV_TABLE:
-        /* A coroutine handle prints as "thread: 0x...", like Lua. */
-        snprintf(buf, sizeof buf, "%s: %p",
-                 (v.as.tab && v.as.tab->is_thread) ? "thread" : "table",
-                 (void *)v.as.tab);
+    case WB_LV_TABLE: {
+        /* A coroutine handle prints as "thread: 0x...", and a table with a
+         * metatable __name prints that name instead of "table" (luaL_tolstring:
+         * kind = __name or the type name). strings.lua:250 relies on it. */
+        const char *kind = (v.as.tab && v.as.tab->is_thread) ? "thread" : "table";
+        wb_lv_table *mt = v.as.tab ? v.as.tab->meta : NULL;
+        if (mt) {
+            wb_lv_value nm = wb_lv_table_get(L, mt, wb_lv_str("__name"));
+            if (nm.t == WB_LV_STR && nm.as.s) kind = nm.as.s;
+        }
+        snprintf(buf, sizeof buf, "%s: %p", kind, (void *)v.as.tab);
         return wb_lv_intern(L, buf, strlen(buf));
+    }
     case WB_LV_FUNCTION: snprintf(buf, sizeof buf, "function: %p", (void *)v.as.fn); return wb_lv_intern(L, buf, strlen(buf));
     case WB_LV_CFUNCTION: snprintf(buf, sizeof buf, "function: %p", (void *)v.as.cf.f); return wb_lv_intern(L, buf, strlen(buf));
     case WB_LV_MULTI: return wb_lv_intern(L, "(multi)", 8);

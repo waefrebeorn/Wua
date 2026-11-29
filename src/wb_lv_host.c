@@ -174,7 +174,13 @@ static wb_lv_value cfn_tostring(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     wb_lv_table *m = wb_lv_getmetatable(L, v);
     if (m) {
         wb_lv_value f = wb_lv_table_get(L, m, wb_lv_str("__tostring"));
-        if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) v = wb_lv_call(L, f, &args[0], 1);
+        if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) {
+            v = wb_lv_call(L, f, &args[0], 1);
+            if (!L->has_err && v.t != WB_LV_STR) {
+                wb_lv_error(L, "'__tostring' must return a string");
+                return wb_lv_nil();
+            }
+        }
     }
     /* a string converts to itself: going through wb_lv_tostring_intern + wb_lv_str
      * rebuilt it from a C pointer, so an embedded NUL truncated it

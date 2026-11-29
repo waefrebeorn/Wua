@@ -602,6 +602,14 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
             const char *sa; size_t sla;
             if (sv.t == WB_LV_STR) { sa = sv.as.s; sla = sv.slen; }
             else { const char *t = wb_lv_tostring_intern(L, sv); sa = t; sla = strlen(t); }
+            /* lstrlib: with no modifiers the whole string goes in; WITH modifiers
+             * a NUL is an error, because the C formatter cannot see past it
+             * (strings.lua:240 checkerror("contains zeros", format, "%10s", "\0")). */
+            if (strlen(spec) > 2 && sla != (size_t)strlen(sa)) {
+                wb_lv_error(L, "bad argument #%d to 'format' (string contains zeros)", arg);
+                free(buf);
+                return wb_lv_nil();
+            }
             if (strchr(spec, '.') == NULL && sla != (size_t)strlen(sa)) {
                 /* embedded NUL: strlen truncates, so emit the bytes + width */
                 int width = 0; const char *wq = spec + 1;
@@ -616,19 +624,57 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
                 if (left) for (int w = width - (int)sla; w > 0; w--) buf[len++] = ' ';
                 continue;
             }
-            if (strchr(spec, '.') || sla > 400) snprintf(tmp, sizeof tmp, spec, sa);
-            else snprintf(tmp, sizeof tmp, spec, sa);
-            break;
+            {
+                /* Size the temporary from the argument: a 2000-byte string with
+                 * "%20s" must come out whole (strings.lua:216), and the old fixed
+                 * 512-byte tmp truncated it. */
+                int width = 0; const char *wq = spec + 1;
+                for (; *wq && strchr("-+ #0", *wq); wq++);
+                for (; isdigit((unsigned char)*wq); wq++) width = width * 10 + (*wq - '0');
+                size_t need = (sla > (size_t)width ? sla : (size_t)width) + 32;
+                char *tb = (char *)malloc(need);
+                if (!tb) { free(buf); return wb_lv_nil(); }
+                snprintf(tb, need, spec, sa);
+                size_t tl2 = strlen(tb);
+                while (len + tl2 + 1 > cap) { cap = cap * 2 + 32; buf = (char *)realloc(buf, cap); }
+                memcpy(buf + len, tb, tl2); len += tl2;
+                free(tb);
+                continue;
+            }
         }
         case 'q': {
             if (arg >= n) { free(buf); return wb_lv_nil(); }
             {
                 wb_lv_value qv = a[arg++];
-                if (qv.t == WB_LV_STR) addquoted(L, &buf, &len, &cap, qv.as.s, qv.slen);
-                else {
-                    const char *qs = wb_lv_tostring_intern(L, qv);
-                    addquoted(L, &buf, &len, &cap, qs, strlen(qs));
+                char lit[64];
+                switch (qv.t) {
+                case WB_LV_STR:
+                    addquoted(L, &buf, &len, &cap, qv.as.s, qv.slen);
+                    continue;
+                case WB_LV_INT: {
+                    /* lstrlib's addliteral: mininteger cannot be written as a
+                     * positive literal, so it goes out as a hex subtraction */
+                    if (qv.as.i == INT64_MIN) snprintf(lit, sizeof lit, "0x%llx", (unsigned long long)qv.as.i);
+                    else snprintf(lit, sizeof lit, "%lld", (long long)qv.as.i);
+                    break;
                 }
+                case WB_LV_NUM: {
+                    double d = qv.as.n;
+                    if (d != d) snprintf(lit, sizeof lit, "(0/0)");
+                    else if (isinf(d)) snprintf(lit, sizeof lit, d > 0 ? "1e9999" : "-1e9999");
+                    else snprintf(lit, sizeof lit, "%a", d);   /* hex: exact round trip */
+                    break;
+                }
+                case WB_LV_NIL: snprintf(lit, sizeof lit, "nil"); break;
+                case WB_LV_BOOL: snprintf(lit, sizeof lit, qv.as.b ? "true" : "false"); break;
+                default:
+                    wb_lv_error(L, "value has no literal form");
+                    free(buf);
+                    return wb_lv_nil();
+                }
+                size_t ll = strlen(lit);
+                while (len + ll + 1 > cap) { cap = cap * 2 + 32; buf = (char *)realloc(buf, cap); }
+                memcpy(buf + len, lit, ll); len += ll;
             }
             continue;
         }
