@@ -291,7 +291,10 @@ typedef struct env { struct env *parent; wb_lv_table *t; wb_lv_table *consts;
                      wb_lv_value *closev; int nclose, ccap;
                      /* resolved _ENV table for this scope: O(1) name resolution
                       * instead of walking the chain on every global access */
-                     wb_lv_table *envtbl; int reused; } env;   /* reused: repeat body scope re-filled per iteration */
+                     wb_lv_table *envtbl; int reused;
+                     /* name -> declaration id, so a closure can tell WHICH
+                      * declaration of a shadowed name it captured (item 122) */
+                     wb_lv_table *decls; } env;   /* reused: repeat body scope re-filled per iteration */
 
 struct wb_lv_func {
     ex *body;                  /* N_BLOCK                                    */

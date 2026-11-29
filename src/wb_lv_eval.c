@@ -1091,6 +1091,14 @@ static int wb_lv_eval_multi_tail(wb_lv *L, ex *e, env *en) {
     return 1;
 }
 
+/* Record which declaration a name in this scope came from. Closures need it to
+ * tell two activations of the same `local b` apart (item 122). */
+static void note_decl(wb_lv *L, env *en, const char *nm, int decl) {
+    if (!en || decl < 0) return;
+    if (!en->decls) en->decls = wb_lv_table_new(L, 0, 4);
+    if (!en->decls) return;
+    wb_lv_table_set(L, en->decls, wb_lv_str(nm), wb_lv_integer(decl));
+}
 static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
     if (!e) return wb_lv_nil();
     switch (e->t) {
@@ -1681,7 +1689,10 @@ end" -> 3) */
         ex **vals = (ex **)e->keys;
         int nn = e->nlist;
         if (nvals == 0) {
-            for (int i = 0; i < nn; i++) env_set(L, en, e->names[i], wb_lv_nil());
+            for (int i = 0; i < nn; i++) {
+                env_set(L, en, e->names[i], wb_lv_nil());
+                if (e->updecl) note_decl(L, en, e->names[i], e->updecl[i]);
+            }
             L->curline = save;
             return wb_lv_nil();
         }
@@ -1716,6 +1727,7 @@ end" -> 3) */
         for (int i = 0; i < nn; i++) {
             wb_lv_value lv = (i < nt) ? tmp[i] : wb_lv_nil();
             env_set(L, en, e->names[i], lv);
+            if (e->updecl) note_decl(L, en, e->names[i], e->updecl[i]);
             if (attrs && (attrs[i] & 1) && en->consts)
                 wb_lv_table_set(L, en->consts, wb_lv_str(e->names[i]), wb_lv_bool(1));
             if (attrs && (attrs[i] & 2)) {

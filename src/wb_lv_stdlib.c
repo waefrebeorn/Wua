@@ -1591,16 +1591,28 @@ static wb_lv_value d_upvalueid(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     int idx = (int)wb_lv_tointeger(a[1], NULL);
     if (idx < 1 || idx > fn->nup) return wb_lv_nil();
     const char *nm = fn->upname[idx - 1];
-    /* The cell is the DECLARATION, not the closure: every closure that resolves
-     * the same local shares it, whatever scope it was created in (goto.lua:186).
-     * Two chunks get different identity spaces, so equal ids cannot collide. */
-    char key[64];
-    if (!strcmp(nm, "_ENV"))
-        snprintf(key, sizeof key, "_ENV:%p", (void *)L->globals);
-    else if (fn->updecl)
-        snprintf(key, sizeof key, "%p#%d", fn->chunkroot, fn->updecl[idx - 1]);
-    else
-        snprintf(key, sizeof key, "_ENV:%p", (void *)L->globals);
+    /* A cell is a DECLARATION INSTANCE: every closure that resolves the same
+     * `local b` shares it (goto.lua:186), and a block that runs twice gives each
+     * pass its own (goto.lua:198-206). The declaration id says which source
+     * declaration it was; the env that recorded that id says which activation. */
+    char key[96];
+    int decl = fn->updecl ? fn->updecl[idx - 1] : -1;
+    const void *owner = NULL;
+    if (!strcmp(nm, "_ENV")) owner = (const void *)L->globals;
+    else if (decl >= 0) {
+        for (env *c = fn->defining; c; c = c->parent) {
+            if (!c->decls) continue;
+            wb_lv_value d = wb_lv_table_get(L, c->decls, wb_lv_str(nm));
+            if (d.t == WB_LV_INT && (int)d.as.i == decl) { owner = (const void *)c; break; }
+        }
+    } else {   /* params and loop variables have no declaration id */
+        for (env *c = fn->defining; c; c = c->parent) {
+            wb_lv_value v = wb_lv_table_get(L, c->t, wb_lv_str(nm));
+            if (v.t != WB_LV_NIL || v.as.tab == L->nil_local) { owner = (const void *)c; break; }
+        }
+    }
+    if (!owner) owner = (const void *)fn->defining;
+    snprintf(key, sizeof key, "%p|%s|%d", owner, nm, decl);
     wb_lv_table *cell = upvalue_cell(L, key, nm);
     wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = cell; return r;
 }

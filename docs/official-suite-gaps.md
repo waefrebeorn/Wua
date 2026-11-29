@@ -1190,3 +1190,22 @@ The parser already assigns the ids (`P->ndecl`, carried on every function's
 updecl array); what is missing is the same id on N_LOCAL when the scope is
 created, and an env that is genuinely fresh per block activation.
 
+## 123: declaration ids now reach the runtime
+
+Every `local` statement carries the declaration ids the parser assigned, and the
+scope that executes it records name -> declaration in `env->decls`. That is the
+missing half of item 122: a closure can now ask which declaration it captured,
+not just which name.
+
+It does not close item 122 yet. goto.lua:203 still fails because re-running
+`local b` inside the block the `goto` loops back into does not give a fresh
+activation: the shadow scope is only created when the name is already present
+with a NON-nil value, and `local b` with no initialiser stores the nil marker,
+so the declaration reuses the previous scope and both passes share one cell.
+Making the nil marker count as a clash is semantically right but was measured
+here and did not move the test, so it was reverted rather than kept for looks.
+
+Note on measurement noise: constructs.lua once returned 1 at 78s and then
+passed at 111-129s on both the old and new binaries. That file is heavy and its
+runtime swings; a single failing run is not evidence, two runs are needed.
+

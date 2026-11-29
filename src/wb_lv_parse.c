@@ -111,7 +111,7 @@ static void scope_push(parser *P, const char *nm) {
     P->nsc++;
 }
 
-static void push_local(parser *P, const char *nm, int attr) {
+static int push_local(parser *P, const char *nm, int attr) {
     if (P->nconst >= P->cconst) {
         int nc = P->cconst ? P->cconst * 2 : 32;
         P->cname = (const char **)realloc(P->cname, (size_t)nc * sizeof(*P->cname));
@@ -122,6 +122,7 @@ static void push_local(parser *P, const char *nm, int attr) {
     }
     P->cname[P->nconst] = nm; P->cdep[P->nconst] = P->blk; P->cflag[P->nconst] = attr;
     P->vblk[P->nconst] = cur_blk(P);
+    int decl = P->ndecl;
     scope_push(P, nm);
     /* this list never rewinds, so a goto can compare against it across blocks */
     if (P->nall >= P->call) {
@@ -134,6 +135,7 @@ static void push_local(parser *P, const char *nm, int attr) {
     }
     if (P->nall < P->call) { P->allname[P->nall] = nm; P->allblk[P->nall] = cur_blk(P); P->nall++; }
     P->nconst++;
+    return decl;
 }
 
 static ex *parse_block(parser *P, int *matched);
@@ -929,7 +931,11 @@ static ex *parse_stmt(parser *P) {
             if (tok_is(P, ',')) { wb_lv_next_tok(P); continue; }
             break;
         }
-        for (int i = 0; i < nn; i++) push_local(P, names[i], attrs[i]);
+        s->updecl = nn ? (int *)wb_lv_arena_alloc(P->L, (size_t)nn * sizeof(int)) : NULL;
+        for (int i = 0; i < nn; i++) {
+            int d = push_local(P, names[i], attrs[i]);
+            if (s->updecl) s->updecl[i] = d;
+        }
         s->e3 = (ex *)(intptr_t)attrs;   /* per-name attribute flags */
         s->t = N_LOCAL;
         s->names = names; s->nlist = nn;      /* name count lives in nlist */
