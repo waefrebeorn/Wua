@@ -1533,9 +1533,9 @@ static wb_lv_value upvalue_value(wb_lv *L, wb_lv_func *fn, const char *nm) {
     return wb_lv_nil();
 }
 
-static wb_lv_table *upvalue_cell(wb_lv *L, const void *scope, const char *nm) {
+static wb_lv_table *upvalue_cell(wb_lv *L, const char *key, const char *nm) {
     for (int i = 0; i < L->nupids; i++)
-        if (L->upids[i].scope == scope && !strcmp(L->upids[i].nm, nm)) return L->upids[i].t;
+        if (!strcmp(L->upids[i].key, key)) return L->upids[i].t;
     if (L->nupids >= L->cupids) {
         int nc = L->cupids ? L->cupids * 2 : 16;
         struct wb_lv_upid *nv = (struct wb_lv_upid *)realloc(L->upids, (size_t)nc * sizeof(*nv));
@@ -1543,7 +1543,7 @@ static wb_lv_table *upvalue_cell(wb_lv *L, const void *scope, const char *nm) {
         L->upids = nv; L->cupids = nc;
     }
     wb_lv_table *t = wb_lv_table_new(L, 0, 0);
-    L->upids[L->nupids].scope = scope; L->upids[L->nupids].nm = nm;
+    L->upids[L->nupids].key = wb_lv_intern(L, key, strlen(key));
     L->upids[L->nupids].t = t; L->nupids++;
     return t;
 }
@@ -1591,10 +1591,17 @@ static wb_lv_value d_upvalueid(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     int idx = (int)wb_lv_tointeger(a[1], NULL);
     if (idx < 1 || idx > fn->nup) return wb_lv_nil();
     const char *nm = fn->upname[idx - 1];
-    /* a global's cell is the _ENV table itself: every closure reading it shares
-     * one, whatever scope it was created in */
-    const void *scope = !strcmp(nm, "_ENV") ? (const void *)L->globals : (const void *)fn->defining;
-    wb_lv_table *cell = upvalue_cell(L, scope, nm);
+    /* The cell is the DECLARATION, not the closure: every closure that resolves
+     * the same local shares it, whatever scope it was created in (goto.lua:186).
+     * Two chunks get different identity spaces, so equal ids cannot collide. */
+    char key[64];
+    if (!strcmp(nm, "_ENV"))
+        snprintf(key, sizeof key, "_ENV:%p", (void *)L->globals);
+    else if (fn->updecl)
+        snprintf(key, sizeof key, "%p#%d", fn->chunkroot, fn->updecl[idx - 1]);
+    else
+        snprintf(key, sizeof key, "_ENV:%p", (void *)L->globals);
+    wb_lv_table *cell = upvalue_cell(L, key, nm);
     wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = cell; return r;
 }
 /* debug.upvaluejoin(f1, n1, f2, n2): make two closures share a variable. In

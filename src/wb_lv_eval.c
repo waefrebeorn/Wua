@@ -1273,7 +1273,8 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
             }
         }
         fn->body = e->e1; fn->name = e->name; fn->defining = def;
-        fn->upname = e->upname; fn->nup = e->nup;
+        fn->upname = e->upname; fn->nup = e->nup; fn->updecl = e->updecl;
+        fn->chunkroot = L->pool;   /* one identity space per chunk */
         fn->nparams = e->nlist;
         fn->params = e->names;
         fn->varargs = NULL; fn->nvarargs = 0;

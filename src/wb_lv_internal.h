@@ -50,6 +50,7 @@ typedef struct ex {
     int is_method;
     int endline;                     /* N_FUNC: line of the closing 'end'     */
     const char **upname; int nup;    /* N_FUNC: upvalues, in first-use order  */
+    int *updecl;                     /* the declaration each upvalue names    */
     int *activelines; int nactivelines;   /* N_FUNC: lines that hold code      */
 } ex;
 
@@ -90,7 +91,7 @@ struct wb_lv {
     wb_lv_table *type_meta[8];
     /* identity cells for debug.upvalueid: one table per (scope, name), so two
      * closures sharing a variable report the same id, as Lua's cells do */
-    struct wb_lv_upid { const void *scope; const char *nm; wb_lv_table *t; } *upids;
+    struct wb_lv_upid { const char *key; wb_lv_table *t; } *upids;
     int nupids, cupids;       /* per-TYPE metatables (debug.setmetatable) */
     wb_lv_table *nil_local;          /* sentinel standing for a local whose value is nil */
     char err[512]; int has_err;
@@ -240,8 +241,9 @@ typedef struct {
     int *vblk;                       /* block identity of each local         */
     const char **allname; int *allblk; int *allfn; int nall, call;  /* every local, ever */
     int fnid;                        /* which function we are parsing        */
-    struct uplist { const char **names; int n, cap; } *ups; int nups, cups;
-    const char **scname; int *scblk; int *scfn; int nsc, csc;  /* scoped locals */
+    struct uplist { const char **names; int *decl; int n, cap; } *ups; int nups, cups;
+    const char **scname; int *scblk; int *scfn; int *scdecl; int nsc, csc;  /* scoped locals */
+    int ndecl;                       /* unique id per local declaration      */
     int *gseq;                       /* locals declared when a goto ran      */
     wb_lv *L; pool *pl; int err;
     int depth;
@@ -299,6 +301,8 @@ struct wb_lv_func {
     const char *src;           /* chunk name where this function was defined */
     const char *rawname;       /* getinfo().source: the name exactly as given */
     const char **upname; int nup;   /* upvalues in first-use order (PUC's order) */
+    int *updecl;               /* declaration id of each upvalue (upvalueid) */
+    const void *chunkroot;     /* the AST pool of the chunk: cell identity    */
     env *defining;
     int nparams;               /* number of param names                      */
     const char **params;

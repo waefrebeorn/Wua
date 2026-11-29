@@ -102,10 +102,13 @@ static void scope_push(parser *P, const char *nm) {
         const char **nn = (const char **)realloc(P->scname, (size_t)nc * sizeof(*nn));
         int *nb = (int *)realloc(P->scblk, (size_t)nc * sizeof(*nb));
         int *nf = (int *)realloc(P->scfn, (size_t)nc * sizeof(*nf));
-        if (!nn || !nb || !nf) return;
-        P->scname = nn; P->scblk = nb; P->scfn = nf; P->csc = nc;
+        int *nd = (int *)realloc(P->scdecl, (size_t)nc * sizeof(*nd));
+        if (!nn || !nb || !nf || !nd) return;
+        P->scname = nn; P->scblk = nb; P->scfn = nf; P->scdecl = nd; P->csc = nc;
     }
-    P->scname[P->nsc] = nm; P->scblk[P->nsc] = cur_blk(P); P->scfn[P->nsc] = P->fnid; P->nsc++;
+    P->scname[P->nsc] = nm; P->scblk[P->nsc] = cur_blk(P); P->scfn[P->nsc] = P->fnid;
+    P->scdecl[P->nsc] = P->ndecl++;         /* the cell identity of this local */
+    P->nsc++;
 }
 
 static void push_local(parser *P, const char *nm, int attr) {
@@ -452,29 +455,30 @@ static void al_walk(parser *P, ex *e, int **v, int *n, int *cap) {
  * (a global, reached through _ENV, which becomes an upvalue too). The order is
  * first use, which is the order Lua reports from debug.getupvalue.
  */
-static void up_add(parser *P, int f, const char *nm) {
+static void up_add(parser *P, int f, const char *nm, int decl) {
     if (f < 0 || f >= P->nups) return;
     struct uplist *u = &P->ups[f];
     for (int i = 0; i < u->n; i++) if (!strcmp(u->names[i], nm)) return;
     if (u->n >= u->cap) {
         int nc = u->cap ? u->cap * 2 : 4;
         const char **nv = (const char **)realloc(u->names, (size_t)nc * sizeof(*nv));
-        if (!nv) return;
-        u->names = nv; u->cap = nc;
+        int *nd = (int *)realloc(u->decl, (size_t)nc * sizeof(*nd));
+        if (!nv || !nd) return;
+        u->names = nv; u->decl = nd; u->cap = nc;
     }
-    u->names[u->n++] = nm;
+    u->names[u->n] = nm; u->decl[u->n] = decl; u->n++;
 }
 
 static void note_name(parser *P, const char *nm) {
-    int owner = -1;
+    int owner = -1, decl = -1;
     for (int i = P->nsc - 1; i >= 0; i--)
-        if (!strcmp(P->scname[i], nm)) { owner = P->scfn[i]; break; }
+        if (!strcmp(P->scname[i], nm)) { owner = P->scfn[i]; decl = P->scdecl[i]; break; }
     if (owner == P->fnid) return;                       /* a local of this one */
     if (owner < 0) {                                    /* unbound: a global */
-        for (int f = 0; f <= P->fnid; f++) up_add(P, f, "_ENV");
+        for (int f = 0; f <= P->fnid; f++) up_add(P, f, "_ENV", -1);
         return;
     }
-    for (int f = owner + 1; f <= P->fnid; f++) up_add(P, f, nm);
+    for (int f = owner + 1; f <= P->fnid; f++) up_add(P, f, nm, decl);
 }
 
 static ex *parse_funcbody(parser *P, const char *name, int is_method) {
@@ -557,8 +561,9 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method) {
         struct uplist *u = &P->ups[myfn];
         f->nup = u->n;
         f->upname = u->n ? (const char **)wb_lv_arena_alloc(P->L, (size_t)u->n * sizeof(char *)) : NULL;
-        for (int i = 0; i < u->n; i++) ((const char **)f->upname)[i] = u->names[i];
-        free(u->names); u->names = NULL; u->n = u->cap = 0;
+        f->updecl = u->n ? (int *)wb_lv_arena_alloc(P->L, (size_t)u->n * sizeof(int)) : NULL;
+        for (int i = 0; i < u->n; i++) { ((const char **)f->upname)[i] = u->names[i]; f->updecl[i] = u->decl[i]; }
+        free(u->names); free(u->decl); u->names = NULL; u->decl = NULL; u->n = u->cap = 0;
     }
     return f;
 }
