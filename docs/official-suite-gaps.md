@@ -1458,3 +1458,26 @@ runs after the finalizers, while keeping it is what :314 wants. So the
 distinction is not ordering: it is whether the weak table is reached through the
 dying object's own metatable.
 
+## 137: a both-weak table drops an entry when either side is garbage
+
+Item 136 left gc.lua:449 open with the note that it needs the KEY pass before the
+finalizers while :314 needs it after. The resolution is not ordering: a table
+that is weak on BOTH sides is swept when EITHER side is garbage, and that sweep
+belongs with the early (value) pass. A pure weak-KEY table keeps its key into
+the finalizer. Two lines, no reordering: gc.lua :449 -> :463.
+
+## 138: collectgarbage("count") cannot see strings
+
+gc.lua:463-466 asserts the count grows by 8 MB when two 4 MB long strings are
+stored in a table. Measured:
+
+    m = 60, after 8 MB of keys: 64   (delta 4)   lua54ref: 21 -> 8213
+    after a collect:            64              lua54ref: 4117
+
+Count is built from live TABLE bytes plus everything allocated since the last
+cycle, so a long string contributes nothing. Reporting it needs per-string
+liveness (a generation per long string), which the value representation does not
+carry -- `const char *` plus length, no header, and C string literals flow
+through the same code path, so writing a header in front of every string is not
+safe. Left as a documented divergence with the measurement.
+

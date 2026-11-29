@@ -2389,7 +2389,14 @@ void wb_lv_gc_collect(wb_lv *L) {
         for (size_t j = 0; j < t->cap; j++) {
             wb_lv_kv *kv = &t->e[j];
             if (!kv->used || kv->tomb) continue;
-            if ((weak & GC_WEAK_V) && gc_dead_this_cycle(L, kv->v)) {
+            /* A table that is weak on BOTH sides drops an entry when EITHER
+             * side is garbage (lua's atomic step), and it does so here, before
+             * the finalizers: gc.lua:449 asserts next(x) == nil from inside a
+             * __gc for a __mode='kv' table whose two entries each have one dead
+             * side. A pure weak-KEY table is different -- its key survives into
+             * the finalizer (gc.lua:314) -- so that side stays late. */
+            if (((weak & GC_WEAK_V) && gc_dead_this_cycle(L, kv->v)) ||
+                ((weak & GC_WEAK_V) && (weak & GC_WEAK_K) && gc_dead_this_cycle(L, kv->k))) {
                 /* Leave a TOMBSTONE, not an empty slot: lookups walk the probe
                  * chain and clearing `used` made iteration stop early -- a weak
                  * table with 20 live keys reported 2 entries. */
