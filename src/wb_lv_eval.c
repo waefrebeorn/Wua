@@ -759,6 +759,11 @@ wb_lv_value wb_lv_index(wb_lv *L, wb_lv_value obj, wb_lv_value key) {
                 return call_meta_named(L, h, obj, key, "__index");
             }
         }
+        /* A value WITH a metatable indexes to nil when __index has no such key
+         * (a string has __index = the string library, so ('_ENV').x is nil and
+         * the failure happens later, on the arithmetic -- errors.lua:26). Only a
+         * value with no metatable at all is an index error. */
+        if (m) return wb_lv_nil();
         wb_lv_error(L, "attempt to index a %s value%s", wb_lv_type_name(obj.t), wb_lv_varinfo(L, 0));
         return wb_lv_nil();
     }
@@ -1109,6 +1114,27 @@ static int wb_lv_eval_multi_tail(wb_lv *L, ex *e, env *en) {
             }
         }
     }
+    /* Name the callee for "attempt to call a nil value": a tail call skipped
+     * this, so the message borrowed the name from the enclosing call -- inside
+     * pcall every error read "(global 'pcall')" and errors.lua:27 compared the
+     * wrong text (measured: "local a={}; return a.bbbb(3)" reported pcall). */
+    if (e->t == N_CALL) {
+        if (e->e1 && e->e1->t == N_NAME) {
+            L->pending_name = e->e1->name;
+            const char *w = "global";
+            for (env *q = en; q; q = q->parent)
+                if (wb_lv_table_get(L, q->t, wb_lv_str(e->e1->name)).t != WB_LV_NIL) { w = "local"; break; }
+            L->pending_what = w;
+        } else if (e->e1 && e->e1->t == N_INDEX && e->e1->e2 && e->e1->e2->t == N_STR) {
+            L->pending_name = e->e1->e2->str;
+            L->pending_what = "field";
+        }
+    } else if (e->e1 && e->e1->e2 && e->e1->e2->t == N_STR) {
+        L->pending_name = e->e1->e2->str;
+        L->pending_what = "method";
+    }
+    L->curline = e->line;      /* the message must carry the CALL's line: a
+                                * tail call reported ":0" otherwise */
     L->tail_fn = callee; L->tail_args = args; L->tail_n = na;
     L->tail = 1;
     return 1;

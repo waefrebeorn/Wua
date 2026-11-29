@@ -1662,3 +1662,36 @@ a closure binds the DECLARATION visible where it was created, not the name it
 finds when it runs -- and the measurement says any partial version has to touch
 the read/write path together with the scope structure, not just the scope.
 
+## 148: indexing a value that HAS a metatable yields nil, and tail calls name their callee
+
+Two fixes in the error/naming path, both measured against lua54ref:
+
+1. wb_lv_index consulted __index for a string (the string library) and then, if
+   the key was missing, fell through to "attempt to index a string value". A
+   value that HAS a metatable indexes to nil; only a value with no metatable at
+   all is an index error. `("abc").x` was an error where Lua gives nil, so
+   `('_ENV').x + 1` failed at the wrong step:
+
+       before: :1: attempt to index a string value
+       after:  :1: attempt to perform arithmetic on a nil value (field 'x')
+       lua54ref: identical
+
+2. A tail call never recorded which variable it was calling, so the message
+   borrowed the name from the enclosing call. Inside pcall every nil call read
+   "(global 'pcall')" -- which is where the `pcall`-is-nil noise in the earlier
+   gc.lua trace came from, not from a lost global. wb_lv_eval_multi_tail now
+   names the callee like the normal call path does:
+
+       "local a={}; return a.bbbb(3)"  -> (field 'bbbb')   [was (global 'pcall')]
+       "aaa={}; ... return aaa:bbbb(3)" -> (method 'bbbb')  [was (global 'pcall')]
+
+   The line in those two messages is still 0 where Lua says 1: the tail call is
+   executed by the caller's loop, which has already reset curline. Separate
+   defect, still open.
+
+Rejected in the same stretch: marking each closure's body scope so name errors
+could say "upvalue" instead of "local". A closure SNAPSHOTS the scopes it
+captures, so the outer variable ends up inside a scope owned by the closure --
+the marker says "local" anyway, and it made `aaa.bbb:ddd(9)` report
+"upvalue 'aaa'". errors.lua mismatches 22 -> 23; reverted.
+
