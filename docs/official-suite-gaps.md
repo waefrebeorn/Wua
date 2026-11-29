@@ -658,3 +658,27 @@ math.lua: 403 -> 659.
     empty" for m > n.
 
 math.lua now **passes** (rc=0, "OK").
+
+
+## Patterns and string slicing: bytes, not C strings
+
+66. **`%z`/`%Z` were missing from the character classes** (pm.lua:148).
+67. **`string.gsub` truncated a replacement at the first NUL.** The replacement was
+    walked as a C string, so `utf8.charpattern` -- `[ -Â-ý][-¿]*`,
+    which starts with a NUL inside the bracket -- became `[`. Every pattern
+    adapted through pm.lua's `PU` helper was wrong (pm.lua:157).
+68. **`utf8.charpattern` borrowed a stack array.** The bytes were right
+    (`static` now) but the value pointed at a buffer that had gone out of scope.
+69. **`string.gmatch` advanced past empty matches instead of rejecting them.** A
+    match ending where the previous one ended is rejected and the scan advances
+    one byte; advancing directly produced two matches per boundary
+    (`-a--b--c-`, pm.lua:193).
+70. **`string.sub`/`string.byte` computed offsets before clamping.** Positions are
+    now clamped to the string the way lstrlib's `posrelatI`/`getendpos` do, so
+    `string.sub(s, mininteger, maxinteger)` is the whole string rather than ""
+    (the sum wrapped), and an empty interval returns NO values rather than one
+    nil -- `string.char(string.byte(s, 1, 0))` must be `""` (strings.lua:98).
+    `string.byte("hi", -3)` is also empty now: the end defaults to the raw start
+    position, not the clamped one.
+
+pm.lua: 148 -> 212, strings.lua: 51 -> 90+.

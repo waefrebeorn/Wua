@@ -28,6 +28,7 @@ static int match_class(int c, int cl) {
     case 'u': res = isupper(c); break;
     case 'w': res = isalnum(c); break;
     case 'x': res = isxdigit(c); break;
+    case 'z': res = (c == 0); break;      /* %z is the zero byte, %Z everything else */
     default: return (cl == c);
     }
     if (isupper(cl)) res = !res;
@@ -270,15 +271,38 @@ static wb_lv_value s_len(wb_lv *L, wb_lv_value *a, int n) {
     return wb_lv_integer((int64_t)a[0].slen);
 }
 
+static int64_t check_i(wb_lv *L, wb_lv_value v, const char *who, int n) {
+    int ok;
+    int64_t i = wb_lv_tointeger(v, &ok);
+    if (!ok) wb_lv_error(L, "bad argument #%d to '%s' (number has no integer representation)", n, who);
+    return i;
+}
+
+/* lstrlib's posrelatI / getendpos: the position is clamped to [0, len] BEFORE it
+ * is converted to an offset, so string.sub(s, mininteger, maxinteger) is the
+ * whole string. Computing mini + len wrapped and produced "". */
+static int64_t posrelat_i(int64_t pos, size_t len) {      /* 1-based start */
+    if (pos > 0) return pos;
+    if (pos == 0) return 1;
+    if (pos < -(int64_t)len) return 1;
+    return (int64_t)len + pos + 1;
+}
+
+static int64_t getendpos(int64_t pos, size_t len) {       /* 1-based inclusive end */
+    if (pos > (int64_t)len) return (int64_t)len;
+    if (pos >= 0) return pos;
+    if (pos < -(int64_t)len) return 0;
+    return (int64_t)len + pos + 1;
+}
+
 static wb_lv_value s_sub(wb_lv *L, wb_lv_value *a, int n) {
     if (n < 1 || a[0].t != WB_LV_STR) return wb_lv_nil();
     size_t l = a[0].slen;
-    int i = posrelat(n >= 2 ? wb_lv_tointeger(a[1], NULL) : 1, l);
-    int j = posrelat(n >= 3 ? wb_lv_tointeger(a[2], NULL) : (int64_t)l, l);
-    if (i < 1) i = 1;
-    if (j > (int)l) j = (int)l;
-    if (i > j) return wb_lv_strl(wb_lv_intern(L, "", 0), 0);
-    return wb_lv_strl(wb_lv_intern(L, a[0].as.s + i - 1, (size_t)(j - i + 1)), (size_t)(j - i + 1));
+    int64_t i = posrelat_i(n >= 2 && a[1].t != WB_LV_NIL ? check_i(L, a[1], "sub", 2) : 1, l);
+    int64_t j = getendpos(n >= 3 && a[2].t != WB_LV_NIL ? check_i(L, a[2], "sub", 3) : (int64_t)l, l);
+    if (i <= j)
+        return wb_lv_strl(wb_lv_intern(L, a[0].as.s + i - 1, (size_t)(j - i + 1)), (size_t)(j - i + 1));
+    return wb_lv_strl(wb_lv_intern(L, "", 0), 0);
 }
 
 static wb_lv_value s_rep(wb_lv *L, wb_lv_value *a, int n) {
@@ -339,15 +363,18 @@ static wb_lv_value s_reverse(wb_lv *L, wb_lv_value *a, int n) {
 static wb_lv_value s_byte(wb_lv *L, wb_lv_value *a, int n) {
     if (n < 1 || a[0].t != WB_LV_STR) return wb_lv_nil();
     size_t l = a[0].slen;
-    int i = posrelat(n >= 2 ? wb_lv_tointeger(a[1], NULL) : 1, l);
-    int j = posrelat(n >= 3 ? wb_lv_tointeger(a[2], NULL) : (int64_t)i, l);
-    if (i < 1) i = 1;
-    if (j > (int)l) j = (int)l;
-    if (i > j) return wb_lv_nil();
-    int cnt = j - i + 1;
-    wb_lv_value *out = WB_LV_ALLOCN(wb_lv_value, cnt, L);
-    for (int k = 0; k < cnt; k++) out[k] = wb_lv_integer((unsigned char)a[0].as.s[i - 1 + k]);
-    return wb_lv_multi_value(L, out, cnt);
+    int64_t pi = (n >= 2 && a[1].t != WB_LV_NIL) ? check_i(L, a[1], "byte", 2) : 1;
+    int64_t i = posrelat_i(pi, l);
+    /* the END defaults to the raw start position (lstrlib passes 'pi'), which is
+     * what makes string.byte("hi", -3) an empty interval rather than byte 1 */
+    int64_t j = getendpos((n >= 3 && a[2].t != WB_LV_NIL) ? check_i(L, a[2], "byte", 3) : pi, l);
+    /* an empty interval yields NO values, not one nil: string.byte(s, 1, 0) must
+     * be usable directly as string.char(...)'s argument list (strings.lua:98). */
+    if (i > j) return wb_lv_multi_value(L, NULL, 0);
+    int64_t cnt = j - i + 1;
+    wb_lv_value *out = WB_LV_ALLOCN(wb_lv_value, (size_t)cnt, L);
+    for (int64_t k = 0; k < cnt; k++) out[k] = wb_lv_integer((unsigned char)a[0].as.s[i - 1 + k]);
+    return wb_lv_multi_value(L, out, (int)cnt);
 }
 
 static wb_lv_value s_char(wb_lv *L, wb_lv_value *a, int n) {
@@ -602,12 +629,17 @@ static wb_lv_value s_match(wb_lv *L, wb_lv_value *a, int n) {
     return wb_lv_nil();
 }
 
-typedef struct { const char *src; size_t ls; const char *pat; size_t lp; int64_t pos; } gmatch_state;
+typedef struct { const char *src; size_t ls; const char *pat; size_t lp; size_t pos; const char *lastmatch; int started; } gmatch_state;
 
 static wb_lv_value iter_gmatch(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)n;
     gmatch_state *st = (gmatch_state *)ud;
     matchstate ms;
+    /* lstrlib's gmatch_aux: the scan restarts at the END of the previous match,
+     * and a match that ends where the previous one ended is REJECTED (the scan
+     * then advances a byte). Advancing past empty matches instead of rejecting
+     * them produced two matches per boundary ("-a--b--c--" instead of
+     * "-a-b-c-", pm.lua:193). */
     const char *s = st->src + st->pos;
     while (s <= st->src + st->ls) {
         memset(&ms, 0, sizeof ms);
@@ -616,8 +648,10 @@ static wb_lv_value iter_gmatch(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         ms.p_end = st->pat + st->lp;
         ms.level = 0;
         const char *e = match(&ms, s, st->pat);
-        if (e) {
-            st->pos = (e == s) ? (size_t)(e - st->src) + 1 : (size_t)(e - st->src);
+        if (e && !(st->started && e == st->lastmatch)) {
+            st->lastmatch = e;
+            st->started = 1;
+            st->pos = (size_t)(e - st->src);
             wb_lv_value out[MAXCAPTURES];
             int nc = push_captures(L, &ms, s, e, out);
             return wb_lv_multi_value(L, out, nc);
@@ -693,8 +727,13 @@ static wb_lv_value s_gsub(wb_lv *L, wb_lv_value *a, int n) {
             lastmatch = e;
             /* apply the replacement */
             if (a[2].t == WB_LV_STR) {
-                for (const char *r = a[2].as.s; *r; r++) {
-                    if (*r == '%' && *(r + 1)) {
+                /* Walk the replacement by LENGTH: a replacement string may hold
+                 * NULs (utf8.charpattern does) and stopping at the first NUL
+                 * truncated every '%' -> charpattern substitution (pm.lua's
+                 * PU helper, pm.lua:157). */
+                const char *rs = a[2].as.s, *re = a[2].as.s + a[2].slen;
+                for (const char *r = rs; r < re; r++) {
+                    if (*r == '%' && r + 1 < re) {
                         r++;
                         if (*r == '%') { if (len + 2 > cap) { cap = cap*2+32; buf = (char*)realloc(buf, cap); } buf[len++] = '%'; }
                         else if (isdigit((unsigned char)*r)) {
