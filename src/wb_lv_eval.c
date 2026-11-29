@@ -210,6 +210,9 @@ static env *new_env(wb_lv *L, env *parent) { if (L->prof_on) L->prof.newenv++;
     e->consts = wb_lv_table_new(L, 0, 4);
     e->parent = parent;
     e->envtbl = parent ? parent->envtbl : L->globals;   /* inherited _ENV */
+    e->fnid = parent ? parent->fnid : NULL;             /* a block belongs to its
+                        * function: a name declared in it is a LOCAL, not an
+                        * upvalue (errors.lua's messages) */
     env_push(L, e);                 /* track active scopes for the GC       */
     return e;
 }
@@ -356,6 +359,16 @@ static int env_has_name(wb_lv *L, env *en, const char *nm) {
     return 0;
 }
 
+/* local / upvalue / global, the way PUC's messages word it: a name found in the
+ * scope owned by the RUNNING function is a local; found in an enclosing function's
+ * scope it is an upvalue; not found at all is a global. */
+const char *wb_lv_name_kind(wb_lv *L, env *en, const char *name) {
+    for (env *c = en; c; c = c->parent)
+        if (wb_lv_table_get(L, c->t, wb_lv_str(name)).t != WB_LV_NIL)
+            return (c->fnid && c->fnid == (void *)L->cur_fn) ? "local" : "upvalue";
+    return "global";
+}
+
 const char *wb_lv_varinfo(wb_lv *L, int which) {
     static char buf[2][96];
     char *o = buf[which ? 1 : 0];
@@ -364,8 +377,7 @@ const char *wb_lv_varinfo(wb_lv *L, int which) {
     if (!e) return o;
     switch (e->t) {
     case N_NAME:
-        snprintf(o, sizeof buf[0], " (%s '%s')",
-                 env_has_name(L, (env *)L->cur_env, e->name) ? "local" : "global", e->name);
+        snprintf(o, sizeof buf[0], " (%s '%s')", wb_lv_name_kind(L, (env *)L->cur_env, e->name), e->name);
         break;
     case N_INDEX:
         if (e->e2 && e->e2->t == N_STR) snprintf(o, sizeof buf[0], " (field '%s')", e->e2->str);
@@ -429,8 +441,7 @@ wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
         int ok1, ok2;
         int64_t x = to_int(L, a, &ok1), y = to_int(L, b, &ok2);
         if (!ok1 || !ok2) {
-            wb_lv_error(L, "number%s has no integer representation (line %d)",
-                        wb_lv_varinfo(L, ok1 ? 1 : 0), L->curline);
+            wb_lv_error(L, "number has no integer representation (line %d)", L->curline);
             return wb_lv_nil();
         }
         int64_t r = 0;
@@ -632,6 +643,9 @@ wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
             return wb_lv_bool(!wb_lv_truthy(r));
         }
     }
+    if (a.t == b.t)
+        wb_lv_error(L, "attempt to compare two %s values (line %d)",
+                    wb_lv_type_name(a.t), L->curline);
     wb_lv_error(L, "attempt to compare %s with %s (line %d)",
                 wb_lv_type_name(a.t), wb_lv_type_name(b.t), L->curline);
     return wb_lv_nil();
@@ -795,7 +809,10 @@ void wb_lv_setindex(wb_lv *L, wb_lv_value obj, wb_lv_value key, wb_lv_value v) {
             wb_lv_table_set(L, obj.as.tab, key, v);
             return;
         }
-        wb_lv_error(L, "attempt to index a %s value%s", wb_lv_type_name(obj.t), wb_lv_varinfo(L, 0));
+        { const char *pn = L->pending_name;
+          if (pn && *pn) wb_lv_error(L, "attempt to index a %s value (%s '%s')",
+                                     wb_lv_type_name(obj.t), L->pending_what ? L->pending_what : "global", pn);
+          else wb_lv_error(L, "attempt to index a %s value%s", wb_lv_type_name(obj.t), wb_lv_varinfo(L, 0)); }
         return;
     }
     /* a __newindex chain that comes back to itself: PUC stops at MAXTAGLOOP
@@ -1210,8 +1227,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
                 int ok; int64_t x = to_int(L, v, &ok);
                 if (ok) return wb_lv_integer(~x);
                 if (v.t == WB_LV_NUM) {
-                    wb_lv_error(L, "number%s has no integer representation (line %d)",
-                                wb_lv_varinfo(L, 0), L->curline);
+                    wb_lv_error(L, "number has no integer representation (line %d)", L->curline);
                     return wb_lv_nil();
                 }
             }
@@ -1422,6 +1438,7 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
             if ((L->hook_mask & 4) && !L->in_hook) L->hook_lastline = -1;   /* not while the hook itself runs */
         }
         env *e = new_env(L, fn->defining);
+        if (e) e->fnid = fn;              /* this frame's scopes belong to `fn` */
         if (!e) {
             free(pending);
             L->va = save_va; L->nva = save_nva; L->depth--; L->nframes = frame_base;
@@ -1862,7 +1879,23 @@ end" -> 3) */
         for (int i = 0; i < no && nr < 32; i++) rhs[nr++] = out[i];
         for (int i = 0; i < bounded; i++) {
             wb_lv_value v = (i < nr) ? rhs[i] : wb_lv_nil();
-            if (is_idx[i]) wb_lv_setindex(L, objs[i], keys[i], v);
+            if (is_idx[i]) {
+                /* Name the TARGET for an "attempt to index a nil value" here: the
+                 * pending name was whatever the previous call left behind, so
+                 * `a.x = 1` with a nil `a` reported some other variable entirely
+                 * (errors.lua's messages). */
+                const char *sn = L->pending_name, *sw = L->pending_what;
+                ex *tgt = e->list[i];
+                if (tgt && tgt->t == N_INDEX && tgt->e1 && tgt->e1->t == N_NAME) {
+                    L->pending_name = tgt->e1->name;
+                    L->pending_what = wb_lv_name_kind(L, en, tgt->e1->name);
+                } else if (tgt && tgt->t == N_INDEX && tgt->e1 && tgt->e1->t == N_INDEX &&
+                           tgt->e1->e2 && tgt->e1->e2->t == N_STR) {
+                    L->pending_name = tgt->e1->e2->str; L->pending_what = "field";
+                }
+                wb_lv_setindex(L, objs[i], keys[i], v);
+                L->pending_name = sn; L->pending_what = sw;
+            }
             else env_assign(L, en, e->list[i]->name, v);
             if (L->has_err) break;
         }
@@ -2089,7 +2122,14 @@ wb_lv_value r = exec(L, e->e2, en, &wr);
             double stop  = wb_lv_tonumber(v2, &ok2);
             double step  = wb_lv_tonumber(v3, &ok3);
             if (!ok1 || !ok2 || !ok3) {
-                wb_lv_error(L, "'for' initial value must be a number (line %d)", e->line);
+                /* PUC names the part and the value's type:
+                 * "bad 'for' limit (number expected, got table)" */
+                const char *part = !ok1 ? "initial" : (!ok2 ? "limit" : "step");
+                wb_lv_value bad = !ok1 ? v1 : (!ok2 ? v2 : v3);
+                /* PUC words it: "bad 'for' initial value" but "bad 'for' limit"
+                 * and "bad 'for' step" -- only the first carries "value". */
+                wb_lv_error(L, "bad 'for' %s%s (number expected, got %s) (line %d)",
+                            part, !ok1 ? " value" : "", wb_lv_type_name_of(bad), e->line);
                 L->curline = save; return wb_lv_nil();
             }
             if (step == 0) { wb_lv_error(L, "'for' step is zero (line %d)", e->line); L->curline = save; return wb_lv_nil(); }

@@ -145,7 +145,9 @@ const char *wb_lv_tostring(wb_lv_value v) {
  * "thread". */
 const char *wb_lv_type_name_of(wb_lv_value v) {
     if (v.t == WB_LV_TABLE && v.as.tab && v.as.tab->is_thread) return "thread";
-    if (v.t == WB_LV_TABLE && v.as.tab && v.as.tab->is_userdata) return "userdata";
+    /* PUC's io handles are userdata whose type NAME is "FILE*", and its messages
+     * use that: "bad 'for' initial value (number expected, got FILE*)" */
+    if (v.t == WB_LV_TABLE && v.as.tab && v.as.tab->is_userdata) return "FILE*";
     return wb_lv_type_name(v.t);
 }
 

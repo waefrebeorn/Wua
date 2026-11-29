@@ -2145,3 +2145,40 @@ Not fixed. The next step is to log the handle's creation and every env write tha
 stores it, so the cycle that misses it can be named. files.lua is one assert away
 from :220 and this is the only thing standing in front of it.
 
+## 168: error-message wordings that now match lua54ref exactly
+
+Five classes fixed in one pass, each verified against the reference on the same
+chunks (errors.lua's checkmessage cases):
+
+  local / upvalue / global. A name found in a scope owned by the RUNNING function
+  is a local; found in an enclosing function's scope it is an upvalue; not found is
+  a global. The call frame's scope now carries `fnid` and blocks inherit it.
+
+      local a,b,cc; (function () a.x = 1 end)()
+          before: (local 'f')     [a STALE name from an earlier error]
+          after:  (upvalue 'a')   lua54ref: identical
+      local t; t.x = 1
+          after:  (local 't')     lua54ref: identical
+
+  bad 'for' <part>. PUC words it "bad 'for' initial value (number expected, got
+  table)" -- with "value" only for the initial, and with the VALUE's type name:
+
+      for i = {}, 10 do end      -> bad 'for' initial value (number expected, got table)
+      for i = io.stdin, 10 do    -> ... got FILE*      (io handles are named FILE*)
+      for i = 1, {}, 10 do end   -> bad 'for' limit (number expected, got table)
+      for i = 1, 10, print do    -> bad 'for' step (number expected, got function)
+
+  two of a kind. "attempt to compare two function values" instead of "compare
+  function with function".
+
+  integer representation. "number has no integer representation" without the
+  "(constant '1.5')" suffix our varinfo added.
+
+  pcall's pending name. `pcall(nil)` reported "attempt to call a nil value (global
+  'pcall')" -- pcall's own call site leaked into the protected call. It is cleared
+  for the duration now: "attempt to call a nil value". (The reference also omits the
+  position prefix for that one; ours still prints it. Separate, smaller.)
+
+errors.lua still stops at :30 -- these were five of its ~22 message cases. Green set
+10/10 on the files that exercise messages and hooks.
+

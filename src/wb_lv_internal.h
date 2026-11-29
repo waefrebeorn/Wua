@@ -320,7 +320,12 @@ typedef struct env { struct env *parent; wb_lv_table *t; wb_lv_table *consts;
                      wb_lv_table *envtbl; int reused;
                      /* name -> declaration id, so a closure can tell WHICH
                       * declaration of a shadowed name it captured (item 122) */
-                     wb_lv_table *decls; } env;   /* reused: repeat body scope re-filled per iteration */
+                     wb_lv_table *decls;
+                     /* the function whose CALL FRAME owns this scope, or NULL for
+                      * scopes made outside a call. A name found in a scope with
+                      * fnid == the running function is a local; found above it, an
+                      * upvalue -- which is what the error messages must say. */
+                     void *fnid; } env;   /* reused: repeat body scope re-filled per iteration */
 
 struct wb_lv_func {
     unsigned gcgen;            /* the epoch this closure was last found live:

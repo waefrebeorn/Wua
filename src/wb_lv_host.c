@@ -508,7 +508,13 @@ static wb_lv_value cfn_pcall(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     if (!jb) { wb_lv_set_err(L, "out of memory"); return wb_lv_nil(); }
     if (setjmp(*jb) == 0) {
         wb_lv_value *out = NULL;
+        /* The protected call's callee is NOT a name in the caller: `pcall(f)`
+         * with a nil f reported "attempt to call a nil value (global 'pcall')"
+         * because the pending name of pcall's own call site leaked in. */
+        const char *spn = L->pending_name, *spw = L->pending_what;
+        L->pending_name = NULL; L->pending_what = NULL;
         int nr = wb_lv_call_value(L, args[0], args + 1, n - 1, &out);
+        L->pending_name = spn; L->pending_what = spw;
         /* A __close error raised while the callee's frame was torn down sets
          * has_err WITHOUT a longjmp, so "success" must also check the flag
          * (locals.lua:419). */
