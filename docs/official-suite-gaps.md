@@ -1209,3 +1209,16 @@ Note on measurement noise: constructs.lua once returned 1 at 78s and then
 passed at 111-129s on both the old and new binaries. That file is heavy and its
 runtime swings; a single failing run is not evidence, two runs are needed.
 
+## 124: activelines counts a function definition at its closing line
+
+`debug.getinfo(f,"L").activelines` was missing the line of a nested function
+definition: a definition statement is active on the line its body CLOSES, which
+is where Lua reports it, not on the line it starts. A three-line function
+declared inside another reported {5,6} where Lua reports {4,5,6}.
+
+Still open in db.lua:25: a statement whose expression spans lines
+(`a = b[1]` / `+` / `b[1]`) traces 2,2 in Wua where Lua traces 2,3 -- the ADD
+instruction carries the operator's line. Firing a line event from N_BINOP when
+its line differs was implemented and measured: it did not move db.lua and it
+adds events elsewhere, so it was reverted rather than kept.
+

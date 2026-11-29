@@ -426,7 +426,11 @@ static void al_walk(parser *P, ex *e, int **v, int *n, int *cap) {
      * e-slots (N_FORIN stores its expression COUNT in e4), and expressions
      * share their statement's line anyway */
     switch (e->t) {
-    case N_FUNC: case N_FUNCSTAT: case N_LOCALFUNC: return;   /* own table */
+    /* a function definition is active on the line its body CLOSES, which is
+     * where Lua reports it (db.lua counts the nested `end`) */
+    case N_LOCALFUNC: if (e->e1) al_add(P, e->e1->endline, v, n, cap); return;
+    case N_FUNCSTAT:  if (e->e2) al_add(P, e->e2->endline, v, n, cap); return;
+    case N_FUNC: return;                                   /* own table */
     case N_BLOCK:
         for (int i = 0; i < e->nlist; i++) al_walk(P, e->list[i], v, n, cap);
         return;
