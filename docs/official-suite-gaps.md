@@ -1038,3 +1038,14 @@ The walker must NOT follow N_FORIN's e4: that slot holds an expression COUNT
 cast to a pointer, and dereferencing it crashed the process. Only statement
 containers are followed for the same reason.
 
+## 114: file handles have a finalizer, the collector does not run it in loops
+
+Handles carry a `__gc` that closes the stream, and it works: 100 handles created
+by io.input(), one collectgarbage(), and 200 further opens all succeed. Inside
+files.lua's nested loop (5 opens per outer iteration, collectgarbage() after
+each group) nothing is reclaimed and the 255th open fails with "too many open
+files". An explicit `collectgarbage()` at top level reclaims; one called from
+inside a loop body does not. Suspected cause: the loop's env scopes are on the
+root stack and keep the handle locals alive across iterations, so the mark
+phase sees them as live. Recorded rather than papered over.
+

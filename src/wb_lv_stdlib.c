@@ -1018,6 +1018,20 @@ static wb_lv_value f_read(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 /* f:seek([whence [, offset]]) -- whence is argument 2 and the offset 3, and a
  * stream that cannot seek returns nil, a message and an errno code
  * (files.lua:83 seeks stdin and checks that shape). */
+/* a file handle that becomes garbage is closed by the collector
+ * (files.lua:102 opens 600 handles and expects GC to reclaim them) */
+static wb_lv_value f_gc(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    (void)L; (void)ud;
+    if (n < 1 || a[0].t != WB_LV_TABLE) return wb_lv_nil();
+    if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t != WB_LV_NIL) return wb_lv_nil();
+    if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("closed")).t != WB_LV_NIL) return wb_lv_nil();
+    wb_lv_value fv = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("f"));
+    if (fv.t == WB_LV_INT && fv.as.i) fclose((FILE *)(intptr_t)fv.as.i);
+    wb_lv_table_set(L, a[0].as.tab, wb_lv_str("closed"), wb_lv_bool(1));
+    wb_lv_table_set(L, a[0].as.tab, wb_lv_str("f"), wb_lv_integer(0));
+    return wb_lv_nil();
+}
+
 static wb_lv_value f_seek(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     FILE *f = get_file(L, (n >= 1) ? a[0] : wb_lv_nil(), 1);
@@ -1157,6 +1171,10 @@ static wb_lv_table *file_methods(wb_lv *L) {
     }
     wb_lv_table_set(L, mt, wb_lv_str("__index"), (wb_lv_value){ .t = WB_LV_TABLE, .as.tab = idx });
     wb_lv_table_set(L, mt, wb_lv_str("__name"), wb_lv_str("FILE*"));
+    {   /* a handle that becomes garbage is closed by the collector */
+        wb_lv_value g; g.t = WB_LV_CFUNCTION; g.as.cf.f = f_gc; g.as.cf.ud = NULL;
+        wb_lv_table_set(L, mt, wb_lv_str("__gc"), g);
+    }
     wb_lv_value holder; holder.t = WB_LV_TABLE; holder.as.tab = wb_lv_table_new(L, 0, 1);
     wb_lv_table_set(L, holder.as.tab, wb_lv_str("m"), (wb_lv_value){ .t = WB_LV_TABLE, .as.tab = mt });
     wb_lv_table_set(L, holder.as.tab, wb_lv_str("meta"), (wb_lv_value){ .t = WB_LV_BOOL, .as.b = 1 });
