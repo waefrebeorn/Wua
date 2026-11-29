@@ -244,9 +244,16 @@ static int keyeq(wb_lv_value a, wb_lv_value b) {
     return wb_lv_rawequal(a, b);
 }
 
-static void tgrow(wb_lv *L, wb_lv_table *t) {
+/* Returns 0 when the table could not grow. Callers raise "not enough memory":
+ * heavy.lua fills a table until the allocator gives up and its pcall expects a
+ * Lua error there, not a write through a NULL slot array. The cap also keeps
+ * nc * sizeof(*ne) from wrapping on 32-bit size arithmetic. */
+static int tgrow(wb_lv *L, wb_lv_table *t) {
     size_t nc = t->cap ? t->cap * 2 : 16;
+    if (nc > ((size_t)1 << 27) || nc < t->cap) return 0;   /* 134M slots */
+    if (nc > SIZE_MAX / sizeof(wb_lv_kv)) return 0;
     wb_lv_kv *ne = (wb_lv_kv *)wb_lv_arena_alloc(L, nc * sizeof(*ne));
+    if (!ne) return 0;
     if (t->e) for (size_t i = 0; i < t->cap; i++)
         if (t->e[i].used && !t->e[i].tomb) {      /* tombstones are dropped */
             unsigned hi = valhash(t->e[i].k) % nc, j = hi;
@@ -254,6 +261,7 @@ static void tgrow(wb_lv *L, wb_lv_table *t) {
             ne[j] = t->e[i];
         }
     t->e = ne; t->cap = nc;
+    return 1;
 }
 
 static wb_lv_kv *tfind(wb_lv_table *t, wb_lv_value k) {
@@ -282,7 +290,10 @@ wb_lv_table *wb_lv_table_new(wb_lv *L, int narr, int nrec) {
 void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
     if (L->prof_on) L->prof.ts++; if (k.t == WB_LV_NIL) { wb_lv_error(L, "table index is nil (line %d)", L->curline); return; }
     if (k.t == WB_LV_NUM && isnan(k.as.n)) { wb_lv_error(L, "table index is NaN (line %d)", L->curline); return; }
-    if (t->count * 2 >= t->cap) tgrow(L, t);
+    if (t->count * 2 >= t->cap && !tgrow(L, t)) {
+        wb_lv_error(L, "not enough memory");
+        return;
+    }
     wb_lv_kv *f = tfind(t, k);
     if (f) {
         if (v.t == WB_LV_NIL) {                /* assigning nil deletes the key */
@@ -309,7 +320,7 @@ void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
         size_t probes = 0;
         while (t->e[j].used && probes++ < t->cap) j = (j + 1) % t->cap;
         if (probes >= t->cap && t->e[j].used) {
-            tgrow(L, t);
+            if (!tgrow(L, t)) { wb_lv_error(L, "not enough memory"); return; }
             hi = valhash(k) % t->cap; j = hi;
             while (t->e[j].used) j = (j + 1) % t->cap;
         }

@@ -1490,3 +1490,17 @@ for them as well). A C closure's one upvalue is now identified by its state
 pointer. closure.lua moves from 262 to 266, where `debug.upvaluejoin` would need
 real per-activation upvalue cells -- item 122, still open.
 
+## 140: a table that cannot grow raises instead of writing through NULL
+
+heavy.lua fills a table until the allocator gives up (`a[i] = i` to math.huge,
+and the same with string.pack keys). `tgrow` handed the arena's NULL back as
+the new slot array and the next insert wrote into it: an access violation,
+exit 3221225477, no Lua error, nothing to catch.
+
+tgrow now reports failure, both callers raise "not enough memory", and the slot
+count is capped (2^27) so the byte arithmetic cannot wrap. Measured:
+
+    local a={} pcall(function() for i=1,math.huge do a[i]=i end end)
+    before: 3221225477 at ~16 M entries
+    after:  "tm.lua:1: not enough memory", len = 23 656 097, rc 0
+
