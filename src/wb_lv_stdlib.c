@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
 #include <locale.h>
 
 /* ---------------------------------------------------------------- table */
@@ -1014,17 +1015,43 @@ static wb_lv_value f_read(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     return wb_lv_strl(wb_lv_intern(L, buf, l), l);
 }
 
+/* f:seek([whence [, offset]]) -- whence is argument 2 and the offset 3, and a
+ * stream that cannot seek returns nil, a message and an errno code
+ * (files.lua:83 seeks stdin and checks that shape). */
 static wb_lv_value f_seek(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     FILE *f = get_file(L, (n >= 1) ? a[0] : wb_lv_nil(), 1);
     if (!f) return wb_lv_nil();
-    const char *whence = (n >= 3 && a[2].t == WB_LV_STR) ? a[2].as.s : "cur";
-    int w = SEEK_SET;
-    if (whence[0] == 'c') w = SEEK_CUR;
-    else if (whence[0] == 'e') w = SEEK_END;
-    long off = (n >= 2) ? (long)wb_lv_tointeger(a[1], NULL) : 0;
-    if (fseek(f, off, w) != 0) return wb_lv_nil();
-    return wb_lv_integer((int64_t)ftell(f));
+    const char *whence = (n >= 2 && a[1].t == WB_LV_STR) ? a[1].as.s : "cur";
+    int w = SEEK_CUR;
+    if (!strcmp(whence, "set")) w = SEEK_SET;
+    else if (!strcmp(whence, "end")) w = SEEK_END;
+    else if (strcmp(whence, "cur")) {
+        wb_lv_error(L, "bad argument #2 to 'seek' (invalid option '%s')", whence);
+        return wb_lv_nil();
+    }
+    long off = (n >= 3) ? (long)wb_lv_tointeger(a[2], NULL) : 0;
+    /* an absolute seek on a stream that is not a regular file (a pipe, the
+     * console) fails in Lua; the CRT here happily "succeeds", so ask the OS
+     * whether the handle is a disk file first */
+    int noseek = 0;
+    if (w != SEEK_CUR || off != 0) {
+        struct _stat st;
+        int fd = _fileno(f);
+        if (fd >= 0 && _fstat(fd, &st) == 0 && (st.st_mode & _S_IFREG) == 0) noseek = 1;
+    }
+    if (noseek || fseek(f, off, w) != 0) {
+        int e = errno;
+        char msg[256];
+        snprintf(msg, sizeof msg, "seek failed: %s", strerror(e));
+        wb_lv_value all[3];
+        all[0] = wb_lv_nil();
+        all[1] = wb_lv_str(wb_lv_intern(L, msg, strlen(msg)));
+        all[2] = wb_lv_integer(e);
+        return wb_lv_multi_value(L, all, 3);
+    }
+    long pos = ftell(f);
+    return wb_lv_integer(pos < 0 ? 0 : pos);
 }
 
 typedef struct { FILE *f; } line_state;
@@ -1085,7 +1112,10 @@ static wb_lv_value i_write(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         if (v.t == WB_LV_STR) fwrite(v.as.s, 1, v.slen, out);
         else if (v.t == WB_LV_INT || v.t == WB_LV_NUM) fputs(wb_lv_tostring_intern(L, v), out);
     }
-    return wb_lv_nil();
+    /* io.write returns the file it wrote to, so `io.write(s):seek()` chains
+     * (files.lua:88) */
+    wb_lv_value h = wb_lv_get_global(L, "__wua_stdout");
+    return (h.t == WB_LV_TABLE) ? h : wb_lv_nil();
 }
 
 
@@ -1119,7 +1149,7 @@ static wb_lv_table *file_methods(wb_lv *L) {
     wb_lv_table *mt = wb_lv_table_new(L, 0, 8);
     wb_lv_table *idx = wb_lv_table_new(L, 0, 8);
     struct { const char *n; wb_lv_cfn f; } ms[] = {
-        {"close", i_close}, {"flush", i_flush}, {"write", f_write}, {"read", f_read},
+        {"close", i_close}, {"flush", i_flush}, {"write", f_write}, {"read", f_read}, {"seek", f_seek},
         {NULL, NULL}};
     for (int i = 0; ms[i].n; i++) {
         wb_lv_value f; f.t = WB_LV_CFUNCTION; f.as.cf.f = ms[i].f; f.as.cf.ud = NULL;
@@ -1187,6 +1217,9 @@ static wb_lv_value i_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_table_set(L, a[0].as.tab, wb_lv_str("closed"), wb_lv_bool(1));
     return wb_lv_bool(1);
 }
+/* f:lines(): an iterator over the file's lines. */
+static wb_lv_value f_lines(wb_lv *L, wb_lv_value *a, int n, void *ud);
+
 static wb_lv_value i_flush(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)ud;
     if (n >= 1 && a[0].t == WB_LV_TABLE) {
