@@ -416,3 +416,19 @@ has three plausible causes and only the trace distinguishes them.
 Measured: `pcall(next, {10,20}, 3)` → false, "invalid key to 'next'";
 `for k in pairs(t) do t[k]=nil end` visits every key (5 sequence + 3 hash);
 nextvar.lua 8 -> 456.
+
+
+## `table.remove`: the position rules
+
+34. **`table.remove` clamped instead of validating, and deleted at the wrong
+    index.** Lua's position defaults to `#t` and is checked
+    (`(unsigned)pos - 1 <= #t`, so `#t + 1` is legal and removes nothing);
+    the entry deleted is the position the shift loop ends on, not `#t`. Wua
+    clamped out-of-range positions and always deleted `#t`, so
+    `table.remove(a, #a+1)` silently dropped the last element and a removal at
+    index 0 of an empty table was unreachable (nextvar.lua:456, 460, 477).
+35. **`#t` counted deleted keys.** With the dead-key scheme above, `ipres` found
+    the dead entry and reported one element too many, so the *second*
+    `table.remove` in a row returned nil. The length now ignores dead slots.
+
+nextvar.lua: 456 -> 488.

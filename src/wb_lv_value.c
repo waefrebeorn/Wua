@@ -266,7 +266,11 @@ wb_lv_value wb_lv_table_get(wb_lv *L, const wb_lv_table *tt, wb_lv_value k) {
 /* present(k): is integer key 1..k present? (not a tombstone, value non-nil) */
 static int ipres(const wb_lv_table *t, int64_t n) {
     wb_lv_value k; k.t = WB_LV_INT; k.as.i = n;
-    return tfind((wb_lv_table *)t, k) != NULL;
+    wb_lv_kv *f = tfind((wb_lv_table *)t, k);
+    /* A DELETED key keeps its identity so next(t, k) can find the position; it
+     * is not part of the sequence length. Counting it made #t report one too
+     * many after table.remove and broke the next remove (nextvar.lua:460). */
+    return f != NULL && (!f->tomb || (f->dead && f->v.t != WB_LV_NIL));
 }
 
 size_t wb_lv_table_len(const wb_lv_table *tt) {

@@ -55,18 +55,30 @@ static wb_lv_value t_remove(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (n < 1 || a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'remove' (table expected)"); return wb_lv_nil(); }
     wb_lv_table *t = a[0].as.tab;
     size_t len = wb_lv_table_len(t);
+    /* luaL_optinteger: the position defaults to #t, and an explicit position is
+     * VALIDATED (not clamped). With #t == 0 the default position is 0, so
+     * table.remove({[0]="ban"}) removes index 0 -- nextvar.lua:456 checks it. */
     int64_t pos = (n >= 2) ? check_int(L, a[1], "remove", 2) : (int64_t)len;
-    if (len == 0) return wb_lv_nil();
-    if (pos < 1 || pos > (int64_t)len) pos = (int64_t)len;
+    /* luaL_argcheck(L, (lua_Unsigned)pos - 1u <= (lua_Unsigned)size): a position
+     * of size+1 is legal (it removes nothing), and only pos < 1 or pos > size+1
+     * is out of bounds. */
+    if (pos != (int64_t)len && ((uint64_t)pos - 1u > (uint64_t)len)) {
+        wb_lv_error(L, "bad argument #2 to 'remove' (position out of bounds)");
+        return wb_lv_nil();
+    }
+    /* luaB/tremove deletes the entry at the FINAL position, not at #t: with
+     * pos == #t + 1 the shift loop never runs, so nothing is removed
+     * (nextvar.lua:474 checks table.remove(a, #a+1) leaves a[#a] intact). */
     wb_lv_value k; k.t = WB_LV_INT; k.as.i = pos;
     wb_lv_value v = wb_lv_table_get(L, t, k);
-    for (int64_t i = pos; i < (int64_t)len; i++) {
-        wb_lv_value k2; k2.t = WB_LV_INT; k2.as.i = i + 1;
+    int64_t p = pos;
+    for (; p < (int64_t)len; p++) {
+        wb_lv_value k2; k2.t = WB_LV_INT; k2.as.i = p + 1;
         wb_lv_value v2 = wb_lv_table_get(L, t, k2);
-        k2.as.i = i;
+        k2.as.i = p;
         wb_lv_table_set(L, t, k2, v2);
     }
-    wb_lv_value k3; k3.t = WB_LV_INT; k3.as.i = (int64_t)len;
+    wb_lv_value k3; k3.t = WB_LV_INT; k3.as.i = p;
     wb_lv_table_set(L, t, k3, wb_lv_nil());
     return v;
 }
