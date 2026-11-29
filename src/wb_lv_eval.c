@@ -748,7 +748,12 @@ static wb_lv_value eval(wb_lv *L, ex *e, env *en) {
     }
     int save = L->curline;
     L->curline = e->line;
-    if (L->hook_mask & 4) fire_line_hook(L, e->line);   /* expressions too */
+    if (L->hook_mask & 4) {
+        /* a block reports its OWN entry line (the 'then'/'else' the VM jumps to),
+         * not the line of its first statement; the chunk root has neither */
+        if (e->t != N_BLOCK) fire_line_hook(L, e->line);
+        else if (e->op == 1) fire_line_hook(L, e->line);   /* then/elseif/else body */
+    }
     if (L->nframes > 0 && L->nframes <= 512) L->flines[L->nframes - 1] = (unsigned short)(e->line > 65535 ? 0 : e->line);
     L->eval_depth++;
     wb_lv_value r = eval_impl(L, e, en);
@@ -1238,6 +1243,14 @@ int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int narg
     int save_ll = L->hook_lastline;
     L->hook_lastline = -1;                 /* a new function starts un-traced */
     int r = call_lua_results_inner(L, fn, args, nargs);
+    /* the implicit return is attributed to the function's last line (PUC's
+     * RETURN instruction); the line hook sees it before the call returns */
+    if (!L->has_err && fn->endline > 0 && (L->hook_mask & 4)) {
+        const char *kc = L->chunkname;
+        if (fn->src) L->chunkname = fn->src;
+        fire_line_hook(L, fn->endline);
+        L->chunkname = kc;
+    }
     L->cur_fn = save;
     L->chunkname = save_chunk;
     L->hook_lastline = save_ll;
@@ -1503,7 +1516,12 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
     /* PUC fires a line event whenever the VM moves to a new line, expressions
      * included (db.lua's expected traces are per source line, not per
      * statement); fire_line_hook ignores repeats. */
-    if (L->hook_mask & 4) fire_line_hook(L, e->line);
+    if (L->hook_mask & 4) {
+        /* a block reports its OWN entry line (the 'then'/'else' the VM jumps to),
+         * not the line of its first statement; the chunk root has neither */
+        if (e->t != N_BLOCK) fire_line_hook(L, e->line);
+        else if (e->op == 1) fire_line_hook(L, e->line);   /* then/elseif/else body */
+    }
 
     switch (e->t) {
     case N_BLOCK: {

@@ -1359,6 +1359,10 @@ static wb_lv_value d_getlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 static wb_lv_value d_sethook(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     L->hook_mask = 0;
+    /* the line the hook is installed on has already been reported: without
+     * this the caller's own line is the first event and every expected trace
+     * is off by one (db.lua's test() sets the hook and calls on one line) */
+    L->hook_lastline = L->curline;
     L->hook_fn = wb_lv_nil();
     if (n >= 1 && (a[0].t == WB_LV_FUNCTION || a[0].t == WB_LV_CFUNCTION)) {
         L->hook_fn = a[0];

@@ -547,20 +547,25 @@ static ex *parse_stmt(parser *P) {
         s->t = N_IF;
         s->e1 = parse_expr(P);
         if (P->err) return s;
+        /* PUC attributes the IF instruction to the condition's line: the trace
+         * starts at the condition, not at the 'if' keyword (db.lua's traces) */
+        if (s->e1) s->line = s->e1->line;
         int thenline = P->cur.line;           /* the 'then' token's line */
         expect(P, T_THEN, "'then' expected");
         int m = 0;
         s->e2 = parse_block(P, &m);
-        if (s->e2) s->e2->line = thenline;    /* a line hook reports the jump line */
+        if (s->e2) { s->e2->line = thenline; s->e2->op = 1; }   /* jump target: trace it */
         /* chain elseif/else into a list: e3 = else block, list = elseif pairs */
         ex **branches = NULL; int nb = 0, cap = 0;
         while (m & U_ELSEIF) {
+            int elseifline = P->cur.line;
             wb_lv_next_tok(P);               /* consume 'elseif' */
             ex *cond = parse_expr(P);
             if (P->err) break;
             expect(P, T_THEN, "'then' expected");
             int m2 = 0;
             ex *body = parse_block(P, &m2);
+            if (body) { body->line = elseifline; body->op = 1; }
             if (nb >= cap) { cap = cap ? cap * 2 : 4; branches = (ex **)realloc(branches, (size_t)cap * 2 * sizeof(ex *)); }
             branches[nb * 2] = cond; branches[nb * 2 + 1] = body; nb++;
             m = m2;
@@ -568,7 +573,9 @@ static ex *parse_stmt(parser *P) {
         if (m & U_ELSE) {
             /* parse_block already consumed the 'else' */
             int m3 = 0;
+            int elsline = s->e2 ? s->e2->endline : 0;
             s->e3 = parse_block(P, &m3);
+            if (s->e3) { s->e3->line = s->e3->line; s->e3->op = 1; }
             m = m3;
         }
         if (!(m & U_END)) perr_here(P, "'end' expected");
@@ -795,7 +802,7 @@ static ex *parse_block_impl(parser *P, int until, int *matched) {
     P->blk++;
     ex *b = espawn(P->pl);
     if (!b) { perr_here(P, "out of AST pool"); return NULL; }
-    b->t = N_BLOCK; b->line = P->cur.line;
+    b->t = N_BLOCK; b->line = P->cur.line; b->op = 0;   /* op==1 marks a jump target */
     ex **stmts = NULL; int ns = 0, cap = 0;
     *matched = 0;
     for (;;) {

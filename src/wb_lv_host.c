@@ -1157,6 +1157,12 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     if (n >= 4 && args[3].t == WB_LV_TABLE) fn->defining = wb_lv_env_for_table(L, args[3].as.tab);
     /* the chunk owns its name (chunkbuf is a stack local) */
     fn->src = wb_lv_intern(L, chunkname, strlen(chunkname));
+    if (!binary) {                 /* a dump has no lines at all */
+        size_t k = srclen; int nl = 1;
+        for (size_t q = 0; q < k; q++) if (src[q] == '\n') nl++;
+        if (k && src[k-1] == '\n') nl--;   /* a trailing newline is not a line */
+        fn->endline = nl;          /* PUC's final RETURN sits on the last line */
+    }
     wb_lv_value r; r.t = WB_LV_FUNCTION; r.as.fn = fn;
     return r;
 }

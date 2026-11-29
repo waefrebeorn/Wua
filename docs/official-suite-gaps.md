@@ -973,8 +973,22 @@ still stops at `wrong trace!!`: for
     math.sin(1)
     then a=1 else a=2 end
 
-PUC emits 2,3,4,7 and Wua emits 1,4,12. The remaining work is parser line
-attribution for control-flow nodes: the block that owns the first statement
-carries the chunk's first (empty) line, and the condition and else-branch
-nodes report their parent's line instead of their own token.
+FIXED: the trace now matches PUC exactly (2,3,4,7 and 11,2,3,4,7,12 for the
+probe). The rules that got there:
+  - an IF statement is attributed to its CONDITION's line (PUC's first
+    instruction is the condition), so no event for the bare `if`;
+  - then/elseif/else bodies carry the keyword's line and are the only blocks
+    that emit an event (op == 1), so a jump target is traced once;
+  - a chunk's implicit RETURN sits on its last source line, which fires when
+    the call returns;
+  - installing a hook records the current line, so the caller's own line is
+    not the first event.
+
+## 108: activelines boundaries
+
+`debug.getinfo(test, "SfL")` must satisfy `lastlinedefined == linedefined + 10`
+for db.lua's `test` (19..29). Wua's lastlinedefined is one short in that case,
+so the boundary assertions at db.lua:43 fail even though every trace test
+passes. Next step: confirm the parser's P->endline survives a body whose last
+statement is itself an `end`-terminated construct.
 
