@@ -560,3 +560,31 @@ constructs.lua: 10 -> 306, locals.lua: 82 -> 148.
     inserts still take 0.17 s against 0.007 s.)
 
 constructs.lua now **passes** (rc=0, "OK").
+
+
+## `table.move`, `table.sort`, and `#t` with a metamethod
+
+50. **`table.move` ignored its destination argument type and the metamethods.**
+    `table.move(t, 1, 2, 3, 4)` must raise (argument #5 is not a table); Wua
+    silently moved inside `t`. Reads must go through `__index` and writes through
+    `__newindex`, and the two range checks are ltablib's own:
+    `f > 0 || e < maxinteger + f` ("too many elements to move") and
+    `t <= maxinteger - n + 1` ("destination wrap around"). The bound is not an
+    element count, which matters: `table.move(t, 1, maxinteger, 0)` is legal and
+    intended to loop, while `table.move({}, 0, maxinteger, 1)` raises
+    (sort.lua:170-185 tests both).
+51. **`#` threw away a non-numeric `__len`.** `__len` returning `'abc'` makes
+    `#t == 'abc'` in Lua; Wua converted it to a number, got 0, and
+    `table.insert` then "succeeded" on that table. `#` now returns the
+    metamethod's value unchanged, and the table library applies luaL_len's
+    numeric rule -- "object length is not an integer" (sort.lua:69-75).
+52. **`table.sort` was a hand-rolled quicksort.** It had no comparator-validity
+    bounds, so a comparator that is not a strict weak order walked off the array
+    (sort.lua:204 wants "invalid order function for sorting"), no "array too
+    big" check for a `__len` of maxinteger (it tried to allocate that much and
+    crashed), and its default order was a string/double compare instead of the
+    `<` operator -- so `table.sort` on tables with `__lt` produced garbage and
+    integer keys beyond 2^53 compared wrongly. It is now ltablib's auxsort and
+    partition, index for index, over a value array.
+
+sort.lua now **passes** (rc=0, "OK").

@@ -56,12 +56,20 @@ static void tseti(wb_lv *L, wb_lv_table *t, int64_t i, wb_lv_value v) {
     wb_lv_table_set(L, t, k, v);
 }
 
+/* luaL_len: a __len that is not an integer value raises. Returning 0 instead let
+ * table.insert succeed on a table whose length is 'abc' (sort.lua:75). */
 static int64_t tlen(wb_lv *L, wb_lv_value tv) {
     if (tv.t != WB_LV_TABLE) return 0;
     if (!has_meta_t(tv.as.tab)) return (int64_t)wb_lv_table_len(tv.as.tab);
-    size_t n = 0;
-    if (wb_lv_len(L, tv, &n)) return (int64_t)n;
-    return (int64_t)wb_lv_table_len(tv.as.tab);
+    wb_lv_value lv = wb_lv_len_value(L, tv);
+    if (L->has_err) return 0;
+    if (lv.t == WB_LV_INT) return lv.as.i;
+    if (lv.t == WB_LV_NUM) {
+        double d = lv.as.n;
+        if (d == (double)(int64_t)d) return (int64_t)d;
+    }
+    wb_lv_error(L, "object length is not an integer");
+    return 0;
 }
 
 static wb_lv_value t_insert(wb_lv *L, wb_lv_value *a, int n, void *ud) {
@@ -175,48 +183,68 @@ static wb_lv_value t_pack(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     return r;
 }
 
+/* table.sort's default order IS the `<` operator: it compares integers exactly
+ * and calls __lt, which is how sort.lua:305 sorts 10 tables by a field. The old
+ * version string-compared, double-compared numbers and answered "not less" for
+ * everything else -- tables came out in arrival order and large integers
+ * compared wrongly. */
 static int cmp_less(wb_lv *L, wb_lv_value a, wb_lv_value b) {
-    if (a.t == WB_LV_STR && b.t == WB_LV_STR) return strcmp(a.as.s, b.as.s) < 0;
-    if ((a.t == WB_LV_INT || a.t == WB_LV_NUM) && (b.t == WB_LV_INT || b.t == WB_LV_NUM)) {
-        double x = (a.t == WB_LV_INT) ? (double)a.as.i : a.as.n;
-        double y = (b.t == WB_LV_INT) ? (double)b.as.i : b.as.n;
-        return x < y;
-    }
-    return 0;
+    return wb_lv_truthy(wb_lv_compare(L, '<', a, b));
 }
 
-static void quicksort(wb_lv *L, wb_lv_value *arr, int lo, int hi, wb_lv_value cmp) {
-    while (lo < hi) {
-        int i = lo, j = hi;
-        wb_lv_value pivot = arr[(lo + hi) / 2];
-        while (i <= j) {
-            int less;
-            if (cmp.t != WB_LV_NIL) {
-                wb_lv_value args[2]; args[0] = arr[i]; args[1] = pivot;
-                less = wb_lv_truthy(wb_lv_call(L, cmp, args, 2));
-            } else less = cmp_less(L, arr[i], pivot);
-            while (less) {
-                i++;
-                if (cmp.t != WB_LV_NIL) {
-                    wb_lv_value args[2]; args[0] = arr[i]; args[1] = pivot;
-                    less = wb_lv_truthy(wb_lv_call(L, cmp, args, 2));
-                } else less = cmp_less(L, arr[i], pivot);
-            }
-            if (cmp.t != WB_LV_NIL) {
-                wb_lv_value args[2]; args[0] = pivot; args[1] = arr[j];
-                less = wb_lv_truthy(wb_lv_call(L, cmp, args, 2));
-            } else less = cmp_less(L, pivot, arr[j]);
-            while (less) {
-                j--;
-                if (cmp.t != WB_LV_NIL) {
-                    wb_lv_value args[2]; args[0] = pivot; args[1] = arr[j];
-                    less = wb_lv_truthy(wb_lv_call(L, cmp, args, 2));
-                } else less = cmp_less(L, pivot, arr[j]);
-            }
-            if (i <= j) { wb_lv_value tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp; i++; j--; }
+/* ltablib.c's auxsort, over an array of values. The two "invalid order
+ * function" guards are the point: a comparator that is not a strict weak order
+ * makes the partition scans run off the end, which used to walk memory until it
+ * crashed (sort.lua:204 expects the error instead). */
+static int slt(wb_lv *L, wb_lv_value *a, int64_t i, int64_t j, wb_lv_value cmp) {
+    if (cmp.t != WB_LV_NIL) {
+        wb_lv_value args[2]; args[0] = a[i]; args[1] = a[j];
+        return wb_lv_truthy(wb_lv_call(L, cmp, args, 2));
+    }
+    return cmp_less(L, a[i], a[j]);
+}
+
+static void sswap(wb_lv_value *a, int64_t i, int64_t j) {
+    wb_lv_value t = a[i]; a[i] = a[j]; a[j] = t;
+}
+
+/* ltablib.c's partition: i and j are pre-incremented, and the guards are part of
+ * the contract -- `i == up-1` means the comparator says a[up-1] < P although
+ * a[up-1] IS P, and `j < i` means it ordered a[j] > P after crossing. Both raise
+ * "invalid order function for sorting" instead of running off the array. */
+static int64_t partition_at(wb_lv *L, wb_lv_value *a, int64_t lo, int64_t up, wb_lv_value cmp) {
+    int64_t i = lo, j = up - 1;
+    for (;;) {
+        while (++i, slt(L, a, i, up - 1, cmp)) {
+            if (L->has_err) return i;
+            if (i == up - 1) { wb_lv_error(L, "invalid order function for sorting"); return i; }
         }
-        if (j - lo < hi - i) { quicksort(L, arr, lo, j, cmp); lo = i; }
-        else { quicksort(L, arr, i, hi, cmp); hi = j; }
+        while (--j, slt(L, a, up - 1, j, cmp)) {
+            if (L->has_err) return j;
+            if (j < i) { wb_lv_error(L, "invalid order function for sorting"); return j; }
+        }
+        if (j < i) { sswap(a, up - 1, i); return i; }
+        sswap(a, i, j);
+    }
+}
+
+static void auxsort(wb_lv *L, wb_lv_value *a, int64_t lo, int64_t up, wb_lv_value cmp) {
+    while (lo < up) {
+        int64_t p, n;
+        if (slt(L, a, up, lo, cmp)) sswap(a, lo, up);   /* a[up] < a[lo]? */
+        if (L->has_err) return;
+        if (up - lo == 1) return;                       /* two elements: done */
+        p = (lo + up) / 2;
+        if (slt(L, a, p, lo, cmp)) sswap(a, p, lo);      /* a[p] < a[lo]? */
+        else if (slt(L, a, up, p, cmp)) sswap(a, p, up); /* a[up] < a[p]? */
+        if (L->has_err) return;
+        if (up - lo == 2) return;                        /* three elements */
+        sswap(a, p, up - 1);                             /* pivot to a[up-1] */
+        p = partition_at(L, a, lo, up, cmp);
+        if (L->has_err) return;
+        if (p - lo < up - p) { auxsort(L, a, lo, p - 1, cmp); n = p - lo; lo = p + 1; }
+        else { auxsort(L, a, p + 1, up, cmp); n = up - p; up = p - 1; }
+        (void)n;
     }
 }
 
@@ -225,41 +253,66 @@ static wb_lv_value t_sort(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (n < 1 || a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'sort' (table expected)"); return wb_lv_nil(); }
     wb_lv_table *t = a[0].as.tab;
     int64_t len = tlen(L, a[0]);
+    if (L->has_err) return wb_lv_nil();
+    /* luaL_argcheck(L, n < INT_MAX, 1, "array too big"): a __len of maxinteger
+     * would otherwise try to allocate that many values and die (sort.lua:199). */
+    if (len > INT_MAX) { wb_lv_error(L, "array too big"); return wb_lv_nil(); }
     if (len < 2) return wb_lv_nil();
     wb_lv_value *arr = WB_LV_ALLOCN(wb_lv_value, (size_t)len, L);
     for (int64_t i = 0; i < len; i++) arr[i] = tgeti(L, t, i + 1);
     wb_lv_value cmp = (n >= 2) ? a[1] : wb_lv_nil();
-    quicksort(L, arr, 0, (int)len - 1, cmp);
+    auxsort(L, arr, 0, len - 1, cmp);
     for (int64_t i = 0; i < len; i++) tseti(L, t, i + 1, arr[i]);
     return wb_lv_nil();
 }
 
 static wb_lv_value t_move(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    if (n < 3 || a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'move' (table expected)"); return wb_lv_nil(); }
+    if (n < 3 || a[0].t != WB_LV_TABLE) {
+        wb_lv_error(L, "bad argument #1 to 'move' (table expected)");
+        return wb_lv_nil();
+    }
     int64_t f = check_int(L, a[1], "move", 2);
     int64_t e = check_int(L, a[2], "move", 3);
-    int64_t t = (n >= 4) ? check_int(L, a[3], "move", 4) : f;
-    wb_lv_table *dst = (n >= 5 && a[4].t == WB_LV_TABLE) ? a[4].as.tab : a[0].as.tab;
-    if (e >= f) {
-        if (t > e || t <= f || dst != a[0].as.tab) {
-            for (int64_t i = 0; i <= e - f; i++) {
-                wb_lv_value k; k.t = WB_LV_INT; k.as.i = f + i;
-                wb_lv_value v = wb_lv_table_get(L, a[0].as.tab, k);
-                k.as.i = t + i;
-                wb_lv_table_set(L, dst, k, v);
-            }
+    int64_t t = (n >= 4 && a[3].t != WB_LV_NIL) ? check_int(L, a[3], "move", 4) : f;
+    /* The destination defaults to the source table, and an explicit one must BE a
+     * table -- `table.move(t,1,2,3,4)` has to raise, not silently move within t
+     * (sort.lua:94). */
+    int di = (n >= 5 && a[4].t != WB_LV_NIL) ? 4 : 0;
+    if (di == 4 && a[4].t != WB_LV_TABLE) {
+        wb_lv_error(L, "bad argument #5 to 'move' (table expected)");
+        return wb_lv_nil();
+    }
+    wb_lv_table *src = a[0].as.tab, *dst = a[di].as.tab;
+    /* Reads go through __index and writes through __newindex: sort.lua moves a
+     * proxy whose __index computes k*10 and expects the values to arrive. */
+    if (f <= e) {
+        /* ltablib.c's tmove, exactly:
+         *   argcheck(f > 0 || e < LUA_MAXINTEGER + f, 3, "too many elements to move")
+         *   n = e - f + 1
+         *   argcheck(t <= LUA_MAXINTEGER - n + 1, 4, "destination wrap around")
+         * The bound is not the element COUNT: `table.move(t, 1, maxinteger, 0)`
+         * is legal and would loop, while `table.move({}, 0, maxinteger, 1)`
+         * raises (sort.lua:170-185 distinguishes the two). */
+        /* Signed, exactly as ltablib.c: with f <= 0 the sum cannot overflow,
+         * so the || short-circuit is what keeps this defined. (An unsigned form
+         * rejected f = mininteger+1, e = -1, which Lua accepts.) */
+        if (!(f > 0 || e < INT64_MAX + f)) {
+            wb_lv_error(L, "bad argument #3 to 'move' (too many elements to move)");
+            return wb_lv_nil();
+        }
+        int64_t cnt = e - f + 1;                    /* safe: the check above */
+        if (!(t <= INT64_MAX - cnt + 1)) {   /* signed: t may be negative */
+            wb_lv_error(L, "bad argument #4 to 'move' (destination wrap around)");
+            return wb_lv_nil();
+        }
+        if (t > e || t <= f || src != dst) {
+            for (int64_t i = 0; i < cnt; i++) tseti(L, dst, t + i, tgeti(L, src, f + i));
         } else {
-            for (int64_t i = e - f; i >= 0; i--) {
-                wb_lv_value k; k.t = WB_LV_INT; k.as.i = f + i;
-                wb_lv_value v = wb_lv_table_get(L, a[0].as.tab, k);
-                k.as.i = t + i;
-                wb_lv_table_set(L, dst, k, v);
-            }
+            for (int64_t i = cnt - 1; i >= 0; i--) tseti(L, dst, t + i, tgeti(L, src, f + i));
         }
     }
-    if (n >= 5 && a[4].t == WB_LV_TABLE) return a[4];
-    return a[0];
+    return a[di];
 }
 
 void wb_lv_register_table(wb_lv *L) {

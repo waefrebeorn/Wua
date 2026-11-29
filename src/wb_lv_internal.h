@@ -249,6 +249,7 @@ env        *wb_lv_env_for_table(wb_lv *L, wb_lv_table *t);
 wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b);
 wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b);
 int         wb_lv_len(wb_lv *L, wb_lv_value v, size_t *out);
+wb_lv_value wb_lv_len_value(wb_lv *L, wb_lv_value v);
 wb_lv_value wb_lv_concat(wb_lv *L, wb_lv_value a, wb_lv_value b);
 wb_lv_value wb_lv_index(wb_lv *L, wb_lv_value obj, wb_lv_value key);
 void        wb_lv_setindex(wb_lv *L, wb_lv_value obj, wb_lv_value key, wb_lv_value v);

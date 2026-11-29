@@ -476,6 +476,21 @@ wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
     return wb_lv_nil();
 }
 
+/* `#` returns whatever __len gives, unchanged: a __len returning a string makes
+ * `#t` that string (sort.lua checks #t == 'abc'). The numeric form used by the
+ * table library is a separate question, so this returns the raw value. */
+wb_lv_value wb_lv_len_value(wb_lv *L, wb_lv_value v) {
+    if (v.t == WB_LV_STR) return wb_lv_integer((int64_t)v.slen);
+    if (v.t == WB_LV_TABLE) {
+        wb_lv_table *m = wb_lv_getmetatable(L, v);
+        wb_lv_value f = m ? wb_lv_table_get(L, m, wb_lv_str("__len")) : wb_lv_nil();
+        if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) return wb_lv_call(L, f, &v, 1);
+        return wb_lv_integer((int64_t)wb_lv_table_len(v.as.tab));
+    }
+    wb_lv_error(L, "attempt to get length of a %s value (line %d)", wb_lv_type_name(v.t), L->curline);
+    return wb_lv_nil();
+}
+
 int wb_lv_len(wb_lv *L, wb_lv_value v, size_t *out) {
     if (v.t == WB_LV_STR) { *out = v.slen; return 1; }
     if (v.t == WB_LV_TABLE) {
@@ -856,11 +871,8 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
             }
             wb_lv_error(L, "attempt to perform bitwise operation on a %s value (line %d)", wb_lv_type_name(v.t), L->curline);
             return wb_lv_nil();
-        case '#': {
-            size_t n;
-            if (!wb_lv_len(L, v, &n)) return wb_lv_nil();
-            return wb_lv_integer((int64_t)n);
-        }
+        case '#':
+            return wb_lv_len_value(L, v);
         }
         return wb_lv_nil();
     }
