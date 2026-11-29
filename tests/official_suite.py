@@ -62,6 +62,11 @@ def build_runner(tmp):
           [os.path.join(SRC, c) for c in CORE_SRCS] + ["-lm", "-o", wf]
     if os.name == "nt":
         cmd.insert(-2, "-Wl,--stack,33554432")   # one C frame per Lua call
+    # The interpreter's depth limits are a stack budget (src/wb_lv_internal.h).
+    # The suite gives it 32 MB, so raise them the way a host with a large stack
+    # would: Lua copes with thousands of nested calls when it has the room, and
+    # cstack.lua/vararg.lua measure exactly that.
+    cmd[1:1] = ["-DWB_LV_MAX_EVAL_DEPTH=2000", "-DWB_LV_MAX_CALL=2000"]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit("build failed:\n" + r.stderr[-2000:])

@@ -54,8 +54,19 @@ typedef struct ex {
 /* Lua's own limits. All three are independent: the parser can recurse
  * iteratively (a postfix chain) while eval recurses per node. */
 #define WB_LV_MAX_DEPTH 200
+/* Depth limits are a stack budget, not a language constant. The defaults are
+ * sized for the 1 MB stack an embedding host gets by default (600 levels there
+ * die with 0xC00000FD instead of a clean error); a host that gives the
+ * interpreter a large stack can raise them at build time:
+ *   -DWB_LV_MAX_EVAL_DEPTH=2000 -DWB_LV_MAX_CALL=2000
+ * tests/official_suite.py does exactly that, because Lua copes with thousands
+ * of nested calls when it has the stack for it. */
+#ifndef WB_LV_MAX_EVAL_DEPTH
 #define WB_LV_MAX_EVAL_DEPTH 200
+#endif
+#ifndef WB_LV_MAX_CALL
 #define WB_LV_MAX_CALL 190
+#endif
 
 typedef struct { ex n[WB_LV_MAX_EX]; int cnt; } pool;
 

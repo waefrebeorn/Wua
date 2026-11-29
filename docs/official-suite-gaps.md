@@ -198,3 +198,35 @@ Effect on the suite: `gengc.lua` passes again (and now for real — the first
 "pass" was against a build before the live-set change), `gc.lua` advances from
 line 15 to line 262 ("clearing tables", "weak tables"), and `closure.lua` runs
 instead of hanging.
+
+## Arity, unpack overflow, and the depth limits (same day)
+
+23. **`table.insert` accepted the wrong number of arguments.**
+    `table.insert({}, 2, 3, 4)` must raise "wrong number of arguments to
+    'insert'" before the position is looked at, and `table.insert({}, 1, 2, 3)`
+    must raise too; Wua inserted in one case and reported a position error in
+    the other (sort.lua:16).
+24. **`table.unpack` overflowed its count.** `unpack(t, 0, math.maxinteger)` and
+    `unpack(t, math.mininteger, math.maxinteger)` computed `j - i + 1` in
+    int64, wrapped negative, and returned nothing where Lua raises "too many
+    results" (sort.lua:48-52). The span is computed in unsigned arithmetic now.
+25. **An explicit `nil` index meant "number expected".** `table.unpack(args, 1,
+    args.n)` with `args.n == nil` must use the default (`luaL_optinteger`);
+    Wua raised (vararg.lua).
+
+## The depth limits are a stack budget, not a language constant
+
+`WB_LV_MAX_EVAL_DEPTH` / `WB_LV_MAX_CALL` were 200/190. Raising them to 600 with
+the interpreter on a **default 1 MB stack** turns a clean error into
+0xC00000FD — measured, both for a 550-deep recursion and for the whole of
+vararg.lua/cstack.lua — so the defaults stay at 200/190 and both macros are now
+`#ifndef`-guarded for a host that gives the interpreter a large stack.
+
+`tests/official_suite.py` builds with `-Wl,--stack,33554432` and therefore passes
+`-DWB_LV_MAX_EVAL_DEPTH=2000 -DWB_LV_MAX_CALL=2000`. That is honest about what
+it measures but it does **not** unblock vararg.lua/cstack.lua: they still report
+"expression nested too deeply (limit 2000)", because Wua charges an eval level
+per nested **argument evaluation**, so its depth counter climbs far faster than
+Lua's call depth. Fixing those two files needs the call path to evaluate
+arguments iteratively rather than recursively — a structural change, not a
+constant.

@@ -23,6 +23,14 @@ static wb_lv_value t_insert(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 2 || a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'insert' (table expected)"); return wb_lv_nil(); }
     wb_lv_table *t = a[0].as.tab;
+    /* Lua accepts exactly 2 or 3 arguments; anything else is "wrong number of
+     * arguments to 'insert'" BEFORE the position is validated (sort.lua:16
+     * checks table.insert({}, 2, 3, 4) and table.insert({}, 1, 2, 3)).
+     * Wua accepted the 4-argument form and inserted with the 3-argument one. */
+    if (n > 3) {
+        wb_lv_error(L, "wrong number of arguments to 'insert'");
+        return wb_lv_nil();
+    }
     size_t len = wb_lv_table_len(t);
     if (n == 2) {
         wb_lv_value k; k.t = WB_LV_INT; k.as.i = (int64_t)len + 1;
@@ -93,11 +101,20 @@ static wb_lv_value t_concat(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 static wb_lv_value t_unpack(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 1 || a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'unpack' (table expected)"); return wb_lv_nil(); }
-    int64_t i = (n >= 2) ? check_int(L, a[1], "unpack", 2) : 1;
-    int64_t j = (n >= 3) ? check_int(L, a[2], "unpack", 3) : (int64_t)wb_lv_table_len(a[0].as.tab);
-    int cnt = (int)(j - i + 1);
-    if (cnt <= 0) return wb_lv_nil();
-    if (cnt > 4096) { wb_lv_error(L, "too many results to unpack"); return wb_lv_nil(); }
+    /* An explicit nil is "argument absent" (luaL_optinteger): vararg.lua calls
+     * table.unpack(args, 1, args.n) where args.n may be nil, and Lua treats
+     * that as the default rather than raising "number expected". */
+    int64_t i = (n >= 2 && a[1].t != WB_LV_NIL) ? check_int(L, a[1], "unpack", 2) : 1;
+    int64_t j = (n >= 3 && a[2].t != WB_LV_NIL) ? check_int(L, a[2], "unpack", 3)
+                                                : (int64_t)wb_lv_table_len(a[0].as.tab);
+    /* Compute the span in unsigned arithmetic: j - i + 1 overflows int64 for
+     * unpack(t, 0, math.maxinteger) or unpack(t, math.mininteger, math.maxinteger),
+     * and the wrapped negative count made Wua return no values where Lua raises
+     * "too many results" (sort.lua:48-52). */
+    if (j < i) return wb_lv_nil();                 /* empty range: no results */
+    uint64_t span = (uint64_t)j - (uint64_t)i;     /* count - 1, no overflow */
+    if (span >= 4096u) { wb_lv_error(L, "too many results to unpack"); return wb_lv_nil(); }
+    int cnt = (int)span + 1;
     wb_lv_value *out = WB_LV_ALLOCN(wb_lv_value, cnt, L);
     for (int k = 0; k < cnt; k++) {
         wb_lv_value key; key.t = WB_LV_INT; key.as.i = i + k;
