@@ -1261,3 +1261,14 @@ So the missing piece is a ROOT: at that boundary the collector does not see the
 local that holds the handle. Dump the root set (globals, envst[], stk[], va[])
 at that boundary and diff it against the scope chain the evaluator is using.
 
+## 127: coroutine.close does not unwind the coroutine
+
+`coroutine.close(co)` marks the coroutine dead without running its pending
+to-be-closed variables: a `<close>` handler inside a suspended coroutine never
+runs (`CLOSING` is printed by lua54ref, never by Wua). coroutine.lua:160-174
+depends on it, because the handler closes the coroutine from inside itself and
+that must come back as false + "cannot close a running coroutine".
+
+What did change: that branch now RETURNS false plus the message instead of
+raising. Only the main-thread case raises.
+

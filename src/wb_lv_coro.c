@@ -332,9 +332,14 @@ static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         return wb_lv_nil();
     }
     if (co->state == CO_RUNNING || co->state == CO_NORMAL) {
-        wb_lv_error(L, "cannot close a %s coroutine",
-                    co->state == CO_NORMAL ? "normal" : "running");
-        return wb_lv_nil();
+        /* coroutine.close returns false + a message for a coroutine that cannot
+         * be closed; only the MAIN thread case raises (coroutine.lua:173 reads
+         * the message from the return values, not from a pcall) */
+        wb_lv_value out[2];
+        out[0] = wb_lv_bool(0);
+        out[1] = wb_lv_str(co->state == CO_NORMAL ? "cannot close a normal coroutine"
+                                                  : "cannot close a running coroutine");
+        return wb_lv_multi_value(L, out, 2);
     }
     co->state = CO_DEAD;
     return wb_lv_bool(1);
