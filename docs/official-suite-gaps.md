@@ -1038,14 +1038,18 @@ The walker must NOT follow N_FORIN's e4: that slot holds an expression COUNT
 cast to a pointer, and dereferencing it crashed the process. Only statement
 containers are followed for the same reason.
 
-## 114: file handles have a finalizer, the collector does not run it in loops
+## 114: file handles have a finalizer, but a tight loop exhausts the CRT
 
-Handles carry a `__gc` that closes the stream, and it works: 100 handles created
-by io.input(), one collectgarbage(), and 200 further opens all succeed. Inside
-files.lua's nested loop (5 opens per outer iteration, collectgarbage() after
-each group) nothing is reclaimed and the 255th open fails with "too many open
-files". An explicit `collectgarbage()` at top level reclaims; one called from
-inside a loop body does not. Suspected cause: the loop's env scopes are on the
-root stack and keep the handle locals alive across iterations, so the mark
-phase sees them as live. Recorded rather than papered over.
+Handles carry a `__gc` that closes the stream, and it runs: 100 handles created
+by `io.input()`, ONE `collectgarbage()` at top level, then 200 further opens all
+succeed. What does not work is reclamation DURING a loop — a single
+`for i=1,600 do local g = io.open(f) end` fails at open 510 (the CRT's handle
+limit), and a nested loop that calls `collectgarbage()` after every group of
+five still exhausts it. A `collectgarbage()` executed at top level after the
+loop does reclaim.
 
+So the finalizer pass works when a collection is triggered from top-level code
+and not when it is triggered from a loop body, where every active scope is on
+the GC root stack. That points at the root set (or the per-iteration scope
+tables) rather than at the finalizer itself; it needs a proper look at what a
+loop iteration keeps reachable. Recorded, not papered over.
