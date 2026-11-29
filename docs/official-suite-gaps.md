@@ -1176,3 +1176,17 @@ otherwise would be a lie.
 A chunk's single upvalue is _ENV (locals.lua:75), and the _ENV value an env
 holds is the env's own table when the scope was built for a table (locals.lua:82).
 
+## 122: upvalue identity is per declaration, but Lua's is per activation
+
+A closure that captures a block local gets a fresh cell each time the block
+runs, so `goto.lua`'s loop around `::l1:: local b` produces closures that share
+'b' within one pass and not across passes (goto.lua:198-206). Wua's identity is
+(chunk, declaration), which is right for a local declared once and wrong for one
+declared repeatedly.
+
+Closing this needs declaration ids at run time: an env entry would carry the
+declaration it came from, and the cell would be (env activation, declaration).
+The parser already assigns the ids (`P->ndecl`, carried on every function's
+updecl array); what is missing is the same id on N_LOCAL when the scope is
+created, and an env that is genuinely fresh per block activation.
+
