@@ -1942,3 +1942,30 @@ So something in the harness context changes the first event of a chunk that is
 provably right on its own. Not yet identified -- and stated as such rather than
 guessed at. Green set 18/18 throughout.
 
+## 160: CORRECTION -- an assignment reports the LAST operand's line, not its first
+
+Item 154 said db.lua's mismatch was that "the assignment reports its LAST line, not
+its first", and assumed PUC wants the first. That was backwards. Measured, three
+chunks, both engines, same harness:
+
+    chunk                       lua54ref        wua
+    a = 1 <nl> + <nl> 2         3               1,3
+    a = 1 <nl> + 2              2               1,2
+    local b = {10} <nl> a = b[1] <nl> + <nl> b[1] <nl> b = 4
+                                1,3,4,3,4,5     1,2,5
+
+So PUC's line event for an assignment sits on the line of the LAST sub-expression
+evaluated (the SETGLOBAL/SETTABLE instruction), not on the statement's first token.
+Our model fires at the statement start, which is why every db.lua trace mismatch
+after the loop/if work was an assignment spanning lines: ours is one event on line
+1, PUC's is one event on line 3 (case A).
+
+That also explains the "+1 event" cases: with X and Y newlines inserted, PUC
+reports 3 and 4 alternately (the operands), we report the statement start once.
+
+No code change this round: the rule is now known and unambiguous, and the next
+attempt needs the hook to fire at the last-evaluated operand's line for
+assignments (and the analogous rule for local declarations, which the same data
+shows: `local b = {10}` alone reports 2 in both engines, so plain declarations
+already agree).
+
