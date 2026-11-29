@@ -1283,3 +1283,21 @@ below always assumed).
 It does NOT explain item 126: with the leak fixed the handle at :208 is still
 finalized while its local is alive, so the missing root is elsewhere.
 
+## 129: big.lua's nil `assert` is a yield-through-__index problem, not a load bug
+
+big.lua:22 loads a 1.7 MB chunk with `env = {assert = assert, ...}`, then empties
+env (:26) and gives it `__index = function(t,n) coroutine.yield('g'); return
+_G[n] end` (:29), and resumes the same function through coroutine.wrap (:35).
+The chunk then dies with "attempt to call a nil value (global 'assert')" at its
+line 3.
+
+Ruled out: the load path. The same shape -- semicolon-separated, 263144 entries,
+1.73 MB source, custom env with only assert/string -- loads and runs correctly
+here (probe: len 1730960, run true 0). So the source size, the env argument and
+the table literal are all fine.
+
+That leaves the yield: a global access inside the chunk must go through the
+__index metamethod and suspend there, and after the resume the metamethod's
+`return _G[n]` must deliver a value. Wua returns nil, i.e. the resume does not
+carry the metamethod's return back into the running chunk.
+
