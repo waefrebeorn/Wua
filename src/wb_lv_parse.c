@@ -655,6 +655,7 @@ static ex *parse_stmt(parser *P) {
         expect(P, T_DBCOLON, "'::' expected");
         /* only now is the text after the label visible: a label that closes its
          * block may be jumped to over a local declaration */
+        while (tok_is(P, ';')) wb_lv_next_tok(P);   /* `::l1::;;` still closes it */
         /* 'until' is NOT a clean block end: its condition still sees the body's
          * locals, so a label just before it can be jumped into (goto.lua:35). */
         p_label(P, lab, labline, tok_is(P, T_END) || tok_is(P, T_EOF));
