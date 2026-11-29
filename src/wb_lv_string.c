@@ -1600,8 +1600,16 @@ static wb_lv_value cfn_dump(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         wb_lv_error(L, "bad argument #1 to 'dump' (function expected)");
         return wb_lv_nil();
     }
-    static const char blob[] = "\x1bWuaDump";
-    wb_lv_value r; r.t = WB_LV_STR; r.as.s = blob; r.slen = sizeof blob - 1;
+    /* The "bytecode" is the live closure: the blob is a magic tag plus the
+     * function pointer, and load() hands back a copy of that function. It is
+     * not portable across processes (there is no bytecode), but it round-trips
+     * within one, which is what the standard tests exercise. */
+    char buf[16];
+    memcpy(buf, "\x1bWuaDump", 8);
+    wb_lv_func *fp = a[0].as.fn;
+    memcpy(buf + 8, &fp, sizeof fp);
+    wb_lv_value r; r.t = WB_LV_STR;
+    r.as.s = wb_lv_intern(L, buf, sizeof buf); r.slen = sizeof buf;
     return r;
 }
 

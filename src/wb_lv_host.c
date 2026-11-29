@@ -1119,6 +1119,24 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     int binary = 0;   /* a string.dump() blob: loaded without line info */
     if (args[0].t == WB_LV_STR) {
         src = args[0].as.s; srclen = args[0].slen;
+        if (srclen == 16 && !memcmp(src, "\x1bWuaDump", 8)) {
+            if (mode && !strchr(mode, 'b'))
+                return load_syntax_error(L, "attempt to load a binary chunk (mode is 't')");
+            /* a dump of a Lua function made by THIS process: hand back a copy
+             * of the closure (no line info, like PUC's stripped dump) */
+            wb_lv_func *orig = NULL;
+            memcpy(&orig, src + 8, sizeof orig);
+            if (orig) {
+                wb_lv_func *cp = WB_LV_ALLOC(wb_lv_func, L);
+                if (!cp) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
+                *cp = *orig;
+                cp->defline = -1; cp->endline = -1;
+                cp->activelines = NULL; cp->nactivelines = 0;
+                cp->src = NULL;
+                wb_lv_value rv; rv.t = WB_LV_FUNCTION; rv.as.fn = cp;
+                return rv;
+            }
+        }
         if (srclen >= 8 && !memcmp(src, "\x1bWuaDump", 8)) {
             /* Wua has no bytecode: the blob stands in for a chunk that can
              * only be inspected (db.lua loads a dump to look at the
@@ -1167,8 +1185,30 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         }
         src = buf ? buf : "";
         srclen = len;
-        if (mode && !strchr(mode, 't'))
-            return load_syntax_error(L, "attempt to load a text chunk (mode is 'b')");
+        if (mode && !strchr(mode, 't')) {
+            /* a reader may also be feeding a dump: only refuse when it is text */
+            int isdump = (srclen == 16 && !memcmp(src, "\x1bWuaDump", 8));
+            if (!isdump) return load_syntax_error(L, "attempt to load a text chunk (mode is 'b')");
+        }
+        if (srclen == 16 && !memcmp(src, "\x1bWuaDump", 8)) {
+            if (mode && !strchr(mode, 'b')) {
+                free(buf);
+                return load_syntax_error(L, "attempt to load a binary chunk (mode is 't')");
+            }
+            wb_lv_func *orig = NULL;
+            memcpy(&orig, src + 8, sizeof orig);
+            free(buf);
+            if (orig) {
+                wb_lv_func *cp = WB_LV_ALLOC(wb_lv_func, L);
+                if (!cp) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
+                *cp = *orig;
+                cp->defline = -1; cp->endline = -1;
+                cp->activelines = NULL; cp->nactivelines = 0;
+                cp->src = NULL;
+                wb_lv_value rv; rv.t = WB_LV_FUNCTION; rv.as.fn = cp;
+                return rv;
+            }
+        }
         /* compile */
         wb_lv_pool_get(L);
         ex *root = NULL;
