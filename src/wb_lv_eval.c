@@ -1238,14 +1238,40 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
         wb_lv_value v2 = eval(L, e->e2, en);
         wb_lv_value v3 = e->e3 ? eval(L, e->e3, en) : wb_lv_integer(1);
         if (L->has_err) { L->curline = save; return wb_lv_nil(); }
+        /* Lua coerces numeric strings in a numeric for: `for i="10","1","-2"`
+         * runs five times. Wua raised "'for' initial value must be a number". */
+        { wb_lv_value cv;      /* only strings: coerce_num turns anything into a
+                                * float, which would demote an integer loop */
+          if (v1.t == WB_LV_STR && coerce_num(v1, &cv)) v1 = cv;
+          if (v2.t == WB_LV_STR && coerce_num(v2, &cv)) v2 = cv;
+          if (e->e3 && v3.t == WB_LV_STR && coerce_num(v3, &cv)) v3 = cv; }
         /* Lua 5.4: integer bounds (and step) give an integer control variable */
-        int allint = (v1.t == WB_LV_INT) && (v2.t == WB_LV_INT) &&
-                     (!e->e3 || v3.t == WB_LV_INT);
+        /* Lua 5.4: the loop is an INTEGER loop when the control variable starts
+         * as an integer and the step is an integer -- a float LIMIT does not
+         * demote it. The limit is floored (positive step) or ceiled (negative
+         * step) and clamped to the int64 range, so `for i = 1, 10.9` yields
+         * integers 1..10 (nextvar.lua:643). */
+        int allint = (v1.t == WB_LV_INT) && (!e->e3 || v3.t == WB_LV_INT);
+        int empty_loop = 0;      /* a limit outside int64 can make the loop empty */
+        if (allint && v2.t == WB_LV_NUM) {
+            double lim = v2.as.n;
+            int64_t stepv = e->e3 ? v3.as.i : 1;
+            if (isnan(lim)) allint = 0;
+            else if (stepv > 0) {
+                if (lim < -9223372036854775808.0) empty_loop = 1;   /* every int64 is above it */
+                else if (lim >= 9223372036854775808.0) v2 = wb_lv_integer(INT64_MAX);
+                else v2 = wb_lv_integer((int64_t)floor(lim));
+            } else {
+                if (lim >= 9223372036854775808.0) empty_loop = 1;   /* every int64 is below it */
+                else if (lim <= -9223372036854775808.0) v2 = wb_lv_integer(INT64_MIN);
+                else v2 = wb_lv_integer((int64_t)ceil(lim));
+            }
+        } else if (allint && v2.t != WB_LV_INT) allint = 0;
         if (allint) {
             int64_t i1 = v1.as.i, i2 = v2.as.i;
             int64_t i3 = e->e3 ? v3.as.i : 1;
             if (i3 == 0) { wb_lv_error(L, "'for' step is zero (line %d)", e->line); L->curline = save; return wb_lv_nil(); }
-            for (int64_t i = i1; (i3 > 0) ? (i <= i2) : (i >= i2); i += i3) {
+            for (int64_t i = i1; !empty_loop && ((i3 > 0) ? (i <= i2) : (i >= i2)); i += i3) {
                 env *fe = new_env(L, en);
                 if (!fe) break;
                 env_set(L, fe, e->names[0], wb_lv_integer(i));

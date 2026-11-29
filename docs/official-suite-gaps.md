@@ -475,3 +475,24 @@ calls and sees more than the 10 real inserts.
     free slot rehashes (which drops the tombstones).
 
 nextvar.lua: 519 -> 619.
+
+
+## Numeric `for`: integer loops with float limits
+
+39. **A float limit demoted the loop to floats.** Lua 5.4 makes the loop an
+    integer loop when the control variable starts as an integer and the step is
+    an integer; a float *limit* is only floored (positive step) or ceiled
+    (negative step) and clamped to int64. So `for i = 1, 10.9` yields integers,
+    and `for i = 0, " -3.4  ", -1` runs four times. Wua had one rule ("all three
+    are integers") and produced floats where the suite expects integers
+    (nextvar.lua:643-661).
+40. **A limit outside int64 never terminated.** `for i = math.mininteger,
+    -10e100` and `for i = math.maxinteger, 10e100, -1` must not run at all;
+    clamping the limit to INT64_MIN/MAX made them run once. An out-of-range limit
+    on the far side of the start now marks the loop empty (nextvar.lua:670-671).
+41. **Numeric strings in a numeric `for` raised.** `for i = "10", "1", "-2"`
+    coerces in Lua; Wua raised "'for' initial value must be a number". Strings are
+    coerced through the same helper arithmetic uses, and only strings -- coercing
+    everything turned integer loops into float loops.
+
+nextvar.lua: 619 -> 682.
