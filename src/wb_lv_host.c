@@ -891,13 +891,18 @@ static wb_lv_value cfn_pkg_searchpath(wb_lv *L, wb_lv_value *a, int n, void *ud)
     }
     const char *name = a[0].as.s;
     const char *path = a[1].as.s;
-    char sep = (n >= 3 && a[2].t == WB_LV_STR && a[2].as.s && a[2].as.s[0]) ? a[2].as.s[0] : '.';
+    /* sep may be an EMPTY string (no substitution at all) and may be longer
+     * than one byte (attrib.lua:137-142 exercises "", "-" and "---"). */
+    const char *sep = (n >= 3 && a[2].t == WB_LV_STR && a[2].as.s) ? a[2].as.s : ".";
     const char *rep = (n >= 4 && a[3].t == WB_LV_STR && a[3].as.s) ? a[3].as.s : "/";
+    size_t sl = strlen(sep), rl = strlen(rep);
 
     char mod[512]; size_t mi = 0;
-    for (const char *q = name; *q && mi + 8 < sizeof mod; q++) {
-        if (*q == sep) { size_t rl = strlen(rep); memcpy(mod + mi, rep, rl); mi += rl; }
-        else mod[mi++] = *q;
+    for (const char *q = name; *q && mi + 8 < sizeof mod; ) {
+        if (sl && !strncmp(q, sep, sl)) {
+            if (mi + rl + 1 < sizeof mod) { memcpy(mod + mi, rep, rl); mi += rl; }
+            q += sl;
+        } else mod[mi++] = *q++;
     }
     mod[mi] = 0;
 
