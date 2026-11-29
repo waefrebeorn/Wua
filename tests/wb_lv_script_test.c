@@ -177,6 +177,57 @@ int main(void) {
         }
     }
 
+    /* Weak tables and automatic collection. closure.lua's `while x[1] do ...
+     * end` waits for the collector to drop a weak value; Wua collected only
+     * when a script asked, so that loop could never end (it hung the suite at
+     * 300 s). These four probes pin the behaviour without the 1000-closure
+     * fixture the suite uses. */
+    {
+        const char *s =
+            "w1 = (function()\n"
+            "  local x = {[1] = {}}\n"
+            "  setmetatable(x, {__mode = 'v'})\n"
+            "  local i = 0\n"
+            "  while x[1] and i < 500000 do local s = 1 .. 2 .. 3; i = i + 1 end\n"
+            "  return x[1] == nil\n"
+            "end)()\n"
+            "w2 = (function()\n"
+            "  local y = {[1] = {}}\n"
+            "  local i = 0\n"
+            "  while i < 200000 do local s = 1 .. 2 .. 3; i = i + 1 end\n"
+            "  return y[1] ~= nil\n"
+            "end)()\n"
+            "w3 = (function()\n"
+            "  local z = {[1] = {}}\n"
+            "  setmetatable(z, {__mode = 'v'})\n"
+            "  collectgarbage()\n"
+            "  return z[1] == nil\n"
+            "end)()\n"
+            "w4 = (function()\n"
+            "  local k = {}\n"
+            "  local t = {}\n"
+            "  setmetatable(t, {__mode = 'k'})\n"
+            "  t[k] = 'v'\n"
+            "  k = nil\n"
+            "  collectgarbage()\n"
+            "  local n, found = 0, false\n"
+            "  for kk, vv in pairs(t) do n = n + 1; found = true end\n"
+            "  return n == 0 and not found\n"
+            "end)()\n";
+        const char *eg = wb_lv_run(L, s, "weak_tables");
+        CHECK(eg == NULL, "weak-table probes compiled + ran");
+        if (!eg) {
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "w1")),
+                  "a weak value disappears without an explicit collectgarbage()");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "w2")),
+                  "a strong entry survives the same garbage");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "w3")),
+                  "collectgarbage() clears a weak value immediately");
+            CHECK(wb_lv_truthy(wb_lv_get_global(L, "w4")),
+                  "a weak KEY is cleared when the key becomes unreachable");
+        }
+    }
+
     free(src);
     wb_lv_free(L);
     printf("\n=== LV-SCRIPT TESTS: %d pass, %d fail ===\n", g_pass, g_fail);

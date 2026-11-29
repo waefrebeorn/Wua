@@ -104,6 +104,14 @@ struct wb_lv {
     anode *arena_slab;                     /* current active slab (bump target) */
     size_t arena_bytes;                    /* bytes paid to the allocator          */
     size_t arena_used;                     /* bytes handed out (bumped)            */
+    /* Automatic collection. Lua's collector runs by itself; Wua's used to run
+     * only when a script called collectgarbage(), so a program waiting for a
+     * weak entry to be reclaimed (closure.lua's `while x[1] do ... end`) could
+     * never finish. wb_lv_gc_maybe() is called at statement boundaries, where
+     * no evaluator temporary is live. */
+    size_t gc_threshold;                   /* arena_bytes at which to collect      */
+    int    gc_disabled;                    /* collectgarbage("stop")               */
+    int    gc_running;                     /* a collection is in progress          */
 
     /* optional counters; enabled when WB_LV_PROF is set (printed at free) */
     int prof_on;                              /* 1 when WB_LV_PROF set      */
@@ -224,6 +232,7 @@ void wb_lv_register_utf8(wb_lv *L);
 void wb_lv_register_coro(wb_lv *L);
 void wb_lv_setmetatable(wb_lv *L, wb_lv_table *t, wb_lv_table *meta);
 void wb_lv_gc_collect(wb_lv *L);
+void wb_lv_gc_maybe(wb_lv *L);
 size_t wb_lv_gc_count(wb_lv *L);
 
 #endif /* WB_LV_INTERNAL_H */

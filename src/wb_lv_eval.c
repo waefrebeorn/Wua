@@ -939,6 +939,11 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
         int n = e->nlist;
         for (int i = 0; i < n; i++) {
             int wr = 0;
+            /* Statement boundary: the block's scope is on the env stack and no
+             * evaluator temporary is live, so an automatic collection here sees
+             * a complete root set. This is what lets a weak table lose its
+             * entries without an explicit collectgarbage(). */
+            wb_lv_gc_maybe(L);
             wb_lv_value r = exec(L, e->list[i], be, &wr);
             if (wr) { *was_return = 1; L->curline = save; return r; }
             if (L->has_err) { L->curline = save; return wb_lv_nil(); }
@@ -1293,8 +1298,33 @@ size_t wb_lv_gc_count(wb_lv *L) {
     return L ? (L->arena_bytes / 1024) : 0;   /* KB, as Lua's 'count' */
 }
 
+/* Weak-table support for the collector. "Dead this cycle" means a collectable
+ * value that the mark phase did not reach -- a string is interned and never
+ * collected here, so only tables and closures can qualify. */
+#define GC_WEAK_K 1
+#define GC_WEAK_V 2
+
+static int gc_weakness(wb_lv *L, wb_lv_table *t) {
+    if (!t || !t->meta) return 0;
+    wb_lv_value m = wb_lv_table_get(L, t->meta, wb_lv_str("__mode"));
+    if (m.t != WB_LV_STR || !m.as.s) return 0;
+    int w = 0;
+    for (const char *p = m.as.s; *p; p++) {
+        if (*p == 'k') w |= GC_WEAK_K;
+        else if (*p == 'v') w |= GC_WEAK_V;
+    }
+    return w;
+}
+
+static int gc_dead_this_cycle(wb_lv *L, wb_lv_value v) {
+    if (v.t == WB_LV_TABLE) return !v.as.tab || v.as.tab->gcgen != L->gc_epoch;
+    if (v.t == WB_LV_FUNCTION) return !v.as.fn;      /* closures are arena-lived */
+    return 0;
+}
+
 void wb_lv_gc_collect(wb_lv *L) {
-    if (!L) return;
+    if (!L || L->gc_running) return;      /* a finalizer must not re-enter */
+    L->gc_running = 1;
     L->gc_epoch++;
     if (L->gc_epoch == 0) L->gc_epoch = 1;
 
@@ -1309,13 +1339,41 @@ void wb_lv_gc_collect(wb_lv *L) {
     for (int i = 0; i < L->sp && i < L->scap; i++) gcmark(&g, L->stk[i]);
     for (int i = 0; i < L->nva && L->va; i++) gcmark(&g, L->va[i]);
 
-    /* propagate through entries, metatables and function environments */
+    /* propagate through entries, metatables and function environments.
+     * A table whose metatable carries __mode = "k"/"v"/"kv" is WEAK on that
+     * side: those references do not keep their targets alive, which is what
+     * makes a weak table a cache rather than a leak. Without this the entries
+     * never disappeared, so `while x[1] do ... end` (closure.lua) could never
+     * end -- it waits for the collector to clear a weak value. */
     for (int i = 0; i < g.wn; i++) {
         wb_lv_table *t = g.wk[i];
         if (t->meta) gcadd(&g, t->meta);
+        int weak = gc_weakness(L, t);
         if (t->e) for (size_t j = 0; j < t->cap; j++) {
             wb_lv_kv *kv = &t->e[j];
-            if (kv->used && !kv->tomb) { gcmark(&g, kv->k); gcmark(&g, kv->v); }
+            if (!kv->used || kv->tomb) continue;
+            if (!(weak & GC_WEAK_K)) gcmark(&g, kv->k);
+            if (!(weak & GC_WEAK_V)) gcmark(&g, kv->v);
+        }
+    }
+
+    /* Drop the entries whose weak side did not survive this cycle. Runs before
+     * the finalizers so a __gc cannot resurrect a value that is already gone
+     * from the weak table. */
+    for (int i = 0; i < g.wn; i++) {
+        wb_lv_table *t = g.wk[i];
+        int weak = gc_weakness(L, t);
+        if (!weak || !t->e) continue;
+        for (size_t j = 0; j < t->cap; j++) {
+            wb_lv_kv *kv = &t->e[j];
+            if (!kv->used || kv->tomb) continue;
+            if (((weak & GC_WEAK_K) && gc_dead_this_cycle(L, kv->k)) ||
+                ((weak & GC_WEAK_V) && gc_dead_this_cycle(L, kv->v))) {
+                kv->used = 0;
+                kv->tomb = 0;
+                t->count--;
+                t->seq_dirty = 1;
+            }
         }
     }
 
@@ -1332,4 +1390,19 @@ void wb_lv_gc_collect(wb_lv *L) {
         }
     }
     free(g.wk);
+    L->gc_running = 0;
 }
+/* Called at a statement boundary: no evaluator temporaries are live here, so
+ * the root set (globals + env stack + value stack + varargs) is complete. */
+void wb_lv_gc_maybe(wb_lv *L) {
+    if (!L || L->gc_disabled || L->gc_running) return;
+    if (L->gc_threshold == 0) L->gc_threshold = 512 * 1024;
+    if (L->arena_bytes < L->gc_threshold) return;
+    size_t before = L->arena_bytes;
+    wb_lv_gc_collect(L);
+    /* Grow the threshold only when the collection actually paid: a program with
+     * a large live set must not collect on every statement. */
+    L->gc_threshold = (L->arena_bytes > before / 2) ? L->arena_bytes * 2
+                                                    : L->arena_bytes + 512 * 1024;
+}
+
