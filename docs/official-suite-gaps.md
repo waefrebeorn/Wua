@@ -635,3 +635,26 @@ math.lua: 275 -> 403 through this batch (and 47 -> 355 earlier).
     `nil` base was read as base 0 and raised "base out of range".
 
 math.lua: 403 -> 659.
+
+
+## The math library, end to end
+
+61. **`math.atan(y, x)` ignored its second argument** -- atan2(1,0) is pi/2, not
+    pi/4 (math.lua:659).
+62. **`floor`/`ceil` always returned an integer.** lua's `pushnumint` yields an
+    integer only when the result fits: `math.floor(1e50)` must stay a float
+    (math.lua:691).
+63. **`math.tointeger` truncated.** lua_tointegerx is F2Ieq -- exact -- so
+    `math.tointeger(math.pi)` is nil (math.lua:709). The truncating conversion is
+    still right for the places that index tables.
+64. **`math.max`/`math.min` had no argument check and double-compared.** With no
+    arguments they must raise "value expected"; otherwise they reduce with the
+    `<` operator, which compares integers exactly and dispatches `__lt`.
+65. **`math.random` was not Lua's generator.** math.lua seeds 1007 and asserts the
+    first values (`math.random(0) == 0x7a7040a5a323c9d6`, and a float built from
+    the high bits), so the generator IS the specification: `math.random` is now
+    xoshiro256** with lmathlib's `setseed`, `project` and `I2d`, `random(0)`
+    returning a full-width integer, and `random(m, n)` raising "interval is
+    empty" for m > n.
+
+math.lua now **passes** (rc=0, "OK").

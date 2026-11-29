@@ -19,6 +19,16 @@ static int64_t check_int(wb_lv *L, wb_lv_value v, const char *who, int n) {
     return i;
 }
 
+/* math functions take numbers and say so: math.floor({}) raises "number
+ * expected" rather than returning nil (math.lua:701). */
+static double check_num(wb_lv *L, wb_lv_value v, const char *who, int n) {
+    int ok;
+    double d = wb_lv_tonumber(v, &ok);
+    if (!ok) wb_lv_error(L, "bad argument #%d to '%s' (number expected, got %s)",
+                         n, who, wb_lv_type_name(v.t));
+    return d;
+}
+
 /* Table-library access that honours metamethods, as Lua 5.3+ requires: a proxy
  * with __index/__newindex/__len must behave for table.insert/remove/sort/concat.
  * The raw paths are still used when the table has no metatable, which is the
@@ -338,64 +348,68 @@ void wb_lv_register_table(wb_lv *L) {
 
 /* ---------------------------------------------------------------- math */
 
+/* lua's pushnumint: floor/ceil give an INTEGER only when the result fits; an
+ * out-of-range value stays a float (math.floor(1e50) == 1e50, math.lua:691). */
+static wb_lv_value push_numint(double d) {
+    if (d >= -9223372036854775808.0 && d < 9223372036854775808.0) {
+        double f = floor(d);
+        if (f == d && f >= -9223372036854775808.0 && f < 9223372036854775808.0)
+            return wb_lv_integer((int64_t)d);
+        if (d == f) return wb_lv_integer((int64_t)d);
+    }
+    return wb_lv_number(d);
+}
+
 static wb_lv_value m_floor(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)ud;
     if (n < 1) return wb_lv_nil();
     if (a[0].t == WB_LV_INT) return a[0];
-    int ok; double d = wb_lv_tonumber(a[0], &ok);
-    if (!ok) return wb_lv_nil();
-    return wb_lv_integer((int64_t)floor(d));
+    return push_numint(floor(check_num(L, a[0], "floor", 1)));
 }
 static wb_lv_value m_ceil(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)ud;
     if (n < 1) return wb_lv_nil();
     if (a[0].t == WB_LV_INT) return a[0];
-    int ok; double d = wb_lv_tonumber(a[0], &ok);
-    if (!ok) return wb_lv_nil();
-    return wb_lv_integer((int64_t)ceil(d));
+    return push_numint(ceil(check_num(L, a[0], "ceil", 1)));
 }
 static wb_lv_value m_abs(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)ud;
     if (n < 1) return wb_lv_nil();
     if (a[0].t == WB_LV_INT) return wb_lv_integer(a[0].as.i < 0 ? -a[0].as.i : a[0].as.i);
-    int ok; double d = wb_lv_tonumber(a[0], &ok);
-    if (!ok) return wb_lv_nil();
-    return wb_lv_number(fabs(d));
+    return wb_lv_number(fabs(check_num(L, a[0], "abs", 1)));
 }
 static wb_lv_value m_sqrt(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)ud;
     if (n < 1) return wb_lv_nil();
-    return wb_lv_number(sqrt(wb_lv_tonumber(a[0], NULL)));
+    return wb_lv_number(sqrt(check_num(L, a[0], "sqrt", 1)));
 }
 static wb_lv_value m_max(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)ud;
-    if (n < 1) return wb_lv_nil();
-    wb_lv_value best = a[0];
+    (void)ud;
+    if (n < 1) { wb_lv_error(L, "bad argument #1 to 'max' (value expected)"); return wb_lv_nil(); }
+    /* lua's math_max/min: "value expected" with no argument, otherwise reduce
+     * with the < operator -- which compares integers exactly and dispatches
+     * __lt. The old version double-compared numbers and ignored everything
+     * else, so a non-number argument was silently skipped. */
+    int best = 0;
     for (int i = 1; i < n; i++) {
-        int swap;
-        if (a[i].t == WB_LV_INT || a[i].t == WB_LV_NUM) {
-            double x = (a[i].t == WB_LV_INT) ? (double)a[i].as.i : a[i].as.n;
-            double y = (best.t == WB_LV_INT) ? (double)best.as.i : best.as.n;
-            swap = x > y;
-        } else swap = 0;
-        if (swap) best = a[i];
+        if (wb_lv_truthy(wb_lv_compare(L, '<', a[best], a[i]))) best = i;
+        if (L->has_err) return wb_lv_nil();
     }
-    return best;
+    return a[best];
 }
 static wb_lv_value m_min(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)ud;
-    if (n < 1) return wb_lv_nil();
-    wb_lv_value best = a[0];
+    (void)ud;
+    if (n < 1) { wb_lv_error(L, "bad argument #1 to 'min' (value expected)"); return wb_lv_nil(); }
+    /* lua's math_max/min: "value expected" with no argument, otherwise reduce
+     * with the < operator -- which compares integers exactly and dispatches
+     * __lt. The old version double-compared numbers and ignored everything
+     * else, so a non-number argument was silently skipped. */
+    int best = 0;
     for (int i = 1; i < n; i++) {
-        int swap;
-        if (a[i].t == WB_LV_INT || a[i].t == WB_LV_NUM) {
-            double x = (a[i].t == WB_LV_INT) ? (double)a[i].as.i : a[i].as.n;
-            double y = (best.t == WB_LV_INT) ? (double)best.as.i : best.as.n;
-            swap = x < y;
-        } else swap = 0;
-        if (swap) best = a[i];
+        if (wb_lv_truthy(wb_lv_compare(L, '>', a[best], a[i]))) best = i;
+        if (L->has_err) return wb_lv_nil();
     }
-    return best;
+    return a[best];
 }
 static wb_lv_value m_fmod(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)ud;
@@ -463,6 +477,15 @@ static int str_to_integer(const char *s, int64_t *out) {
 static wb_lv_value m_tointeger(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)ud;
     if (n < 1) return wb_lv_nil();
+    /* lua_tointegerx uses F2Ieq: a float must have an exact integer value
+     * (math.tointeger(math.pi) is nil, math.lua:709), so the truncating
+     * conversion is not enough here. */
+    if (a[0].t == WB_LV_NUM) {
+        double d = a[0].as.n;
+        if (d != d || d != floor(d) || d < -9.2233720368547758e18 || d >= 9.2233720368547758e18)
+            return wb_lv_nil();
+        return wb_lv_integer((int64_t)d);
+    }
     int ok; int64_t v = wb_lv_tointeger(a[0], &ok);
     if (ok) return wb_lv_integer(v);
     /* math.tointeger("3") == 3: lua_tointegerx coerces numeric strings */
@@ -497,33 +520,87 @@ static uint64_t wua_rng_next(wb_lv *L) {
     z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
     return z ^ (z >> 31);
 }
+/* math.random is lmathlib's xoshiro256**. The exact sequence is observable:
+ * math.lua seeds 1007 and asserts the first values (0x7a7040a5a323c9d6), so a
+ * different generator cannot pass. State lives in wb_lv.rnd. */
+static unsigned long long rotl64(unsigned long long x, int k) {
+    return (x << k) | (x >> (64 - k));
+}
+
+static unsigned long long nextrand(unsigned long long *st) {
+    unsigned long long s0 = st[0], s1 = st[1];
+    unsigned long long s2 = st[2] ^ s0, s3 = st[3] ^ s1;
+    unsigned long long res = rotl64(s1 * 5u, 7) * 9u;
+    st[0] = s0 ^ s3;
+    st[1] = s1 ^ s2;
+    st[2] = s2 ^ (s1 << 17);
+    st[3] = rotl64(s3, 45);
+    return res;
+}
+
+/* higher FIGS(=53) bits to a float in [0,1) */
+static double i2d(unsigned long long x) {
+    long long sx = (long long)((x & 0xffffffffffffffffull) >> 11);
+    double res = (double)sx * (0.5 / ((unsigned long long)1 << 52));
+    if (sx < 0) res += 1.0;
+    return res;
+}
+
+static unsigned long long project(unsigned long long ran, unsigned long long n,
+                                  unsigned long long *st) {
+    if ((n & (n + 1)) == 0) return ran & n;      /* n+1 is a power of two */
+    unsigned long long lim = n;
+    lim |= lim >> 1; lim |= lim >> 2; lim |= lim >> 4;
+    lim |= lim >> 8; lim |= lim >> 16; lim |= lim >> 32;
+    while ((ran &= lim) > n) ran = nextrand(st);
+    return ran;
+}
+
+static void setseed(wb_lv *L, unsigned long long n1, unsigned long long n2) {
+    L->rnd[0] = n1;
+    L->rnd[1] = 0xff;    /* avoid a zero state */
+    L->rnd[2] = n2;
+    L->rnd[3] = 0;
+    for (int i = 0; i < 16; i++) nextrand(L->rnd);
+}
+
 static wb_lv_value m_random(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    double r = (double)wua_rng_next(L) / 18446744073709551616.0;   /* [0,1) */
-    if (n == 0) return wb_lv_number(r);
-    int64_t lo, up;
-    int ok1 = 0, ok2 = 0;
-    if (n == 1) {                     /* math.random(m) -> integer [1, m] */
-        up = wb_lv_tointeger(a[0], &ok1);
-        if (!ok1) { wb_lv_error(L, "bad argument to 'random' (number expected)"); return wb_lv_nil(); }
-        lo = 1;
-        if (up < lo) { wb_lv_error(L, "interval is empty"); return wb_lv_nil(); }
-    } else {                          /* math.random(m, n) -> integer [m, n] */
-        lo = wb_lv_tointeger(a[0], &ok1);
-        up = wb_lv_tointeger(a[1], &ok2);
-        if (!ok1 || !ok2) { wb_lv_error(L, "bad argument to 'random' (number expected)"); return wb_lv_nil(); }
-        if (lo > up) { wb_lv_error(L, "interval is empty"); return wb_lv_nil(); }
+    unsigned long long rv = nextrand(L->rnd);
+    int64_t low = 1, up;
+    switch (n) {
+    case 0:
+        return wb_lv_number(i2d(rv));
+    case 1:
+        up = check_int(L, a[0], "random", 1);
+        if (up == 0) return wb_lv_integer((int64_t)rv);   /* full random integer */
+        break;
+    case 2:
+        low = check_int(L, a[0], "random", 1);
+        up = check_int(L, a[1], "random", 2);
+        break;
+    default:
+        wb_lv_error(L, "wrong number of arguments");
+        return wb_lv_nil();
     }
-    /* Lua's formula: floor(r * (up - lo + 1)) + lo */
-    double span = (double)(up - lo + 1);
-    return wb_lv_integer((int64_t)floor(r * span) + lo);
+    if (low > up) { wb_lv_error(L, "bad argument #1 to 'random' (interval is empty)"); return wb_lv_nil(); }
+    unsigned long long p = project(rv, (unsigned long long)up - (unsigned long long)low, L->rnd);
+    return wb_lv_integer((int64_t)(p + (unsigned long long)low));
 }
 
 static wb_lv_value m_randomseed(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    int64_t s = (n >= 1) ? wb_lv_tointeger(a[0], NULL) : 0;
-    L->rand_state[0] = (uint64_t)s;      /* splitmix never degenerates on 0 */
-    return wb_lv_nil();
+    int64_t n1, n2 = 0;
+    if (n < 1 || a[0].t == WB_LV_NIL) {
+        n1 = (int64_t)time(NULL);
+        n2 = (int64_t)(size_t)L;
+    } else {
+        n1 = check_int(L, a[0], "randomseed", 1);
+        if (n >= 2 && a[1].t != WB_LV_NIL) n2 = check_int(L, a[1], "randomseed", 2);
+    }
+    setseed(L, (unsigned long long)n1, (unsigned long long)n2);
+    wb_lv_value out[2]; out[0] = wb_lv_integer(n1); out[1] = wb_lv_integer(n2);
+    return wb_lv_multi_value(L, out, 2);
 }
 
 /* ---- Wua math EXTENSIONS (NOT part of Lua 5.4) ----------------------------
@@ -572,6 +649,16 @@ static wb_lv_value m_between(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (n < 3) return wb_lv_nil();
     double x = wb_lv_tonumber(a[0], NULL), lo = wb_lv_tonumber(a[1], NULL), hi = wb_lv_tonumber(a[2], NULL);
     return wb_lv_bool(lo <= x && x <= hi);
+}
+
+/* math.atan(y [, x]): with two arguments Lua computes atan2(y, x), which
+ * math.lua:659 checks (atan(1, 0) is pi/2, not pi/4). */
+static wb_lv_value m_atan(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    (void)ud;
+    double y = wb_lv_tonumber(a[0], NULL);
+    if (n >= 2 && a[1].t != WB_LV_NIL) return wb_lv_number(atan2(y, wb_lv_tonumber(a[1], NULL)));
+    (void)L;
+    return wb_lv_number(atan(y));
 }
 
 static wb_lv_value m_trig1(wb_lv *L, wb_lv_value *a, int n, void *ud) {
@@ -653,7 +740,7 @@ void wb_lv_register_math(wb_lv *L) {
     T("sin", sin); T("cos", cos); T("tan", tan);
     T("asin", asin); T("acos", acos); T("exp", exp);
 #undef T
-    { wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf.f = m_trig1; v.as.cf.ud = (void *)atan;
+    { wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf.f = m_atan; v.as.cf.ud = NULL;
       wb_lv_table_set(L, t, wb_lv_str("atan"), v); }
     wb_lv_table_set(L, t, wb_lv_str("pi"), wb_lv_number(3.141592653589793));
     wb_lv_table_set(L, t, wb_lv_str("huge"), wb_lv_number(HUGE_VAL));

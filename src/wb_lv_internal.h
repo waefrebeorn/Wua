@@ -94,6 +94,7 @@ struct wb_lv {
     /* operands of the expression being evaluated, for luaG's varinfo suffix
      * ("number has no integer representation (field 'huge')") */
     ex *cur_left, *cur_right; void *cur_env; int err_which;   /* env* */
+    unsigned long long rnd[4];       /* math.random: xoshiro256** state */
     int depth;                       /* Lua call nesting (recursion guard)   */
     int eval_depth;
     pool *pool;
