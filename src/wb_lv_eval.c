@@ -31,9 +31,16 @@ void wb_lv_set_err(wb_lv *L, const char *fmt, ...) {
  * the suite matches on (":1: attempt to assign to const variable 'x'"). */
 void wb_lv_format_err(char *out, size_t cap, const char *chunk, int line, const char *msg) {
     if (!chunk || !*chunk) chunk = "?";
+    /* '@file' and '=name' are source markers, not part of the printed name */
+    int marked = (chunk[0] == '@' || chunk[0] == '=');
+    if (marked) chunk++;
     /* Already positioned (assert() re-raises the message it was given): do not
      * prefix a second "chunk:line:" -- it printed twice otherwise. */
     size_t cl = strlen(chunk);
+    if (marked && msg[0] == '@' && !strncmp(msg + 1, chunk, cl) && msg[cl + 1] == ':') {
+        snprintf(out, cap, "%s", msg + 1);
+        return;
+    }
     if (!strncmp(msg, chunk, cl) && msg[cl] == ':') {
         snprintf(out, cap, "%s", msg);
         return;
@@ -1183,8 +1190,18 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
 
 int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs) {
     wb_lv_func *save = L->cur_fn;
+    /* A chunk runs with its OWN name and a fresh line counter: without this an
+     * error inside `load(s)` is reported against the caller's chunk and line
+     * (locals.lua's embedded chunks were reported at the outer file's line
+     * numbers). Every statement re-sets curline, so the restore only matters
+     * for the return path. */
+    const char *save_chunk = L->chunkname;
+    int save_line = L->curline;
+    if (fn->src) { L->chunkname = fn->src; L->curline = fn->defline; }
     int r = call_lua_results_inner(L, fn, args, nargs);
     L->cur_fn = save;
+    L->chunkname = save_chunk;
+    L->curline = save_line;
     return r;
 }
 
@@ -1203,8 +1220,10 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
     int frame_base = L->nframes;
     for (;;) {
         L->cur_fn = fn;            /* debug.getinfo / traceback see the real frame */
-        /* fn->src is used by debug.getinfo(f).short_src; error message
-         * prefixes still come from the running chunk (see docs/gaps 106). */
+        /* also covers the TAIL-CALL path, which enters here directly: a chunk
+         * runs with its own name and line counter */
+        if (fn->src && fn->name && strcmp(fn->name, "=chunk") == 0)
+            L->chunkname = fn->src;
         /* Frame stack for debug.getinfo(level): a tail call reuses the frame, so
          * drop the previous entry before pushing this one. */
         if (L->nframes > frame_base) L->nframes--;

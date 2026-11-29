@@ -1284,9 +1284,25 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
      * (db.lua:36 asserts getinfo(-1) is nil) */
     if (level < 0 && !by_value) return wb_lv_nil();
     if (level == 1 && !fn && !is_c) return wb_lv_nil();
-    const char *src = (fn && is_c) ? "=[C]"
-                     : (fn && fn->src) ? fn->src
-                     : (L->chunkname ? L->chunkname : "?");
+    const char *rawname = (fn && is_c) ? "=[C]"
+                        : (fn && fn->src) ? fn->src
+                        : (L->chunkname ? L->chunkname : "?");
+    /* PUC's luaO_chunkid: '=' names are used as-is, '@' names lose the
+     * prefix and are truncated at the front, anything else becomes
+     * [string "..."] around the (shortened) source text. */
+    char srcbuf[80];
+    const char *src = rawname;
+    if (rawname[0] == '=') src = rawname + 1;
+    else if (rawname[0] == '@') {
+        const char *p = rawname + 1;
+        size_t len = strlen(p);
+        if (len > 60) { snprintf(srcbuf, sizeof srcbuf, "...%s", p + len - 60); src = srcbuf; }
+        else src = p;
+    }
+    else if (strncmp(rawname, "[string ", 8) != 0) {
+        snprintf(srcbuf, sizeof srcbuf, "[string \"%.45s\"]", rawname);
+        src = srcbuf;
+    }
     if (strchr(what, 'S')) {
         wb_lv_table_set(L, t, wb_lv_str("source"), wb_lv_str(src));
         wb_lv_table_set(L, t, wb_lv_str("short_src"), wb_lv_str((fn && is_c) ? "[C]" : src));

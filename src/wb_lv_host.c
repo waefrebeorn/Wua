@@ -76,7 +76,13 @@ void wb_lv_set_global(wb_lv *L, const char *name, wb_lv_value v) {
 
 const char *wb_lv_run(wb_lv *L, const char *src, const char *chunkname) {
     L->has_err = 0; L->err[0] = 0; L->has_err_obj = 0;
-    L->chunkname = chunkname ? chunkname : "?";
+    /* a bare name is a file name: PUC's '@' prefix makes short_src drop the
+     * marker instead of wrapping it in [string "..."] */
+    if (chunkname && chunkname[0] != '=' && chunkname[0] != '@') {
+        static char nb[512];
+        snprintf(nb, sizeof nb, "@%s", chunkname);
+        L->chunkname = wb_lv_intern(L, nb, strlen(nb));
+    } else L->chunkname = chunkname ? chunkname : "?";
     L->curline = 1;
 
     if (!L->pool) {
@@ -1001,8 +1007,10 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     ex *root = NULL;
     /* the file names its own chunk ("@path"), before parsing so that syntax
      * errors carry the file name */
+    char fnamebuf[1024];
+    snprintf(fnamebuf, sizeof fnamebuf, "@%s", args[0].as.s);   /* PUC's file prefix */
     const char *save_chunk = L->chunkname;
-    L->chunkname = wb_lv_intern(L, args[0].as.s, strlen(args[0].as.s));
+    L->chunkname = wb_lv_intern(L, fnamebuf, strlen(fnamebuf));
     const char *err = wb_lv_parse_driver(L, src, L->pool, &root);
     L->chunkname = save_chunk;
     free(src);
@@ -1115,8 +1123,16 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
      * (errors.lua's checksyntax). */
     char chunkbuf[96];
     const char *chunkname = NULL;
-    if (n >= 2 && args[1].t == WB_LV_STR && args[1].as.s && args[1].as.s[0]) chunkname = args[1].as.s;
-    else {
+    if (n >= 2 && args[1].t == WB_LV_STR && args[1].as.s) {
+        if (args[1].as.s[0]) chunkname = args[1].as.s;
+        else { strcpy(chunkbuf, "[string \"\"]"); chunkname = chunkbuf; }   /* db.lua:73 */
+    }
+    else if (srclen > 0 && (src[0] == '\n' || src[0] == '\r')) {
+        /* a chunk that starts with a line break has an empty first line: PUC
+         * names it `[string "..."]` with nothing quoted (db.lua:71) */
+        strcpy(chunkbuf, "[string \"...\"]");
+        chunkname = chunkbuf;
+    } else {
         size_t lim = srclen < 45 ? srclen : 45;
         size_t k = 0;
         for (; k < lim; k++) chunkbuf[9 + k] = (src[k] == '\n' || src[k] == '\r') ? ' ' : src[k];
