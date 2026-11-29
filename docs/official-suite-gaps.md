@@ -1363,3 +1363,30 @@ still marked live at that moment. next(C1) is already correct, so the remaining
 difference is in what the mark phase considers reachable -- not in the clearing
 order.
 
+## 133: harness context is a different, harder test -- and it disagrees with the sweep
+
+A per-file harness run (scratch `wua/harness_each.lua`: same order, same
+`_soft`/`_port`, `loadfile` + pcall per file, one interpreter) gives different
+answers from the standalone sweep:
+
+    strings, literals, tpack, attrib (ret=27), pm, utf8, api, events (ret=12),
+    vararg                                          PASS
+    gc.lua:313, db.lua:25, calls.lua:356, gengc.lua:122,
+    locals.lua:574                                  FAIL
+    closure.lua                                     HANGS
+
+`gengc.lua` and `locals.lua` PASS standalone and fail here, and `calls.lua`
+reaches 403 standalone but stops at 356 here. The failures may cascade (a file
+that aborts leaves globals, hooks and error objects behind), so this cannot yet
+be read as five independent defects -- but it does mean the standalone sweep has
+been over-reporting passes.
+
+`closure.lua` hangs in this context. Its weak-table wait loop is NOT the cause:
+`local x = {[1] = {}}; setmetatable(x, {__mode='kv'}); while x[1] do ... end`
+ends after 196 iterations here (the reference keeps the entry far longer and the
+real file still finishes), so the wait loop terminates in Wua. The hang is later
+in the file.
+
+Also: `print` did not flush, so a harness log stayed empty until the process
+exited -- which is why the first two attempts to read this run showed nothing.
+

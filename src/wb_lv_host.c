@@ -192,6 +192,9 @@ static wb_lv_value cfn_print(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         fwrite(sv, 1, v.t == WB_LV_STR ? v.slen : strlen(sv), stdout);
     }
     fwrite("\n", 1, 1, stdout);
+    /* a line of output must reach the file even if the process is killed or
+     * still running: without this a harness log stays empty until exit */
+    fflush(stdout);
     return wb_lv_nil();
 }
 
