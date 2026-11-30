@@ -1310,3 +1310,19 @@ const char *wb_lv_parse_driver_n(wb_lv *L, const char *src, size_t len, pool *pl
 const char *wb_lv_parse_driver(wb_lv *L, const char *src, pool *pl, ex **out) {
     return wb_lv_parse_driver_n(L, src, strlen(src), pl, out);
 }
+
+/* The CHUNK's own activelines: parse_funcbody builds them for every nested
+ * function, but the chunk's function object is created by the host after parsing,
+ * so it had none and debug.getinfo("L") fell back to "every line from linedefined
+ * to lastlinedefined" (measured: load("\n\n return 1") reported 1,2,3 where the
+ * reference reports only 3 -- db.lua:248-252). */
+void wb_lv_root_activelines(wb_lv *L, ex *root, int **v, int *n) {
+    int *arr = NULL, cnt = 0, cap = 0;
+    parser tmp;                       /* al_walk only needs the arena */
+    memset(&tmp, 0, sizeof tmp);
+    tmp.L = L;
+    if (!root) { *v = NULL; *n = 0; return; }
+    al_walk(&tmp, root, &arr, &cnt, &cap);
+    if (root->endline > 0) al_add(&tmp, root->endline, &arr, &cnt, &cap);
+    *v = arr; *n = cnt;
+}

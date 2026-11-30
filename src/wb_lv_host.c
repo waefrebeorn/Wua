@@ -1318,6 +1318,10 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     {   /* a chunk's one upvalue is _ENV (locals.lua:75) */
         static const char *chunkups[1] = { "_ENV" };
         fn->upname = chunkups; fn->nup = 1; fn->chunkroot = root;
+        /* the chunk's OWN activelines (see wb_lv_root_activelines) */
+        int *alv = NULL, aln = 0;
+        wb_lv_root_activelines(L, root, &alv, &aln);
+        fn->activelines = alv; fn->nactivelines = aln;
     }
     fn->nparams = 0; fn->params = NULL;
     /* loadfile(file [, mode [, env]]): the ENV is the THIRD argument, not the fourth
@@ -1672,6 +1676,10 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     {   /* a chunk's one upvalue is _ENV (locals.lua:75) */
         static const char *chunkups[1] = { "_ENV" };
         fn->upname = chunkups; fn->nup = 1; fn->chunkroot = root;
+        /* the chunk's OWN activelines (see wb_lv_root_activelines) */
+        int *alv = NULL, aln = 0;
+        wb_lv_root_activelines(L, root, &alv, &aln);
+        fn->activelines = alv; fn->nactivelines = aln;
     }
         fn->nparams = 0; fn->params = NULL;
         if (binary) { fn->defline = -1; fn->endline = -1; }
@@ -1718,6 +1726,10 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     {   /* a chunk's one upvalue is _ENV (locals.lua:75) */
         static const char *chunkups[1] = { "_ENV" };
         fn->upname = chunkups; fn->nup = 1; fn->chunkroot = root;
+        /* the chunk's OWN activelines (see wb_lv_root_activelines) */
+        int *alv = NULL, aln = 0;
+        wb_lv_root_activelines(L, root, &alv, &aln);
+        fn->activelines = alv; fn->nactivelines = aln;
     }
     /* load(chunk, chunkname, mode, env): Lua 5.4 lets the caller choose the
      * chunk's _ENV; ignoring the fourth argument made `load(s, nil, nil, c)`

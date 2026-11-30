@@ -7169,3 +7169,21 @@ Measured on a probe with a do-block inside an if inside a function:
 (the 12 is the `do`). Identical now. db.lua still stops at :222 on a different checkactivelines case, so
 there is at least one more line-set difference; suite 25/25 on both executors.
 
+## 374: db.lua's activelines block passes; getlocal's level and thread forms
+
+Three more, each found by the file advancing:
+
+  * the CHUNK's own activelines were never built (the chunk's function object is made by the HOST after
+    parsing, while `parse_funcbody` builds them only for nested functions), so `debug.getinfo("L")` fell
+    back to "every line from linedefined to lastlinedefined": `load("\n\n return 1")` reported 1,2,3
+    where the reference reports only 3 (db.lua:248-252, one case per gap size). `wb_lv_root_activelines`
+    now walks the root with the same al_walk the parser uses, and the host installs the result;
+  * `debug.getlocal(level, i)` with a level past the last Lua frame returned nil instead of raising
+    "level out of range" (db.lua:259); d_setlocal got the same treatment;
+  * `debug.getlocal(thread, f, i)` -- the THREAD form -- was parsed as (level, index), so
+    `debug.getlocal(co, foo, 1)` answered nil (db.lua:270). The thread now shifts the arguments, and the
+    function form answers from the proto's parameter names.
+
+db.lua's first failure moves :222 -> :286 (negative indices in getlocal, i.e. varargs), so the whole
+active-lines block and the parameter-name block now pass. Suite 25/25 on both executors after each step.
+

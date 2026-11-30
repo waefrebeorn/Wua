@@ -2314,13 +2314,20 @@ static wb_lv_value d_getlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (n < 1) { wb_lv_error(L, "bad argument #1 to 'getlocal' (level expected)"); return wb_lv_nil(); }
     /* getlocal(f, index): a function instead of a level -- PUC returns the
      * PARAMETER name, with no value. Only that much is implemented. */
-    if (a[0].t == WB_LV_FUNCTION || a[0].t == WB_LV_CFUNCTION) {
+    /* getlocal([thread,] f, index): a THREAD first shifts everything one place
+     * (db.lua:270 `debug.getlocal(co, foo, 1) == 'a'`). The thread only selects
+     * where to look; for a function argument the answer comes from the proto
+     * either way, so the thread is validated and otherwise ignored. */
+    int arg0 = 0;
+    if (a[0].t == WB_LV_TABLE && a[0].as.tab && a[0].as.tab->is_thread) { arg0 = 1; n--; a++; }
+    if (n >= 1 && (a[0].t == WB_LV_FUNCTION || a[0].t == WB_LV_CFUNCTION)) {
         if (a[0].t != WB_LV_FUNCTION || n < 2) return wb_lv_nil();
         int64_t i = wb_lv_tointeger(a[1], NULL);
         wb_lv_func *fn = a[0].as.fn;
         if (i < 1 || i > fn->nparams || !fn->params) return wb_lv_nil();
         return wb_lv_str(fn->params[i - 1]);
     }
+    (void)arg0;
     int64_t level = wb_lv_tointeger(a[0], NULL);
     if (level < 0) { wb_lv_error(L, "bad argument #1 to 'getlocal' (level out of range)"); return wb_lv_nil(); }
     if (n < 2) return wb_lv_nil();
@@ -2337,6 +2344,12 @@ static wb_lv_value d_getlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (getenv("WUA_GLDBG")) fprintf(stderr, "GL level=%d nframes=%d frameno=%d fenv=%p\n",
                                      (int)level, L->nframes, frameno,
                                      (frameno >= 0 && frameno < 512) ? (void *)L->fenvs[frameno] : NULL);
+    /* a level past the last Lua frame is an ERROR, not nil (db.lua:259
+     * `assert(not pcall(debug.getlocal, 20, 1))`) */
+    if (frameno < 0) {
+        wb_lv_error(L, "bad argument #1 to 'getlocal' (level out of range)");
+        return wb_lv_nil();
+    }
     const char *nm = NULL; wb_lv_value v = wb_lv_nil();
     if (!wb_lv_debug_local(L, frameno, (int)idx, &nm, &v, 0, wb_lv_nil())) return wb_lv_nil();
     wb_lv_value out[2];
@@ -2355,6 +2368,10 @@ static wb_lv_value d_setlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     for (int i = L->nframes - 1; i >= 0; i--) {
         if (L->cframes[i]) continue;
         if (++seen_lua == (int)level) { frameno = i; break; }
+    }
+    if (frameno < 0) {
+        wb_lv_error(L, "bad argument #1 to 'setlocal' (level out of range)");
+        return wb_lv_nil();
     }
     const char *nm = NULL;
     if (!wb_lv_debug_local(L, frameno, (int)idx, &nm, NULL, 1, a[2])) return wb_lv_nil();

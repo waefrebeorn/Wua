@@ -538,6 +538,7 @@ void wb_lv_gc_collect(wb_lv *L);
  * this toolchain a single getenv costs ~0.5 us, which is the same order as an entire
  * Lua->Lua call in the VM (1.28 us). The environment does not change during a run. */
 int wb_lv_env_cached(const char *name);
+void wb_lv_root_activelines(wb_lv *L, ex *root, int **v, int *n);
 const char *wb_lv_env_str(const char *name);   /* cached VALUE, for switches that read it */
 void wb_lv_gc_maybe(wb_lv *L);
 size_t wb_lv_gc_count(wb_lv *L);
