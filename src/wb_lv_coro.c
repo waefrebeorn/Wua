@@ -238,6 +238,14 @@ static wb_lv_value cfn_resume(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         out[1] = wb_lv_str(wb_lv_intern(L, "cannot resume non-suspended coroutine", 36));
         return wb_lv_multi_value(L, out, 2);
     }
+    /* Cap chains of nested resumes: every coroutine owns a 512 KB fiber, so a body
+     * that creates-and-resumes a coroutine forever runs the process out of memory
+     * (errors.lua's f(): "C stack overflow" is the expected message). */
+    if (L->co_depth >= 200) {
+        wb_lv_value out[2]; out[0] = wb_lv_bool(0);
+        out[1] = wb_lv_str(wb_lv_intern(L, "C stack overflow", 16));
+        return wb_lv_multi_value(L, out, 2);
+    }
 #ifdef WB_LV_FIBERS
     if (!co->started) {
         /* first resume: create the fiber */
@@ -257,7 +265,9 @@ static wb_lv_value cfn_resume(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     current = co;
     co_restore(co, L);
 
+    L->co_depth++;
     SwitchToFiber(co->fiber);
+    L->co_depth--;
 
     /* back from a yield or a return */
     if (getenv("WUA_CODBG")) fprintf(stderr, "BACK   co=%p state=%d cur=%p err=%d\n", (void *)co, (int)co->state, (void *)co->resumer, (int)co->has_err);

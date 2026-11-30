@@ -135,6 +135,12 @@ struct wb_lv {
                                 /* (flines below is the per-frame current line) */
     unsigned char cframes[512];     /* 1 = this level is a C function */
     unsigned short flines[512];     /* last line executed in that frame */
+    /* Nested resume() depth. Each coroutine gets its own 512 KB fiber, so a
+     * body that creates and resumes a coroutine unconditionally (errors.lua's
+     * "errors in coroutines" test) exhausts memory unless the chain is capped;
+     * PUC reports "C stack overflow" at LUAI_MAXCCALLS, so this uses the same
+     * wording and a comparable limit. */
+    int co_depth;
     /* the scope each frame's locals live in: debug.getlocal(level) walks this */
     struct env *fenvs[512];
     /* the tail call in flight keeps its call-site name: the continuation runs in

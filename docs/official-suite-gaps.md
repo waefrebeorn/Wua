@@ -4948,3 +4948,24 @@ Not done yet: the for-loop's internal "(for state)" variables are not exposed, s
 `gettoclose` still cannot find the loop's to-be-closed handle -- that is the next step on that file
 (the closing itself already works: a `for l in io.lines(f)` closes f at loop end, verified).
 
+## 279: errors.lua's crash was unbounded COROUTINE recursion
+
+The background run with per-block markers pinned it exactly: the last marker before the SIGSEGV was
+`CM357`, i.e. the code right after errors.lua:357, which is
+
+    local function f (n)
+      local c = coroutine.create(f)
+      local a,b = coroutine.resume(c)
+      return b
+    end
+    assert(string.find(f(), "C stack overflow"))
+
+Each coroutine owns a 512 KB fiber, so an unconditional create-and-resume chain exhausted the
+process before anything could report an error. `wb_lv` now counts nested `resume()` depth and, past
+200, returns `false, "C stack overflow"` -- the same wording and a comparable limit to PUC's
+LUAI_MAXCCALLS. Measured: the probe prints `true` for both engines (ours and the reference).
+
+Why the two earlier errors.lua runs were useless: the first used `timeout 900` on a file that needs
+longer, and the second had markers that pushed the runtime past 120 s in an execute_code cell. Both
+are recorded here so the next attempt goes straight to a background run with a generous timeout.
+
