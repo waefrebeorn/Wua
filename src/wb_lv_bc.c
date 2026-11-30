@@ -1038,8 +1038,15 @@ static void stmt(bcst *s, ex *e) {
         if (!s->ok) return;
         int r = newreg(s);
         emit(s, BC_CLOSURE, r, 0, 0, idx);
-        emit(s, BC_SETGLOBAL, r, 0, 0,
-             addk(s, wb_lv_strl(wb_lv_intern(s->L, e->name, strlen(e->name)), strlen(e->name))));
+        /* `function f() end` assigns to a VISIBLE LOCAL named f when there is one
+         * (Lua's scoping). Always emitting SETGLOBAL left the local untouched, so
+         * pm.lua's `local function f(s,p)` + later `function f(a,b)` kept calling the
+         * OLD function and string.gsub substituted nothing. */
+        { int le = find_loce(s, e->name);
+          if (le >= 0 && s->loc[le].is_cell) emit(s, BC_SETCELL, r, 0, 0, s->loc[le].slot);
+          else if (le >= 0) emit(s, BC_SETLOCAL, s->loc[le].slot, r, 0, 0);
+          else emit(s, BC_SETGLOBAL, r, 0, 0,
+                    addk(s, wb_lv_strl(wb_lv_intern(s->L, e->name, strlen(e->name)), strlen(e->name)))); }
         s->nextreg = r;
         return;
     }
@@ -1258,6 +1265,9 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
     memset(R, 0, (size_t)nregs_live * sizeof(wb_lv_value));
     if (ncells_live > 0) memset(cells, 0, (size_t)ncells_live * sizeof(wb_lv_value *));
     for (int i = 0; i < p->nparams; i++) R[i] = (i < nargs) ? args[i] : wb_lv_nil();
+    if (getenv("WUA_BCDBG") && p->nparams > 0)
+        fprintf(stderr, "ENTER %s nargs=%d p0.i=%lld p0.t=%d\n", p->name ? p->name : "?",
+                nargs, (long long)R[0].as.i, (int)R[0].t);
     bc_ins *code = p->code;
     bc_ins *I = NULL;
     int pc = 0;
@@ -1524,8 +1534,12 @@ L_GETFIELDK: {
         if (kv.t == WB_LV_STR) { L->pending_name = kv.as.s; L->pending_what = "field"; }
     }
     bc_ic *cache = (I->ic >= 0) ? &p->ics[I->ic] : NULL;
-    if (cache && cache->filled && cache->tab->ver == cache->ver) { R[BC_A(I)] = cache->v; NEXT(); }
     wb_lv_value obj = R[BC_B(I)];
+    /* The cache is valid only for the SAME table: checking the cached table's own
+     * version let a fresh table with the same version number hit a stale value
+     * (`{v=v}` read the previous call's field: two(1); two(2) both returned 1). */
+    if (cache && cache->filled && obj.t == WB_LV_TABLE && obj.as.tab == cache->tab &&
+        cache->tab->ver == cache->ver) { R[BC_A(I)] = cache->v; NEXT(); }
     wb_lv_value v = wb_lv_index(L, obj, p->k[BC_BX(I)]);
     if (L->has_err) goto L_ERR;
     R[BC_A(I)] = v;
@@ -1579,6 +1593,7 @@ L_CLOSURE: {
             if (instack) {
                 if (idx >= 256 || !cells[idx]) { L->bc_unsupported = 1; goto L_ERR; }
                 uv[u] = cells[idx];
+                if (getenv("WUA_BCDBG")) fprintf(stderr, "CLOSURE %s up%d <- box=%p\n", kid->name ? kid->name : "?", u, (void *)uv[u]);
             } else {
                 /* the parent holds it as its OWN upvalue: share that cell */
                 if (!L->cur_fn || idx >= L->cur_fn->nupvals || !L->cur_fn->upvals ||
@@ -1717,6 +1732,7 @@ L_NEWCELL: {
     if (!cl) { wb_lv_error(L, "out of memory"); goto L_ERR; }
     *cl = R[BC_A(I)];
     cells[idx] = cl;
+    if (getenv("WUA_BCDBG")) fprintf(stderr, "NEWCELL idx=%d box=%p t=%d\n", idx, (void *)cl, (int)cl->t);
     NEXT();
 }
 L_GETCELL: {

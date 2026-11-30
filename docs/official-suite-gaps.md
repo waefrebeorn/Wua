@@ -4782,3 +4782,22 @@ the previous one: `strset('[A-Z]')` returned the previous call's string).
 
 Measured after 270: AST 20/20, `WUA_VM=1` 19/20 (pm.lua:141).
 
+## 272: the inline cache was not keyed by the table -- and FUNCSTAT ignored locals
+
+Two defects, and together they close the VM's last failure in the 20-file green set:
+
+  * **`GETFIELDK`'s inline cache validated only the CACHED table's version.** Two fresh tables
+    both start at the same version, so the second one hit the first one's entry:
+    `local function two(v) local t={v=v} return t.v end; two(1); two(2)` returned 1 twice, and a
+    closure's captured table read the previous call's field (pm.lua's `strset`). The cache now
+    requires `obj.as.tab == cache->tab` AND the version. This invalidates the whole class of
+    "second fresh table" reads.
+  * **`function f(...) end` always emitted `SETGLOBAL`**, even when a local `f` was visible. pm.lua
+    defines `local function f(s,p)` early and reassigns `function f(a,b)` at :207; the VM kept
+    calling the OLD function, so `string.gsub(..., f)` substituted nothing. FUNCSTAT now binds to
+    the visible local (cell or register), falling back to SETGLOBAL.
+
+Measured: **AST 20/20 and `WUA_VM=1` 20/20** on `gengc strings locals math nextvar gc6 attrib
+events pm sort utf8 api vararg literals bitwise tpack tracegc code closure goto` -- the VM path
+has never been fully green before. pm.lua's failure had walked :98 -> :129 -> :141 -> :209 -> none.
+
