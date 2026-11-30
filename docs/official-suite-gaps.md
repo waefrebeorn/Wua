@@ -2411,3 +2411,33 @@ frames. That is the next surface to build, together with errors.lua's "not enoug
 memory" (our arena never reclaims, so a few hundred megabytes of later tests
 exhaust it).
 
+## 179: tracebacks stop inventing a name for a call made from C (PARTIAL)
+
+Measured against lua54ref on
+
+    local function inner() error("boom") end
+    local function outer() inner() end
+    xpcall(outer, debug.traceback)
+
+    ref:  [C]: in function 'error'
+          tb:1: in upvalue 'inner'
+          tb:2: in function <tb:2>
+          [C]: in function 'xpcall'
+          tb:3: in main chunk
+          [C]: in ?
+
+Ours carried the call site's pending name into the frame about to be pushed, so a
+call made FROM C (xpcall's protected call) was labelled with whoever called xpcall:
+we printed "in global 'xpcall'" as a LUA row about the callee. Frames pushed while
+a C function is running now clear the name, and a call whose name is unknown prints
+PUC's "in function <chunk:defline>" shape.
+
+STILL DIVERGENT, measured: (a) the kind is missing where the name survives, so
+"in upvalue 'inner'" prints as "in function 'inner'" -- pending_what is cleared
+before the frame is pushed; (b) a C call replaces the chunk's frame at the same
+index (the tail-call reuse rule fires for it), so "in main chunk" and the trailing
+"[C]: in ?" never appear. Both need the frame stack to carry the call-site name and
+kind per push, which is a small rework rather than a formatting change.
+
+Green 19/19; db.lua and calls.lua unchanged.
+

@@ -111,6 +111,8 @@ struct wb_lv {
     wb_lv_func *frames[512];
     const char *fnames[512];
     const char *fwhats[512];
+    const char *fnamek[512];    /* how the callee was named at the call site:
+                                 * "local"/"upvalue"/"global"/"field"/"method" */
     const char *fchunks[512];   /* the chunk each frame is running, for tracebacks */
                                 /* (flines below is the per-frame current line) */
     unsigned char cframes[512];     /* 1 = this level is a C function */

@@ -1543,15 +1543,33 @@ static wb_lv_value d_traceback(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         if (fc[0] == '@') fc++;                    /* PUC prints the path, not '@path' */
         int fl = L->flines[idx] ? L->flines[idx] : L->curline;
         const char *what = L->fwhats[idx];
+        const char *kind = L->fnamek[idx];
         if (L->cframes[idx])
             o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s: in function '%s'", "[C]", nm);
+        else if (L->frames[idx] && L->frames[idx]->name && !strcmp(L->frames[idx]->name, "=chunk"))
+            /* the outermost Lua frame is the chunk itself */
+            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in main chunk", fc, fl);
         else if (what && !strcmp(what, "metamethod"))
             o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in metamethod '%s'", fc, fl, nm);
         else if (!strcmp(nm, "close"))
             o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in metamethod 'close'", fc, fl);
-        else
+        else if (kind && !strcmp(kind, "method"))
+            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in method '%s'", fc, fl, nm);
+        else if (kind && (strcmp(nm, "?") != 0))
+            /* PUC names the rung, not the role: "in upvalue 'inner'" */
+            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in %s '%s'", fc, fl, kind, nm);
+        else if (strcmp(nm, "?") != 0)
             o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in function '%s'", fc, fl, nm);
+        else
+        {   /* an anonymous function: PUC points at where it was defined */
+            int dl = (L->frames[idx] && L->frames[idx]->defline) ? L->frames[idx]->defline : fl;
+            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in function <%s:%d>", fc, fl, fc, dl);
+        }
     }
+    if (o < sizeof buf - 16 && L->nframes > 0 &&
+        L->frames[0] && L->frames[0]->name && !strcmp(L->frames[0]->name, "=chunk"))
+        /* the C entry point that started this state: PUC ends with "[C]: in ?" */
+        o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s: in ?", "[C]");
     if (L->close_err && o < sizeof buf - 96)
         o += (size_t)snprintf(buf + o, sizeof buf - o,
                               "\n\t%s:%d: in metamethod 'close'", chunk, L->close_err_line);

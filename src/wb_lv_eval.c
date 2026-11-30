@@ -1488,8 +1488,15 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
         if (L->nframes < 512) {
             L->cframes[L->nframes] = 0;
             L->frames[L->nframes] = fn;
-            L->fnames[L->nframes] = L->pending_name ? L->pending_name : fn->name;
-            L->fwhats[L->nframes] = L->pending_what;
+            /* A call made FROM C (xpcall's protected call, a coroutine body, a
+             * metamethod run by the VM) has no call-site name: PUC then says
+             * "in function <where it was defined>", not the stale name of
+             * whatever expression called the C function. */
+            int from_c = (L->cur_cf.t == WB_LV_CFUNCTION);
+            const char *pn = from_c ? NULL : L->pending_name;
+            L->fnames[L->nframes] = pn ? pn : fn->name;
+            L->fwhats[L->nframes] = pn ? L->pending_what : NULL;
+            L->fnamek[L->nframes] = pn ? L->pending_what : NULL;
             L->fchunks[L->nframes] = L->chunkname;
             L->flines[L->nframes] = (unsigned short)L->curline;
             L->nframes++;
