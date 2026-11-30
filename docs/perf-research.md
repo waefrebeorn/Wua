@@ -410,3 +410,23 @@ to one value in the VM.
 `return f()` and `return a, f()` must compile as CALLALL + RETVAR(c=2); today the single-value case falls
 through the generic path and reads one register.
 
+### The real blocker is not the compiler: the VM records NO call frames
+
+With the expand mode moved onto the VM fast path (`bc_run` + a MULTI expand, no `wb_lv_call_value` in
+the hot path), the nesting work gave PUC-identical values AND compiled errors.lua for the first time.
+errors.lua then failed at :528, and the reason is worth more than the fix:
+
+    local function auxy(n) if n > 0 then auxy(n-1) else error("x") end end
+    xpcall(auxy, debug.traceback, 6)      PUC: 2,2,2,2,2,2,2,2,4
+                                          AST: 2,2,2,2,2,2,2,2,4
+                                          VM : 4            <- one frame, no stack
+
+The VM never pushes `L->frames[]`/`L->cframes[]` for a bytecode call -- the AST path does it at its call
+site -- so every traceback under WUA_VM=1 is `--- frames (0) ---`. That is also why our VM error output
+has always shown "--- frames (0) ---". Every program that uses debug.traceback, xpcall with a handler, or
+error levels is wrong on the VM today, independently of any benchmark.
+
+So the order of work is: (1) record frames for bc calls, (2) then let more chunks compile. Landing the
+compiler fix first would turn a performance fallback into a correctness regression, which is exactly what
+the errors.lua red proved.
+
