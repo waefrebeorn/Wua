@@ -4288,3 +4288,29 @@ cellmap for that env. Not a capacity limit (item 248's guess) -- the chunk never
 
 State: tree at 8c1882c, green AST 20/20, WUA_VM=1 19/20.
 
+## 250: `local` declarations were capped at EIGHT names -- calls.lua :475
+
+The parser allocated `names`/`attrs` as fixed 8-entry arena arrays and did `if (nn < 8) { ... }`:
+every name past the eighth was silently DROPPED. Lua allows 200 locals in one declaration.
+
+Repro, minimal and external:
+
+    local a1,...,a9 = 1,...,9   print(a9)      -> ours nil     PUC 9
+    build 16 locals, return a closure summing them  -> ours "global 'a9'"   PUC 136
+
+That single cap is what calls.lua's 200-upvalue test (and the generator mirroring it) was
+hitting; item 249's "box mixup" was a misdiagnosis -- nothing was corrupt, nine names simply
+never existed, and the engine's own locals in the calling loop were fine. The `nup = 3`/
+`prog = number` readings were the *probe's* own locals being shifted by the dropped names in
+the loaded chunk's declaration, not corruption.
+
+Fix: grow `names`/`attrs` by doubling (arena arrays are copied, never realloc'd), and grow the
+evaluator's inline `tmp[32]` value buffer to nvals+8 when a declaration is wider.
+
+Measured: 8/16/32/60/64/100/150/200 locals all correct; calls.lua :415 passes and now fails at
+:475, which is the handcrafted PUC binary-chunk header test -- our `string.dump` emits a
+process-local blob by design (docs, item 190), so reading a real PUC bytecode chunk is a
+documented gap, not a regression.
+
+Green: 20/20 AST. 
+

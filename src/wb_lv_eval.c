@@ -1473,17 +1473,21 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
                     cp->consts = chain[i]->consts;
                     cp->custom_env = chain[i]->custom_env;
                     cp->envtbl = chain[i]->envtbl;
-                    /* the snapshot must SHARE the cells: a boxed name keeps only a
-                     * presence marker in `t`, so copying the table alone handed
-                     * the closure a marker instead of the variable's value. */
-                    cp->cellmap = chain[i]->cellmap;
-                    cp->boxv = chain[i]->boxv;
-                    cp->nbox = chain[i]->nbox;
-                    cp->boxcap = chain[i]->boxcap;
+                    /* A snapshot neither aliases the owner's box ARRAY (the owner
+                     * reallocs it as boxes are added, so the alias dangled and
+                     * corrupted unrelated locals) nor keeps the presence marker:
+                     * each boxed name is MATERIALISED at its value. The closure's
+                     * own accesses go through its positional upbox anyway. */
                     wb_lv_table *src = chain[i]->t;
                     for (size_t k = 0; k < src->cap; k++) {
                         if (!src->e[k].used || src->e[k].dead) continue;
-                        wb_lv_table_set(L, cp->t, src->e[k].k, src->e[k].v);
+                        wb_lv_value v = src->e[k].v;
+                        if (v.t == WB_LV_TABLE && v.as.tab == L->nil_local &&
+                            src->e[k].k.t == WB_LV_STR && src->e[k].k.as.s) {
+                            int bi = env_boxidx(L, chain[i], src->e[k].k.as.s);
+                            if (bi >= 0 && bi < chain[i]->nbox) v = *chain[i]->boxv[bi];
+                        }
+                        wb_lv_table_set(L, cp->t, src->e[k].k, v);
                     }
                     env_pop(L);                    /* it only lives in the chain */
                     build = cp;
@@ -2088,15 +2092,22 @@ end" -> 3) */
         }
         /* all but the last value expression contribute exactly one value; the
          * last expands to fill whatever names remain (multiple returns). */
-        wb_lv_value tmp[32]; int nt = 0;
-        for (int i = 0; i < nvals - 1 && nt < 32; i++) {
+        /* a declaration may name up to 200 locals: grow past the inline buffer */
+        wb_lv_value sbuf[32]; int ncap2 = 32;
+        wb_lv_value *tmp = sbuf;
+        if (nvals > 31) {
+            wb_lv_value *hb = (wb_lv_value *)WB_LV_ALLOCN(wb_lv_value, (size_t)nvals + 8, L);
+            if (hb) { tmp = hb; ncap2 = nvals + 8; }
+        }
+        int nt = 0;
+        for (int i = 0; i < nvals - 1 && nt < ncap2; i++) {
             tmp[nt++] = eval(L, vals[i], en);
             if (L->has_err) { L->curline = save; return wb_lv_nil(); }
         }
         wb_lv_value *out = NULL; int no = 0;
         wb_lv_eval_multi(L, vals[nvals - 1], en, &out, &no);
         if (L->has_err) { L->curline = save; return wb_lv_nil(); }
-        for (int i = 0; i < no && nt < 32; i++) tmp[nt++] = out[i];
+        for (int i = 0; i < no && nt < ncap2; i++) tmp[nt++] = out[i];
         int *attrs = (int *)(intptr_t)e->e3;
         /* Redeclaring a name that already lives in this scope must shadow it:
          * create a child scope for the whole statement and let the block adopt

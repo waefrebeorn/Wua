@@ -961,12 +961,26 @@ static ex *parse_stmt(parser *P) {
             s->e1 = body;
             return s;
         }
-        const char **names = (const char **)wb_lv_arena_alloc(P->L, 8 * sizeof(char *));
-        int *attrs = (int *)wb_lv_arena_alloc(P->L, 8 * sizeof(int));
+        /* Lua allows up to 200 locals in one declaration; the old fixed
+         * 8-name array silently DROPPED the rest (calls.lua:415 declares 200
+         * and every name past the eighth became an undeclared global). */
+        int ncap = 8;
+        const char **names = (const char **)wb_lv_arena_alloc(P->L, (size_t)ncap * sizeof(char *));
+        int *attrs = (int *)wb_lv_arena_alloc(P->L, (size_t)ncap * sizeof(int));
         int nn = 0;
         for (;;) {
             if (!tok_is(P, T_NAME)) { perr_here(P, "name expected"); break; }
-            if (nn < 8) { names[nn] = P->cur.str; attrs[nn] = 0; nn++; }
+            if (nn >= ncap) {
+                int nc = ncap * 2;
+                const char **n2 = (const char **)wb_lv_arena_alloc(P->L, (size_t)nc * sizeof(char *));
+                int *a2 = (int *)wb_lv_arena_alloc(P->L, (size_t)nc * sizeof(int));
+                if (n2 && a2) {
+                    memcpy(n2, names, (size_t)nn * sizeof(*n2));
+                    memcpy(a2, attrs, (size_t)nn * sizeof(*a2));
+                    names = n2; attrs = a2; ncap = nc;
+                }
+            }
+            { names[nn] = P->cur.str; attrs[nn] = 0; nn++; }
             wb_lv_next_tok(P);
             /* 5.4 attributes: <const> is enforced; <close> is accepted */
             if (tok_is(P, '<')) {
