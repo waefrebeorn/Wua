@@ -2969,3 +2969,32 @@ has no named state slots, so this is the same structural gap as the closure work
 
 green 18/18.
 
+## 202: collectgarbage("count") cannot match PUC without reclamation -- measured, reverted
+
+gc.lua:463 asserts count rises by more than 8192 KB after two 4 MB strings exist.
+Instrumented answer, with at_collect and live printed on every call:
+
+    GC used=11683296 at_collect=11683232 live=83200
+    GC used=15883280 at_collect=15883248 live=87200     (after a 4 MB string.rep)
+    GC used=20077920 at_collect=20077888 live=87200
+
+The arena DOES grow by 4 MB per string -- but the interpreter's automatic GC runs a full
+cycle on each large allocation, so gc_used_at_collect is refreshed to within 32 bytes of
+arena_used before every count call, and the delta is always ~0. What is left is the live
+TABLE estimate (83-87 KB), which is why count shows 85 while 8 MB of strings exist.
+
+Three formulas were tried, each measured, each reverted:
+  - arena_used/1024        : gc.lua:463 passes, but :194 (gcinfo() < x after a completed
+                             cycle) fails -- a monotonic counter can never fall.
+  - live + str_bytes       : :194 fails for the same reason in the other direction: the
+                             strings never die, so the number never comes down.
+  - live + (arena_used - used_at_collect) : :194 passes, :463 fails again because the
+                             auto-collect keeps the delta at zero.
+
+The conclusion is structural, not a formula to tune: PUC's count is allocated bytes minus
+what a cycle reclaimed. Wua's arena never reclaims anything, so it has no floor to fall
+back to. Matching :463-:466 requires an arena that frees, which is the same work item as
+file streams that stay open and scopes that stay allocated -- reclamation, not accounting.
+
+Tree reverted to the last good state (gc.lua stops at :463, as before), with this record.
+
