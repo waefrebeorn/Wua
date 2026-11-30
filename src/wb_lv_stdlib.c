@@ -1451,8 +1451,12 @@ static wb_lv_table *file_methods(wb_lv *L) {
     }
     wb_lv_table_set(L, mt, wb_lv_str("__index"), (wb_lv_value){ .t = WB_LV_TABLE, .as.tab = idx });
     wb_lv_table_set(L, mt, wb_lv_str("__name"), wb_lv_str("FILE*"));
-    {   /* a file handle is closable and to-stringifies like Lua's FILE* */
-        wb_lv_value c; c.t = WB_LV_CFUNCTION; c.as.cf.f = f_close; c.as.cf.ud = NULL;
+    {   /* a file handle is closable and to-stringifies like Lua's FILE*.
+         * __close is the FINALIZER, not f_close: PUC's metatable points __close at
+         * its gc function, so `local f <close> = io.open(...)` followed by an
+         * explicit f:close() does NOT raise at scope exit, while a plain double
+         * f:close() still does. */
+        wb_lv_value c; c.t = WB_LV_CFUNCTION; c.as.cf.f = f_gc; c.as.cf.ud = NULL;
         wb_lv_table_set(L, mt, wb_lv_str("__close"), c);
         wb_lv_value ts; ts.t = WB_LV_CFUNCTION; ts.as.cf.f = f_tostring; ts.as.cf.ud = NULL;
         wb_lv_table_set(L, mt, wb_lv_str("__tostring"), ts);
@@ -1553,8 +1557,14 @@ static wb_lv_value i_type(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (n < 1 || a[0].t != WB_LV_TABLE) return wb_lv_nil();
     wb_lv_value f = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("f"));
     if (f.t != WB_LV_INT) return wb_lv_nil();
-    wb_lv_value closed = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("closed"));
-    return wb_lv_str(wb_lv_intern(L, wb_lv_truthy(closed) ? "closed file" : "file", 5));
+    /* ONE definition of closed: the cleared slot. io.type used to read a second
+     * flag that close paths did not always set, so it reported "file" for a handle
+     * every operation rejected as closed (measured at files.lua:215). */
+    wb_lv_value closed = (f.as.i == 0) ? wb_lv_bool(1)
+                                      : wb_lv_table_get(L, a[0].as.tab, wb_lv_str("closed"));
+    /* the LENGTH must follow the string: interning 5 always produced "close" */
+    {   const char *s = wb_lv_truthy(closed) ? "closed file" : "file";
+        return wb_lv_str(wb_lv_intern(L, s, strlen(s))); }
 }
 /* io.popen: the mode is checked first (files.lua:727 requires the "invalid
  * mode" error). Wua does not spawn processes, so a VALID mode reports that

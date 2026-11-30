@@ -2638,3 +2638,24 @@ handle that is ALREADY closed, in a file that opens ~600 handles first. The stri
 closed-file check exposed it rather than introduced it: something closes a live
 handle, which is the same missed-root/lifecycle class as the old files.lua:220.
 
+## 188: a file's __close is the FINALIZER, and io.type had two definitions of "closed"
+
+PUC's handle metatable points __close at its gc function, not at f_close:
+`local f <close> = io.open(...)` followed by an explicit f:close() must NOT raise at
+scope exit, while a plain double f:close() still does. We pointed __close at f_close,
+so every `<close>` block that closed its handle explicitly blew up at scope exit
+(files.lua:138). Measured:
+
+    explicit close ok:  closed file      after block ok
+    second f:close():   attempt to use a closed file
+
+io.type also had two notions of closed: it read a "closed" flag that some close
+paths did not set, so it answered "file" for a handle every operation rejected. It
+now reads the same cleared slot get_file reads. Its message was also interned with a
+fixed length of 5, so a closed handle printed "close" -- measured, fixed, and now
+identical to lua54ref: "file" / "closed file" / nil for a non-handle.
+
+files.lua moved :138 -> :215, where a handle that io.type reports as OPEN is rejected
+as closed by the very next f:write on the same line: the table is finalized while
+still held, i.e. the GC root bug the old files.lua:220 diagnosis pointed at.
+
