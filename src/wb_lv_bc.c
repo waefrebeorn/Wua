@@ -283,6 +283,11 @@ static int expr(bcst *s, ex *e, int dest) {
              * not compiled yet -- refusing keeps it on the AST instead of
              * silently dropping the values (vararg.lua:7). */
             if (e->list[i] && e->list[i]->t == N_VARARG) { bc_err(s); return r; }
+            /* the LAST positional item of a constructor expands its multiple
+             * values (`{unpack(a)}`, `{f()}`) -- needs a SETLIST opcode; until it
+             * exists, refuse so sort.lua:25-26 stays on the AST. */
+            if (!e->keys[i] && i == e->nlist - 1 && e->list[i] &&
+                (e->list[i]->t == N_CALL || e->list[i]->t == N_METHOD)) { bc_err(s); return r; }
             if (!e->keys[i]) {
                 pos++;
                 int vr = expr(s, e->list[i], -1);
@@ -615,13 +620,24 @@ static void expr_multi(bcst *s, ex *e, int base, int nres) {
         /* `local s, err = pcall(f, ...)` -- a multi-value call whose arguments
          * include the varargs is not compiled yet: refuse rather than pass one
          * value where the callee expects the whole list (sort.lua:16). */
+        int vtail = 0;
         for (int i = 0; i < e->nlist; i++)
-            if (e->list[i] && e->list[i]->t == N_VARARG) { bc_err(s); return; }
+            if (e->list[i] && e->list[i]->t == N_VARARG) {
+                if (!s->p->isvararg || i != e->nlist - 1) { bc_err(s); return; }
+                vtail = 1;
+            }
         int t0 = s->nextreg;
         s->nextreg = base + 1;
         expr(s, e->e1, base);
         int nargs = 0;
-        for (int i = 0; i < e->nlist; i++) { int ar = newreg(s); expr(s, e->list[i], ar); nargs++; }
+        for (int i = 0; i < e->nlist; i++) {
+            if (e->list[i] && e->list[i]->t == N_VARARG) continue;
+            int ar = newreg(s); expr(s, e->list[i], ar); nargs++;
+        }
+        if (vtail) {
+            emit(s, BC_VARARGS, base + 1 + nargs, 0, 0, 0);
+            emit(s, BC_CALLVAR, base, nargs, 3, nres);
+        } else
         emit(s, BC_CALL, base, nargs, nres, 0);
         s->nextreg = t0;
         return;
@@ -1485,7 +1501,16 @@ L_CALLALL: {
 }
 L_CALLVAR: {
     int a = BC_A(I), nfixed = BC_B(I);
-    int n2 = nfixed + (BC_C(I) ? last_n : va_n);
+    int nres3 = (BC_C(I) == 3) ? BC_BX(I) : 0;
+    int n2 = nfixed + (BC_C(I) == 1 ? last_n : va_n);
+    if (nres3 > 0) {
+        /* `local a, b = f(x, ...)`: several results AND a vararg tail */
+        wb_lv_value *out = NULL;
+        int got = wb_lv_call_value(L, R[a], &R[a + 1], n2, &out);
+        if (L->has_err) goto L_ERR;
+        for (int i = 0; i < nres3; i++) R[a + i] = (i < got && out) ? out[i] : wb_lv_nil();
+        NEXT();
+    }
     if (a + 1 + n2 > BC_VARBASE) { L->bc_unsupported = 1; goto L_ERR; }
     /* the varargs were copied to R[a+1+nfixed..] by the preceding VARARGS */
     if (R[a].t == WB_LV_FUNCTION && R[a].as.fn->bc) {

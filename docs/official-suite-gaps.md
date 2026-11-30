@@ -4584,3 +4584,18 @@ it as a FAILURE when it is only slow -- two "regressions" in this stretch were t
 
 State: AST 20/20, `WUA_VM=1` 20/20 (longer timeout for sort).
 
+## 262: `local a, b = f(x, ...)` compiles; setlist expansion is the next wall
+
+`BC_CALLVAR` gained a third mode: C == 3 means "vararg tail AND the result count is in Bx", so
+a multi-value call inside a vararg function (`local s, err = pcall(f, ...)`, the header of every
+`checkerror`-style helper) now compiles. Verified against the AST with a pcall wrapper:
+`false "boom"` / `true 7` identical.
+
+That immediately let `sort.lua` and `pm.lua` compile further -- and they asserted, because the
+next construct in line is a table constructor whose LAST positional item expands
+(`x = {unpack(a)}`, sort.lua:26). `expr` compiles one value per item, so the constructor got
+one element instead of `lim`. Refused for now (a `SETLIST` opcode that appends `last_n` values
+is the missing piece; recorded as the next VM item).
+
+Measured: AST 20/20 and `WUA_VM=1` 20/20.
+
