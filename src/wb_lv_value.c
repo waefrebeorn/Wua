@@ -339,7 +339,7 @@ static int keyeq(wb_lv_value a, wb_lv_value b) {
  * Lua error there, not a write through a NULL slot array. The cap also keeps
  * nc * sizeof(*ne) from wrapping on 32-bit size arithmetic. */
 static int tgrow(wb_lv *L, wb_lv_table *t) {
-    size_t nc = t->cap ? t->cap * 2 : 16;
+    size_t nc = t->cap ? t->cap * 2 : 4;
     if (nc > ((size_t)1 << 27) || nc < t->cap) return 0;   /* 134M slots */
     if (nc > SIZE_MAX / sizeof(wb_lv_kv)) return 0;
     wb_lv_kv *ne = (wb_lv_kv *)wb_lv_arena_alloc(L, nc * sizeof(*ne));

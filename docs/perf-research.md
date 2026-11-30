@@ -194,3 +194,19 @@ spectralnorm-1000 still OOMs (75.8 s) while the reference needs 1.44 s: the aren
 and every call allocates its frame env (120 bytes) plus two tables. The real fix remains env/table
 REUSE, which needs a captured-scope flag so a closure that captured a frame does not get it recycled.
 
+## Narrowing the 16->4 bucket failure (two hypotheses killed)
+
+Ran the same probe on a 16-slot build and a 4-slot build:
+
+  * table insert/delete/grow integrity (40 shapes: m keys, delete every other, add 3 more, then check
+    every survivor, every deletion and every addition, plus a `pairs` count): IDENTICAL on both builds --
+    no lost writes, no resurrected tombstones. So it is not table corruption;
+  * the files.lua:562-570 pattern in isolation (`io.output(io.open(f,"wb"))`, `io.write(string.dump(f))`,
+    `io.close()`, then `loadfile(f, "b", {})`): identical on both builds, dump_len = file_len = 53 and
+    loadfile returns a function.
+
+So the failure is state-dependent: it needs the EARLIER part of files.lua (the io stream registry is the
+prime suspect -- if handle lookup goes through a table, bucket layout changes its iteration order and a
+stale entry can be picked). That is where to look next; the 3.5x per-call memory win behind it is still
+worth having.
+
