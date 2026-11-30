@@ -1210,8 +1210,20 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
      * it (luaL_loadfilex). Blank the line out rather than deleting it so the
      * line numbers of the rest still match what an editor shows (all.lua's
      * first line is "#!../lua"). */
-    if (len > 0 && src[0] == '#') {
-        for (size_t i = 0; i < len && src[i] != '\n'; i++) src[i] = ' ';
+    /* A UTF-8 BOM is skipped, like PUC's luaL_loadfilex: files.lua:544-546 loads
+     * "\xEF\xBB\xBF..." and expects the code after it to parse (and a file holding
+     * ONLY the BOM to load as an empty chunk). Blank the three bytes instead of
+     * deleting them so byte offsets and line numbers do not move. */
+    size_t start = 0;
+    if (len >= 3 && (unsigned char)src[0] == 0xEF &&
+        (unsigned char)src[1] == 0xBB && (unsigned char)src[2] == 0xBF) {
+        src[0] = src[1] = src[2] = ' ';
+        start = 3;          /* the shebang check below looks PAST the BOM */
+    }
+    /* the shebang line is only a comment when it is the FIRST thing in the file --
+     * after the BOM, if there is one (files.lua:544 writes "\xEF\xBB\xBF# ..."). */
+    if (len > start && src[start] == '#') {
+        for (size_t i = start; i < len && src[i] != '\n'; i++) src[i] = ' ';
     }
     wb_lv_pool_get(L);
     ex *root = NULL;

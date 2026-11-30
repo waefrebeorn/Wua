@@ -6559,3 +6559,18 @@ Measured after: the minimal case prints `1 2 nil` on BOTH the AST and `WUA_VM=1`
 
 Suite: 24/24 on both paths.
 
+## 347: loadfile skipped neither a UTF-8 BOM nor a shebang AFTER one (files.lua :531 -> :557)
+
+loadfile had a shebang rule (`src[0] == '#'`) but no BOM rule, so files.lua:544-546 --
+
+    testloadfile("\xEF\xBB\xBF# some comment\nreturn 234", 234)
+    testloadfile("\xEF\xBB\xBFreturn 239", 239)
+    testloadfile("\xEF\xBB\xBF", nil)
+
+-- died with `unexpected symbol near '<\239>'`. The three BOM bytes are now blanked (not deleted, so
+offsets and line numbers do not move), and the shebang test looks PAST them, because blanking turned
+"\xEF\xBB\xBF#..." into "   #..." and the old check only fired on a '#' in byte 0.
+
+Measured: the BOM cases load, files.lua's first failure moves from :531 to :557 ("loading binary file",
+i.e. `loadfile` of a `string.dump`ped chunk), and the suite stays 24/24 on both paths.
+
