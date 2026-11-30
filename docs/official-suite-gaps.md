@@ -2731,3 +2731,22 @@ wb_lv_eval.c (4850 changed lines, wb_lv_error's definition lost) and had to be
 reverted from HEAD. Land instrumentation in small patches and check `git diff --stat`
 before building; the build catches it, but only after the file is ruined.
 
+## 192: where files.lua:215 stands, and the corpus today
+
+The revival guard (skip a queued finalizer when the object was marked again this epoch)
+was written, built and measured: files.lua is UNCHANGED at :215, so the reachable match
+reported in item 191 is not that path. Reverted rather than kept as dead policy.
+
+Reduced repros that DO pass on both engines, narrowing the trigger: 600 handles dropped
+without closing then one live handle survives collectgarbage(); a handle assigned to a
+table survives; 60 open/close cycles then the files.lua:208-215 sequence survive. The
+trigger needs more of files.lua's history than any of these, and the instrumented scan
+says the finalized table is referenced from an active scope -- which the mark phase
+treats as a root, so the remaining possibility is that the finalizer runs while the
+scope holding it has been popped (envst has moved on) and the value lives in a closure
+scope the roots list does not include.
+
+Corpus tally, measured this run against the 33-file guard corpus plus the probe files
+left in the directory (38 total): 26 pass, 12 fail.
+    fail: all big calls closure coroutine cstack db errors files gc goto main
+
