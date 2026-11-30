@@ -457,14 +457,43 @@ static wb_lv_value cfn_tonumber(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     return isint ? wb_lv_integer(iv) : wb_lv_number(d);
 }
 
+/* Raise `v` as the error value, adding a "chunk:line: " prefix when `level` names a
+ * LUA frame. A level that lands on a C function (pcall, assert called from C)
+ * contributes NO prefix, and a non-string value is raised unchanged -- both are
+ * what luaB_error/luaL_where do (errors.lua:581-598). */
+static void raise_at_level(wb_lv *L, wb_lv_value v, int level) {
+    if (level > 0 && v.t == WB_LV_STR && v.as.s) {
+        int idx = L->nframes - 1 - level;
+        const char *cn = NULL; int ln = 0;
+        if (idx >= 0 && !L->cframes[idx]) {
+            cn = L->fchunks[idx] ? L->fchunks[idx] : L->chunkname;
+            ln = L->flines[idx];
+        }
+        if (cn && cn[0] && ln > 0) {
+            char buf[768];
+            if (cn[0] == '@' || cn[0] == '=') cn++;
+            snprintf(buf, sizeof buf, "%s:%d: %s", cn, ln, v.as.s);
+            wb_lv_error_value(L, wb_lv_str(wb_lv_intern(L, buf, strlen(buf))));
+            return;
+        }
+    }
+    wb_lv_error_value(L, v);
+}
+
 static wb_lv_value cfn_assert(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
-    if (n < 1 || !wb_lv_truthy(args[0])) {
-        /* Lua prefixes an assert failure with "chunk:line:" -- a bare
-         * "assertion failed!" is unusable when a 900-line conformance file
-         * fails one of 400 assertions. */
-        const char *m = (n >= 2) ? wb_lv_tostring_intern(L, args[1]) : "assertion failed!";
-        wb_lv_error(L, "%s:%d: %s", L->chunkname ? L->chunkname : "?", L->curline, m);
+    /* luaB_assert: no argument at all is a bad argument; a false condition with a
+     * message raises THAT VALUE (bare when the caller is C, positioned when the
+     * caller is Lua); without a message the literal "assertion failed!" is used. */
+    if (n < 1) {
+        /* luaL_argerror positions only when the caller is a Lua frame */
+        raise_at_level(L, wb_lv_str(wb_lv_intern(L,
+            "bad argument #1 to 'assert' (value expected)", 44)), 1);
+        return wb_lv_nil();
+    }
+    if (!wb_lv_truthy(args[0])) {
+        if (n >= 2) raise_at_level(L, args[1], 1);
+        else raise_at_level(L, wb_lv_str(wb_lv_intern(L, "assertion failed!", 18)), 1);
         return wb_lv_nil();
     }
     return wb_lv_multi_value(L, args, n);
@@ -558,30 +587,10 @@ static wb_lv_value cfn_error(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         int64_t level = 1;
         if (n >= 2 && args[1].t == WB_LV_INT) level = args[1].as.i;
         else if (n >= 2 && args[1].t == WB_LV_NUM) level = (int64_t)args[1].as.n;
-        if (level > 0) {
-            /* The level selects the FRAME the position comes from, and C frames count:
-             * level 1 is the function that called error, level 2 is its caller, ...
-             * A level that lands on a C function (pcall, the host) contributes NO
-             * prefix -- the message stays bare. Using L->curline for every level made
-             * error("a", k) report the same line for every k (errors.lua:444-447). */
-            int idx = L->nframes - 1 - (int)level;
-            const char *cn = NULL;
-            int ln = 0;
-            if (idx >= 0 && !L->cframes[idx]) {
-                cn = L->fchunks[idx] ? L->fchunks[idx] : L->chunkname;
-                ln = L->flines[idx];
-            }
-            if (cn && cn[0] && ln > 0) {
-                char buf[768];
-                /* '@' and '=' are source markers: Lua prints the name, not the marker */
-                if (cn[0] == '@' || cn[0] == '=') cn++;
-                snprintf(buf, sizeof buf, "%s:%d: %s", cn, ln, args[0].as.s);
-                wb_lv_error_value(L, wb_lv_str(wb_lv_intern(L, buf, strlen(buf))));
-                return wb_lv_nil();
-            }
-            wb_lv_error_value(L, args[0]);
-            return wb_lv_nil();
-        }
+        /* the level selects the FRAME the position comes from; C frames count and a
+         * C frame contributes no prefix (errors.lua:444-447) */
+        raise_at_level(L, args[0], (int)level);
+        return wb_lv_nil();
     }
     /* error(obj) raises the ORIGINAL value; only the message is stringified */
     wb_lv_error_value(L, (n >= 1) ? args[0] : wb_lv_nil());

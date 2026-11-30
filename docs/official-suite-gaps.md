@@ -5279,3 +5279,24 @@ reported `...:1: stack overflow`.
 errors.lua gets past :557.
 Suite: AST 21/21, `WUA_VM=1` 21/21.
 
+## 296: assert() message handling -- bare value, bad-argument, no-argument cases
+
+errors.lua:580-598 pins the whole of `assert`:
+
+    call                     reference                         Wua before
+    assert(false, "X", t)    "X"  (bare)                       "file:2: X"
+    assert(false, t)         the table itself                  "file:3: table: 0x..."
+    assert(nil, nil)         nil                               "file:4: nil"
+    assert()                 bad argument #1 ... (bare)        "file:5: assertion failed!"
+    assert(false) in Lua     "file:6: assertion failed!"       correct
+
+`assert` now follows luaB_assert: no argument at all is a bad argument, a false condition with a
+second argument raises THAT VALUE, and the default text is used only when there is no message. The
+position prefix comes from `raise_at_level`, shared with `error(msg, level)`: it is added only when
+the frame at that level is a LUA frame, so a call routed through pcall (a C function) raises bare --
+which is exactly why `assert(false, "X")` under pcall has no prefix while `assert(false)` inside a Lua
+function does. A non-string value is raised unchanged.
+
+All six probe cases now match the reference byte for byte (addresses normalised).
+Suite: AST 21/21, `WUA_VM=1` 21/21.
+
