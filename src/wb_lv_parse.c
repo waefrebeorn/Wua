@@ -727,25 +727,33 @@ static ex *parse_prefix(parser *P) {
             wb_lv_next_tok(P);
             e = n;
         } else if (tok_is(P, '[')) {
+            /* The node's line is the line the CONSTRUCT starts on -- the '[' -- not
+             * the lexer's position after `]` has been consumed: taking it afterwards
+             * gave `b[1]` the line of whatever followed, which for an expression that
+             * ended a statement was the NEXT statement's line, and at end of chunk a
+             * line past the end of the source (measured: a 3-line chunk produced
+             * N_INDEX nodes on lines 3 and 4; db.lua's trace compares these). */
+            int lbline = P->cur.line;
             wb_lv_next_tok(P);
             ex *idx = parse_expr(P);
             if (P->err) return e;
             expect(P, ']', "']' expected");
             ex *n = espawn(P->pl);
             if (!n) { perr_here(P, "out of AST pool"); return NULL; }
-            n->t = N_INDEX; n->e1 = e; n->e2 = idx; n->line = P->cur.line;
+            n->t = N_INDEX; n->e1 = e; n->e2 = idx; n->line = lbline;
             e = n;
         } else if (tok_is(P, ':')) {
             wb_lv_next_tok(P);
             if (!tok_is(P, T_NAME)) { perr_here(P, "method name expected"); return e; }
             const char *mname = P->cur.str;
+            int mname_line = P->cur.line;
             wb_lv_next_tok(P);
             ex *call = espawn(P->pl);
             ex *mkey = espawn(P->pl);
             ex *base = espawn(P->pl);
             if (!call || !mkey || !base) { perr_here(P, "out of AST pool"); return NULL; }
             mkey->t = N_STR; mkey->str = mname; mkey->slen = strlen(mname);
-            base->t = N_INDEX; base->e1 = e; base->e2 = mkey;
+            base->t = N_INDEX; base->e1 = e; base->e2 = mkey; base->line = mname_line;
             call->t = N_METHOD; call->e1 = base; call->is_method = 1; call->line = P->cur.line;
             /* arguments */
             if (tok_is(P, '(')) {

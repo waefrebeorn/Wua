@@ -6270,3 +6270,33 @@ This is the thing to fix before any further hook work, because every measurement
 on `ex->line` being the line the construct STARTS on. A fix here will shift line numbers in error
 messages and tracebacks too, so the gate is the full 24-file suite plus the three measured traces.
 
+## 336: N_INDEX took its line AFTER `]` -- fixed, and a single-line statement now traces exactly
+
+Item 335 found nodes past the end of the source. The culprit is wb_lv_parse.c's index parsing:
+
+    } else if (tok_is(P, '[')) {
+        wb_lv_next_tok(P);
+        ex *idx = parse_expr(P);
+        expect(P, ']', "']' expected");
+        ... n->line = P->cur.line;          <-- the lexer is now PAST the construct
+
+so `b[1]` was attributed to whatever followed it: the next token's line, which for a statement-final
+expression is the NEXT statement's line, and at end of chunk a line that does not exist. The line is now
+captured at the `[` itself, and the index node a method call builds (`o:m()`) gets the line of the
+method name instead of 0.
+
+Measured on the db.lua-style probes:
+
+    "local b={10}\na = b[1] + b[1]\nb = 4"   before 4,1,2,3,2,3,5   after 4,1,2,3,5   reference 4,1,2,3,5
+    "local b={10}\na = b[1] +\n 2\nb = 4"    unchanged              4,1,2,3,4,5       reference 4,1,2,3,4,5
+    two continuations ("a = b[1]\n +\n b[1]")  ours 4,1,2,3,2,4,5,5   reference 4,1,3,4,3,4,5,5
+
+So a statement on ONE line now traces identically. What remains is the reference's own per-instruction
+attribution for a statement SPLIT across lines: it reports the `+` line and the operand line twice and
+never the statement's first line, while an AST interpreter reports the node it is about to evaluate
+(the statement line, then each operand). Matching that exactly means modelling PUC's code generation for
+expressions rather than following the AST.
+
+Suite unaffected: 24/24 on both paths. db.lua still stops in its `test()` helper, now at a later case
+than line 207.
+
