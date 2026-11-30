@@ -1868,8 +1868,29 @@ static wb_lv_value i_popen(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     return wb_lv_multi_value(L, all, 2);
 }
 static wb_lv_value i_tmpfile(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)a; (void)n; (void)ud;
-    return wb_lv_nil();
+    (void)a; (void)n; (void)ud;
+    /* io.tmpfile(): a real handle on a file that disappears when it is closed or the
+     * process exits. It was a stub returning nil, so `io.type(io.tmpfile())` was nil
+     * and files.lua:770-775 failed at its first assert. Built exactly like a
+     * successful io.open, so every method and get_file() work on it. */
+    FILE *f = tmpfile();
+    if (!f) {
+        int e = errno;
+        char msg[512];
+        snprintf(msg, sizeof msg, "cannot create temporary file: %s", strerror(e));
+        wb_lv_value out[3];
+        out[0] = wb_lv_nil();
+        out[1] = wb_lv_str(wb_lv_intern(L, msg, strlen(msg)));
+        out[2] = wb_lv_integer(e);
+        return wb_lv_multi_value(L, out, 3);
+    }
+    filereg_add(L, f);
+    wb_lv_table *t = wb_lv_table_new(L, 0, 4);
+    wb_lv_table_set(L, t, wb_lv_str("f"), wb_lv_integer((int64_t)(intptr_t)f));
+    wb_lv_table_set(L, t, wb_lv_str("closed"), wb_lv_bool(0));
+    wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = t;
+    mark_file(L, r, 0);
+    return r;
 }
 
 /* ---------------------------------------------------------------- debug */

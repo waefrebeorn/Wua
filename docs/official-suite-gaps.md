@@ -6659,3 +6659,13 @@ Both refusals are now produced in the right order (signature byte, then mode, th
 Measured: files.lua's first failure moves from :611 to :772 -- the whole run of io.open/io.lines/seek
 tests between them passes. Suite 24/24 on both paths.
 
+## 353: io.tmpfile() was a stub returning nil
+
+    static wb_lv_value i_tmpfile(...) { return wb_lv_nil(); }
+
+so `io.type(io.tmpfile())` was nil and files.lua:770-775 failed at its first assert. It now creates a
+real `tmpfile()` handle and wraps it exactly like a successful `io.open` (registration + mark_file), so
+every method and get_file() work on it: write "alo", seek("set"), read "a" returns "alo", close works.
+
+files.lua's first failure moves from :772 to :784. Suite 24/24 on both paths.
+
