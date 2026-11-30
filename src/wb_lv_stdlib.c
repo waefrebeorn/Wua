@@ -1070,10 +1070,25 @@ static wb_lv_value f_write(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     FILE *f = get_file(L, (n >= 1) ? a[0] : wb_lv_nil(), 1);
     if (!f) return wb_lv_nil();
+    int failed = 0;
     for (int i = 1; i < n; i++) {
         wb_lv_value v = a[i];
-        if (v.t == WB_LV_STR) fputs(v.as.s, f);
-        else if (v.t == WB_LV_INT || v.t == WB_LV_NUM) fputs(wb_lv_tostring_intern(L, v), f);
+        int rc = 0;
+        if (v.t == WB_LV_STR) rc = fputs(v.as.s, f);
+        else if (v.t == WB_LV_INT || v.t == WB_LV_NUM) rc = fputs(wb_lv_tostring_intern(L, v), f);
+        if (rc == EOF) { failed = 1; break; }
+    }
+    if (failed || ferror(f)) {
+        /* PUC returns (nil, msg, errno) instead of raising (files.lua:297 writes to a
+         * read-only handle and checks all three). */
+        int e = errno ? errno : EIO;
+        const char *m = strerror(e);
+        wb_lv_value ov[3];
+        ov[0] = wb_lv_nil();
+        ov[1] = wb_lv_strl(wb_lv_intern(L, m, strlen(m)), strlen(m));
+        ov[2] = wb_lv_integer(e);
+        clearerr(f);
+        return wb_lv_multi_value(L, ov, 3);
     }
     return a[0];
 }
@@ -1103,6 +1118,12 @@ static int read_one(wb_lv *L, FILE *f, wb_lv_value spec, wb_lv_value *out) {
     if (spec.t != WB_LV_STR) { wb_lv_error(L, "bad argument to 'read' (invalid format)"); return 0; }
     const char *fmt = spec.as.s;
     if (fmt[0] == '*') fmt++;
+    if (!fmt[0] || strchr("nlLa", fmt[0]) == NULL) {
+        /* files.lua:301 -- "x" is not a format */
+        wb_lv_error(L, "bad argument to 'read' (invalid format)");
+        *out = wb_lv_nil();
+        return 0;
+    }
     if (fmt[0] == 'n') {
         /* Numeral read, grammar of luaO_str2num and the same stream discipline as
          * lua54ref: leading spaces are skipped; only characters that can still be
@@ -1202,6 +1223,20 @@ static int read_one(wb_lv *L, FILE *f, wb_lv_value spec, wb_lv_value *out) {
     }
 }
 
+/* A read that failed because of the STREAM (not EOF) reports (nil, msg, errno)
+ * instead of nil: files.lua:372 reads from a write-only handle and checks all
+ * three values. */
+static wb_lv_value read_stream_err(wb_lv *L, FILE *f) {
+    int e = errno ? errno : EIO;
+    const char *m = strerror(e);
+    wb_lv_value ov[3];
+    ov[0] = wb_lv_nil();
+    ov[1] = wb_lv_strl(wb_lv_intern(L, m, strlen(m)), strlen(m));
+    ov[2] = wb_lv_integer(e);
+    clearerr(f);
+    return wb_lv_multi_value(L, ov, 3);
+}
+
 static wb_lv_value f_read(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     FILE *f = get_file(L, (n >= 1) ? a[0] : wb_lv_nil(), 1);
@@ -1209,7 +1244,10 @@ static wb_lv_value f_read(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     int nfmt = n - 1;
     if (nfmt < 1) {                        /* no format: one line */
         wb_lv_value l; wb_lv_value spec = wb_lv_str("l");
-        if (!read_one(L, f, spec, &l)) return wb_lv_nil();
+        if (!read_one(L, f, spec, &l)) {
+            if (ferror(f)) return read_stream_err(L, f);
+            return wb_lv_nil();
+        }
         return l;
     }
     wb_lv_value *out = (wb_lv_value *)malloc((size_t)nfmt * sizeof *out);
@@ -1219,7 +1257,7 @@ static wb_lv_value f_read(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         if (!read_one(L, f, a[i + 1], &out[got])) break;
         got++;
     }
-    if (got == 0) { free(out); return wb_lv_nil(); }
+    if (got == 0) { free(out); if (ferror(f)) return read_stream_err(L, f); return wb_lv_nil(); }
     wb_lv_value r = wb_lv_multi_value(L, out, got);
     free(out);
     return r;
@@ -1347,11 +1385,47 @@ static wb_lv_value iter_lines_call(wb_lv *L, wb_lv_value *a, int n, void *ud) {
      * FRAGMENTS of a longer line as if each were a line (measured: a 218 KB
      * file of 266 lines read back as 235 pieces, several of them cut mid-line).
      * io.read("l") already grew its buffer; io.lines did not. */
+    wb_lv_value fmv = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("fmts"));
+    if (fmv.t == WB_LV_TABLE) {
+        /* io.lines(file, fmt, ...) / f:lines(fmt, ...): one iteration reads every
+         * format and returns all the values (files.lua:287 asks for 250). */
+        int nfmt = (int)fmv.as.tab->count;
+        wb_lv_value *outv = (wb_lv_value *)malloc((size_t)(nfmt + 1) * sizeof *outv);
+        if (!outv) return wb_lv_nil();
+        int cnt = 0, got_any = 0;
+        for (int i = 1; i <= nfmt; i++) {
+            wb_lv_value spec = wb_lv_table_get(L, fmv.as.tab, wb_lv_integer(i));
+            wb_lv_value v = wb_lv_nil();
+            int okv = read_one(L, f, spec, &v);
+            outv[cnt++] = v;
+            if (okv) got_any = 1;
+            else break;              /* EOF part-way: PUC returns the values so far */
+        }
+        if (!got_any) {
+            free(outv);
+            if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t == WB_LV_NIL) { if (filereg_take(L, f)) fclose(f); }
+            wb_lv_table_set(L, a[0].as.tab, wb_lv_str("f"), wb_lv_nil());
+            wb_lv_table_set(L, a[0].as.tab, wb_lv_str("closed"), wb_lv_bool(1));
+            return wb_lv_nil();
+        }
+        wb_lv_value res = wb_lv_multi_value(L, outv, cnt);
+        free(outv);
+        return res;
+    }
     char *buf = NULL; size_t l = 0, cap = 0; int c;
     while ((c = fgetc(f)) != EOF) {
         if (l + 2 >= cap) { size_t nc = cap ? cap * 2 : 128; char *nb = (char *)realloc(buf, nc); if (!nb) break; buf = nb; cap = nc; }
         if (c == '\n') break;
         buf[l++] = (char)c;
+    }
+    if (c == EOF && ferror(f)) {
+        /* a stream that cannot be read is an ERROR for an iterator, not EOF
+         * (files.lua:382 iterates a write-only handle and expects a raise) */
+        int e = errno ? errno : EIO;
+        free(buf);
+        clearerr(f);
+        wb_lv_error(L, "%s", strerror(e));
+        return wb_lv_nil();
     }
     if (c == EOF && l == 0) {
         free(buf);
@@ -1381,6 +1455,13 @@ static wb_lv_table *line_methods(wb_lv *L) {
 
 static wb_lv_value i_lines(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
+    /* Rejected BEFORE anything is opened: PUC's MAXARGLINE is 250 formats, so the
+     * 251st is argument #252. Checking this after the fopen leaked the handle and
+     * made files.lua:293's os.remove fail on Windows. */
+    if (n > 251) {
+        wb_lv_error(L, "bad argument #252 to 'lines' (too many arguments)");
+        return wb_lv_nil();
+    }
     FILE *f = NULL;
     int is_std = 1;
     if (n < 1 || a[0].t == WB_LV_NIL) {
@@ -1401,6 +1482,12 @@ static wb_lv_value i_lines(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_table *t = wb_lv_table_new(L, 0, 4);
     wb_lv_table_set(L, t, wb_lv_str("f"), wb_lv_integer((int64_t)(intptr_t)f));
     if (is_std) wb_lv_table_set(L, t, wb_lv_str("__std"), wb_lv_bool(1));
+    if (n >= 2) {   /* io.lines(file, fmt, ...): the formats drive the read */
+        wb_lv_table *fm = wb_lv_table_new(L, 0, (int)n);
+        for (int i = 1; i < n; i++) wb_lv_table_set(L, fm, wb_lv_integer(i), a[i]);
+        wb_lv_value fv; fv.t = WB_LV_TABLE; fv.as.tab = fm;
+        wb_lv_table_set(L, t, wb_lv_str("fmts"), fv);
+    }
     wb_lv_value it; it.t = WB_LV_TABLE; it.as.tab = t;
     wb_lv_setmetatable(L, t, line_methods(L));
     return it;
@@ -1431,6 +1518,16 @@ static FILE *out_of(wb_lv *L, wb_lv_value *a, int n) {
 
 static wb_lv_value i_write(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
+    {
+        wb_lv_value h = wb_lv_get_global(L, "__wua_stdout");
+        if (h.t == WB_LV_TABLE) {
+            wb_lv_value fv = wb_lv_table_get(L, h.as.tab, wb_lv_str("f"));
+            if (!(fv.t == WB_LV_INT && fv.as.i)) {
+                wb_lv_error(L, "standard output file is closed");   /* files.lua:341 */
+                return wb_lv_nil();
+            }
+        }
+    }
     FILE *out = default_out(L);
     for (int i = 0; i < n; i++) {
         wb_lv_value v = a[i];
@@ -1450,11 +1547,34 @@ static wb_lv_value i_write(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 
 static wb_lv_value i_read(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    char buf[4096];
-    if (!fgets(buf, sizeof buf, stdin)) return wb_lv_nil();
-    size_t l = strlen(buf);
-    if (l && buf[l-1] == '\n') buf[--l] = 0;
-    return wb_lv_strl(wb_lv_intern(L, buf, l), l);
+    /* io.read reads the CURRENT DEFAULT INPUT with the given formats -- the old
+     * stub read a line from stdin and ignored both, which went unnoticed only
+     * because files.lua stopped before its first io.read assertion (line 301). */
+    FILE *f = NULL;
+    wb_lv_value h = wb_lv_get_global(L, "__wua_stdin");
+    if (h.t == WB_LV_TABLE) {
+        wb_lv_value fv = wb_lv_table_get(L, h.as.tab, wb_lv_str("f"));
+        if (fv.t == WB_LV_INT && fv.as.i) f = (FILE *)(intptr_t)fv.as.i;
+        else { wb_lv_error(L, "standard input file is closed"); return wb_lv_nil(); }
+    }
+    if (!f) f = stdin;
+    if (n == 0) {
+        wb_lv_value spec = wb_lv_str("l"), v = wb_lv_nil();
+        read_one(L, f, spec, &v);
+        return v;
+    }
+    wb_lv_value *outv = (wb_lv_value *)malloc((size_t)n * sizeof *outv);
+    if (!outv) return wb_lv_nil();
+    int cnt = 0;
+    for (int i = 0; i < n; i++) {
+        wb_lv_value v = wb_lv_nil();
+        int okv = read_one(L, f, a[i], &v);
+        if (!okv) { if (i == 0) { free(outv); return wb_lv_nil(); } break; }
+        outv[cnt++] = v;
+    }
+    wb_lv_value res = wb_lv_multi_value(L, outv, cnt);
+    free(outv);
+    return res;
 }
 
 /* io.input()/io.output(): no argument returns the current default handle, a
@@ -1505,6 +1625,12 @@ static wb_lv_value f_lines(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_table *t = wb_lv_table_new(L, 0, 4);
     wb_lv_table_set(L, t, wb_lv_str("f"), fv);
     wb_lv_table_set(L, t, wb_lv_str("__std"), wb_lv_bool(1));   /* shared, never closed */
+    if (n >= 2) {
+        wb_lv_table *fm = wb_lv_table_new(L, 0, n);
+        for (int i = 1; i < n; i++) wb_lv_table_set(L, fm, wb_lv_integer(i), a[i]);
+        wb_lv_value fvv; fvv.t = WB_LV_TABLE; fvv.as.tab = fm;
+        wb_lv_table_set(L, t, wb_lv_str("fmts"), fvv);
+    }
     wb_lv_value it; it.t = WB_LV_TABLE; it.as.tab = t;
     wb_lv_setmetatable(L, t, line_methods(L));
     return it;

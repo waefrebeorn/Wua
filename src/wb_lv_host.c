@@ -1352,6 +1352,10 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         fn->rawname = (n >= 2 && args[1].t == WB_LV_STR && args[1].as.s && args[1].as.s[0])
                         ? wb_lv_intern(L, args[1].as.s, strlen(args[1].as.s))
                         : (srclen <= 256 ? wb_lv_intern(L, src, srclen) : fn->src);
+        /* The READER path has its own compile, so it needs the env too: without
+         * this `load(io.lines(f), nil, nil, t)` ran its assignments in _G
+         * (files.lua:421). */
+        if (n >= 4) fn->defining = wb_lv_env_for_value(L, args[3]);
         wb_lv_value r; r.t = WB_LV_FUNCTION; r.as.fn = fn;
         return r;
     }

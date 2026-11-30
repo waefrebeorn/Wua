@@ -2913,3 +2913,35 @@ rather than always reading lines. That is the next step, and it is a feature, no
 bug hunt: the format list has to be stored on the iterator and driven through the same
 reader `f:read` uses.
 
+## 200: files.lua :289 -> :443. The i/o library was half a stub and nothing said so.
+
+Nine defects, each measured against lua54ref. What made them invisible for so long is
+that files.lua never got past :289, so nothing below it had ever executed.
+
+1. io.lines(file, fmt, ...) returned a lines-only iterator; the formats now drive it
+   (250 formats -> 250 values, and >250 is refused with PUC's MAXARGLINE message).
+2. That refusal was first placed AFTER the fopen, which leaked the handle and made
+   files.lua:293's os.remove fail on Windows. Moved to the top: nothing is opened.
+3. io.write/f_write on a handle that cannot be written returned the handle; now
+   (nil, msg, errno) -- files.lua:297 and :377 check all three values.
+4. f:read on a write-only handle returned nothing; now (nil, msg, errno) via the
+   stream's error, while EOF still returns plain nil (:372).
+5. An iterator over an unreadable stream raised nothing; it now raises strerror (:382).
+6. io.read was a STUB: it read one line from stdin and ignored both the default input
+   and every format. Rewritten to read the current default input with read_one, all
+   formats, nil on first failure (:301-:326 passed immediately afterwards).
+7. io.read("x") must raise "invalid format" -- the reader silently treated any unknown
+   format as "l" (:301).
+8. load(reader, name, mode, env) ignored env: the reader path has its own compile and
+   never applied the fourth argument, so a chunk built from io.lines wrote to _G
+   instead of the given table (:421 -- measured: _G.a set, t.a nil; ref is the reverse).
+9. Inside io.lines(), the open handle must appear as a to-be-closed loop value
+   (PUC returns iterator, nil, nil, handle and the for loop closes the 4th).
+
+Item 9 is where it stops (:441-:446): the test reaches the loop's state variables with
+debug.getlocal and expects "(for state)" names and a closable file among them. Wua's
+debug.getlocal is a stub that returns nil and its generic-for has no named state
+variables, so this is the next feature -- not an i/o bug.
+
+green 18/18 after all of it.
+
