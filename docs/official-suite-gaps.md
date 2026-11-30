@@ -5138,3 +5138,16 @@ reference exactly.
 Next attempt: `va_copy` the list for the sizing pass (and for the formatting pass), or format once
 into a dynamically grown buffer with `vsnprintf` + `va_copy` retry.
 
+## 288: second attempt at wb_lv_error's buffer -- also reverted
+
+`va_copy` for the sizing pass (grow once to the exact length, then re-format) produced the SAME
+stray `\x01` byte and still clipped, so the corruption is not the re-walked `va_list`. Something on
+that path writes one byte past the message; the fixed 512-byte `raw[512]` merely hides it because it
+never grows.
+
+Both attempts reverted (`git checkout src/wb_lv_eval.c`). State: suite 21/21 on both paths, the
+3-level close cascade matches the reference exactly, and `WUA_CODEPTH=20` still clips
+`C stack overflow` mid-word -- which is where this item stands. The next attempt should find the
+one-byte overrun first (build with `-fsanitize=address` or `-fstack-protector-all` and run
+`probes/zz_cstack3.lua` with `WUA_CODEPTH=20`) instead of resizing buffers around it.
+
