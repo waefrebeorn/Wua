@@ -5522,3 +5522,27 @@ be read through ITS box, never through whatever activation happens to be current
 
 This also explains why the chain works at depth 2 (only one activation alive) and breaks at depth 3.
 
+## 307: FIXED -- `L->cur_fn` is per-FIBER state, so the coroutine sieve now passes
+
+Item 306's root cause, confirmed and fixed. `L->cur_fn` is the function whose upvalues an N_NAME read
+resolves against, and it was NOT saved by `co_save`/`co_restore`: after a yield from a nested
+coroutine it still pointed at the CALLEE's closure, so the resumed OUTER coroutine resolved its
+upvalues against the callee's boxes. A filter then read its successor's `g` and resumed itself.
+
+One line each way (`co->cur_fn = L->cur_fn;` in `co_save`, `L->cur_fn = co->cur_fn;` in
+`co_restore`). Measured:
+
+    zz_ident   body inner=<g> h1 10 / <g> h2 20 / <h> / <g>          (was ...<h> / <h> / error)
+    zz_chain   a1 1 / b1 2 / c1 3 / c2 4                            (was: died at c1)
+    sieve      count 8, last 19 -- the reference's answer           (was: died after 2)
+
+`coroutine.lua` now runs past the sieve and the to-be-closed section and dies LATER, in
+"testing 'coroutine.close'", with 0xC0000409 (STATUS_STACK_BUFFER_OVERRUN) raised from
+`wb_lv_error_value` while unwinding -- i.e. an assert inside a coroutine, whose error path crashes
+instead of reporting. gdb: `wb_lv_error_value` -> RtlUnwind -> crash, called from
+`raise_at_level` -> `cfn_assert`. That is the next thing to chase: error propagation across a fibre
+boundary (the same family as the cstack message loss). It is NOT the sieve and not a semantic
+difference -- the assertion may even be a genuine mismatch, but it must report, not crash.
+
+Suite: AST 22/22, `WUA_VM=1` 22/22.
+

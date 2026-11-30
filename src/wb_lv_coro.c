@@ -62,6 +62,11 @@ typedef struct wb_lv_coro {
                                       * its to-be-closed variables            */
     char err[4096];      /* one per coroutine: big enough for a de-prefixed chain, small
                           * enough that a thousand coroutines stay sane */
+    /* L->cur_fn belongs to the RUNNING fiber: without saving it, a yield from a
+     * nested coroutine left it pointing at the CALLEE's closure, so an upvalue read
+     * in the resumed outer coroutine used the callee's upvalues (the coroutine sieve:
+     * item 306 -- a filter resumed itself instead of its predecessor). */
+    wb_lv_func *cur_fn;
 } wb_lv_coro;
 
 /* The value error(coroutine.close) raises INSIDE a fiber to unwind it. An
@@ -139,6 +144,7 @@ static void co_save(wb_lv_coro *co, wb_lv *L) {
      * SMALLER: the old code used each side's own size, and once L->err grew to 8 KB a
      * 4 KB coroutine buffer overflowed on the copy back (SIGSEGV in co_restore). */
     copy_err_tail(co->err, sizeof co->err, L->err);
+    co->cur_fn = L->cur_fn;
 }
 
 static void co_restore(wb_lv_coro *co, wb_lv *L) {
@@ -154,6 +160,7 @@ static void co_restore(wb_lv_coro *co, wb_lv *L) {
     L->has_err_obj = co->has_err_obj;
     L->err_obj = co->err_obj;
     copy_err_tail(L->err, sizeof L->err, co->err);
+    L->cur_fn = co->cur_fn;
 }
 
 /* the fiber entry: run the body, then hand control back for good */
