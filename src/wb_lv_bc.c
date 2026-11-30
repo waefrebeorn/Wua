@@ -263,6 +263,24 @@ static int compile_args_at(bcst *s, ex *call, int argbase, int *expand) {
     return nargs;
 }
 
+/* True when compiling `e` into an EXISTING register is safe: the value must not
+ * place any operand above that register (calls, table constructors, method calls,
+ * index writes all do). */
+static int le_safe_inplace(ex *e) {
+    if (!e) return 0;
+    switch (e->t) {
+    case N_NIL: case N_TRUE: case N_FALSE: case N_INT: case N_NUM: case N_STR:
+    case N_NAME: case N_VARARG: case N_PAREN:
+        return 1;
+    case N_UNARY:
+        return le_safe_inplace(e->e1);
+    case N_BINOP:
+        return le_safe_inplace(e->e1) && le_safe_inplace(e->e2);
+    default:
+        return 0;
+    }
+}
+
 /* Compile a value into a fresh (or given) register. */
 static int expr(bcst *s, ex *e, int dest) {
     if (!e || !s->ok) { bc_err(s); return 0; }
@@ -881,8 +899,18 @@ static void stmt_do(bcst *s, ex *e) {
                 continue;
             }
             if (t->t != N_NAME) { bc_err(s); return; }
-            int rr = expr(s, vals[i], -1);
             int le = find_loce(s, t->name);
+            /* `s = s + i` compiles STRAIGHT INTO the local's register: one ADD instead
+             * of MOVE+ADD+SETLOCAL. Only for values that write their destination at the
+             * very end (arithmetic, unary, constants, name reads) -- a call or a table
+             * constructor needs a temp because its arguments occupy the registers above
+             * the destination. */
+            if (le >= 0 && !s->loc[le].is_cell && le_safe_inplace(vals[i])) {
+                int t0i = s->nextreg;
+                int slot = s->loc[le].slot;
+                if (expr(s, vals[i], slot) >= 0) { s->nextreg = t0i; continue; }
+            }
+            int rr = expr(s, vals[i], -1);
             if (le >= 0) {
                 if (s->loc[le].is_cell) emit(s, BC_SETCELL, rr, 0, 0, s->loc[le].slot);
                 else emit(s, BC_SETLOCAL, s->loc[le].slot, rr, 0, 0);
@@ -1277,6 +1305,7 @@ int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
  * honest way to rank the next optimisation: count what actually executes. */
 static unsigned long bc_count[64];
 static int bc_prof = -1;
+static int bc_slow;      /* any instrumentation on: measured per instruction */
 /* WUA_VMPROBE=N: every N instructions, report where the VM is. Sampling beats
  * guessing when a script "hangs": the last line printed says which function is
  * spinning. */
@@ -1441,12 +1470,16 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
     bc_ins *code = p->code;
     bc_ins *I = NULL;
     int pc = 0;
+    int lastline = -1;               /* local mirror of L->curline: keeps the
+                                      * dispatch from touching L's cache line on
+                                      * every instruction */
     if (bc_prof < 0) {
         const char *e = wb_lv_env_str("WUA_BCPROF");
         bc_prof = (e && *e && *e != '0') ? 1 : 0;
         if (bc_prof) atexit(bc_prof_dump);
         const char *pr = wb_lv_env_str("WUA_VMPROBE");
         bc_probe = pr ? (long)atol(pr) : 0;
+        bc_slow = (bc_prof || bc_probe > 0) ? 1 : 0;
         bc_calldbg = wb_lv_env_cached("WUA_CALLDBG") ? 1 : 0;
         if (bc_calldbg) atexit(bc_call_dump);
     }
@@ -1470,22 +1503,30 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
         &&L_VARARG, &&L_VARARGS, &&L_CALLVAR, &&L_RETVAR, &&L_CALLALL, &&L_SETLIST,
         &&L_REGCLOSE
     };
+/* The dispatch fast path touches ONE volatile-ish global (`bc_slow`) instead of
+ * two counters plus a `wb_lv_env_cached` lookup. Measured cost of the old form:
+ * a tight 5M-iteration int loop ran 0.094 s against PUC's 0.015 s. Instrumentation
+ * (WUA_BCPROF / WUA_VMPROBE / bcdbg) sets bc_slow and takes the slow path. */
 #define NEXT() do { \
-        if (pc < 0 || pc >= p->ncode) { \
+        if (__builtin_expect(pc >= (int)p->ncode, 0)) { \
             /* Ran off the end of the code: reading past it made the dispatch read \
              * tbl[garbage opcode] and jump into nothing (heavy.lua 0xC0000005 at \
              * L_SETLOCAL with op=96). Bail to the AST instead of dying. */ \
             if (wb_lv_env_cached("WUA_BCDBG")) fprintf(stderr, "BC: pc runaway at %d/%d (line %d)\n", pc, p->ncode, L->curline); \
             L->bc_unsupported = 1; goto L_ERR; } \
         I = &code[pc++]; \
-        if (I->line > 0 && I->line != L->curline) { \
-            L->curline = I->line; \
-            if (vslot >= 0) L->flines[vslot] = (unsigned short)L->curline; \
-            if (L->hook_mask & 4) { wb_lv_fire_line_hook(L, L->curline); \
-                                    if (L->has_err) goto L_ERR; } } \
-        if (bc_prof) bc_count[BC_OP(I) & 63]++; \
-        if (bc_probe > 0 && ++bc_probe_ctr >= bc_probe) { bc_probe_ctr = 0; \
-            fprintf(stderr, "VMPROBE %s:%d\n", bc_probe_proto, (int)I->line); } \
+        if (I->line != lastline) { \
+            lastline = I->line; \
+            if (lastline > 0) { \
+                L->curline = lastline; \
+                if (vslot >= 0) L->flines[vslot] = (unsigned short)lastline; \
+                if (__builtin_expect((L->hook_mask & 4) != 0, 0)) { \
+                    wb_lv_fire_line_hook(L, lastline); \
+                    if (L->has_err) goto L_ERR; } } } \
+        if (__builtin_expect(bc_slow != 0, 0)) { \
+            if (bc_prof) bc_count[BC_OP(I) & 63]++; \
+            if (bc_probe > 0 && ++bc_probe_ctr >= bc_probe) { bc_probe_ctr = 0; \
+                fprintf(stderr, "VMPROBE %s:%d\n", bc_probe_proto, (int)I->line); } } \
         goto *tbl[BC_OP(I)]; } while (0)
 #else
 #define NEXT() do { I = &code[pc++]; switch (BC_OP(I)) { default: goto L_RETURN_DONE;

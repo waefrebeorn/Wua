@@ -545,3 +545,30 @@ All four benchmarks now compile and run on the VM, outputs identical to PUC:
 Suite 25/25 on BOTH executors. binarytrees matching PUC is the first benchmark where we are at parity or
 better; the remaining gap is per-call cost (fannkuchredux/spectralnorm ~7-9x, nbody ~6x).
 
+## SHIPPED: `s = s + i` compiles in place; NEXT() fast path trimmed
+
+Two measured dispatch wins after the compile fixes:
+
+  * `x = <safe value>` into a plain LOCAL now compiles STRAIGHT into the local's register
+    (`ADD s, s, i` instead of `MOVE t,i; ADD t,s,t; SETLOCAL s,t`). `le_safe_inplace()` allows only
+    values that write their destination last -- constants, name reads, unary, arithmetic -- because a call
+    or table constructor needs the registers above the destination for its operands.
+  * NEXT() no longer re-reads `L->curline` every instruction (a local `lastline` mirror), the bounds
+    check is `__builtin_expect`, and the profiler/probe tests collapsed into ONE `bc_slow` flag instead of
+    two global loads.
+
+Measured, 5M-iteration loop bodies (probes/zz_ops.lua):
+
+    int add    0.094 -> 0.065 s   (PUC 0.015)
+    mul+add    0.123 -> 0.096 s   (PUC 0.022)
+    float add  0.168 -> 0.149 s   (PUC 0.014)
+    tbl read   0.350 -> 0.345 s   (PUC 0.047)
+    if branch  0.282 -> 0.265 s   (PUC 0.026)
+
+Suite 25/25 both executors; benchmarks unchanged to two decimals (they are call/table dominated, not
+arithmetic dominated): binarytrees 0.33 s (PUC 0.34), spectralnorm 300 0.68 s (PUC 0.10),
+fannkuchredux 9 0.93 s (PUC 0.10), nbody 0.13 s (PUC 0.06).
+
+Also measured and NOT the problem: SETTOP's register clear is only ~20% of a loop body's cost (removing
+it entirely: int add 0.091 -> 0.074 s), so the remaining gap is per-instruction work, not the GC window.
+
