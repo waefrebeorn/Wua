@@ -46,7 +46,10 @@ typedef struct wb_lv_coro {
     /* interpreter state saved across a switch */
     int sp, curline, eval_depth, depth;
     int njmp, nframes, envtop;      /* catches and scopes live on this stack */
-    struct env **envst; int envcap; /* THIS coroutine's own scope stack: the VM keeps
+    struct env **envst; int envcap;
+    jmp_buf *jmp; int jmpcap;       /* its own catch records, for the same reason as
+                                     * envst: a longjmp must land on a live frame of
+                                     * THIS fiber's stack */ /* THIS coroutine's own scope stack: the VM keeps
                                      * one shared L->envst, and two coroutines pushing
                                      * into it overwrite each other's scopes -- so a
                                      * close() from inside a coroutine unwound the
@@ -82,12 +85,15 @@ static wb_lv_coro *current;          /* the running coroutine, NULL for main */
  * coroutine's stack (heap corruption measured on literals.lua). */
 static struct env **main_envst;
 static int main_envcap, main_envtop;
+static jmp_buf *main_jmp; static int main_jmpcap;
 static void main_env_save(wb_lv *L) {
     main_envst = L->envst; main_envcap = L->envcap; main_envtop = L->envtop;
+    main_jmp = L->jmp; main_jmpcap = L->jmpcap;
 }
 static void main_env_restore(wb_lv *L) {
     if (!main_envst) return;
     L->envst = main_envst; L->envcap = main_envcap; L->envtop = main_envtop;
+    L->jmp = main_jmp; L->jmpcap = main_jmpcap;
 }
 
 /* Is v a coroutine handle that has no C-side coroutine behind it -- i.e. the
@@ -113,6 +119,7 @@ static void co_save(wb_lv_coro *co, wb_lv *L) {
     co->va = L->va; co->nva = L->nva;
     co->njmp = L->njmp; co->nframes = L->nframes; co->envtop = L->envtop;
     co->envst = L->envst; co->envcap = L->envcap;
+    co->jmp = L->jmp; co->jmpcap = L->jmpcap;
     co->has_err = L->has_err;
     co->has_err_obj = L->has_err_obj;
     co->err_obj = L->err_obj;
@@ -127,6 +134,7 @@ static void co_restore(wb_lv_coro *co, wb_lv *L) {
     L->va = co->va; L->nva = co->nva;
     L->njmp = co->njmp; L->nframes = co->nframes; L->envtop = co->envtop;
     L->envst = co->envst; L->envcap = co->envcap;
+    L->jmp = co->jmp; L->jmpcap = co->jmpcap;
     L->has_err = co->has_err;
     L->has_err_obj = co->has_err_obj;
     L->err_obj = co->err_obj;
@@ -505,6 +513,8 @@ static wb_lv_value cfn_wrap(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     wb_lv_coro *co = (wb_lv_coro *)calloc(1, sizeof *co);
     if (co) {   /* its own scope stack, grown like the VM's own */
         co->envcap = 32;
+        co->jmpcap = 8;
+        co->jmp = (jmp_buf *)calloc(8, sizeof(jmp_buf));
         co->envst = (struct env **)calloc((size_t)co->envcap, sizeof(*co->envst));
         co->envtop = 0;
     }
@@ -527,6 +537,8 @@ static wb_lv_value cfn_create(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     wb_lv_coro *co = (wb_lv_coro *)calloc(1, sizeof *co);
     if (co) {   /* its own scope stack, grown like the VM's own */
         co->envcap = 32;
+        co->jmpcap = 8;
+        co->jmp = (jmp_buf *)calloc(8, sizeof(jmp_buf));
         co->envst = (struct env **)calloc((size_t)co->envcap, sizeof(*co->envst));
         co->envtop = 0;
     }

@@ -155,7 +155,11 @@ struct wb_lv {
     pool *pool;
 
     /* error isolation: a stack of catch points for pcall/xpcall */
-    jmp_buf *jmp; int njmp;
+    jmp_buf *jmp; int njmp; int jmpcap;   /* catch records; per-coroutine, because a
+                                           * longjmp must land on a frame that still
+                                           * exists on THIS stack (shared records made
+                                           * a catch inside a coroutine jump to a dead
+                                           * frame: 0xC00000FF) */
     /* value stack, used for multiple returns and call frames */
     wb_lv_value *stk; int sp, scap;
 

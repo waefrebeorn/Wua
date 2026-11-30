@@ -117,9 +117,13 @@ void wb_lv_error_value(wb_lv *L, wb_lv_value v) {
 }
 
 jmp_buf *wb_lv_push_catch(wb_lv *L) {
-    jmp_buf *n = (jmp_buf *)realloc(L->jmp, (size_t)(L->njmp + 1) * sizeof(jmp_buf));
-    if (!n) return NULL;
-    L->jmp = n;
+    if (L->njmp >= L->jmpcap) {
+        int nc = L->jmpcap ? L->jmpcap * 2 : 8;
+        jmp_buf *n = (jmp_buf *)realloc(L->jmp, (size_t)nc * sizeof(jmp_buf));
+        if (!n) return NULL;
+        L->jmp = n;
+        L->jmpcap = nc;
+    }
     return &L->jmp[L->njmp++];
 }
 void wb_lv_pop_catch(wb_lv *L) { if (L->njmp > 0) L->njmp--; }

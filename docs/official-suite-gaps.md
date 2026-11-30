@@ -3024,3 +3024,31 @@ Unresolved and worth chasing, because a crash is worse than a wrong answer.
 Also measured in passing: nested coroutines (a coroutine resuming another that yields),
 coroutine.wrap inside a coroutine, and yielding from a <close> handler all match ref.
 
+## 204: FIXED -- the catch records were shared between fibers (the 0xC00000FF crash)
+
+gdb gave the answer in one shot:
+
+    #4 wb_lv_error_value (L=..., v=<Cannot access memory at address 0x0>) at wb_lv_eval.c:116
+    #5 cfn_wrap_call (coro.c:493)
+    #7 cfn_pcall (host.c:548)
+    ... RtlUnwindEx / intrinsic_setjmpex ...
+    unknown target exception 0xc00000ff
+
+L->jmp was ONE heap array of jmp_bufs, realloc'd as catches were pushed, and only its
+COUNT was saved per coroutine. A coroutine that pushed a catch therefore wrote its
+setjmp record into the same array the resumer had its own records in -- and the index
+was reused, so raising inside the coroutine longjmp'd into a frame that was no longer on
+that stack. The crash was in the unwinder, which is why it was corruption-shaped and
+nondeterministic (0xC00000FF one run, 0xC0000EE8 the next).
+
+Same fix as envst (item 197): each coroutine owns `jmp_buf *jmp; int jmpcap`, saved and
+restored with the rest of the interpreter state, allocated at creation, and the main
+thread's array is saved/restored with main's scope stack. push_catch grows L->jmp using
+jmpcap instead of realloc'ing per push.
+
+Measured: locals.lua inside a coroutine (the wrapper that reproduced it) goes
+0xC00000FF -> rc 0 "OK", and it still passes when run directly. green 18/18.
+
+This also explains why the same file never crashed as a normal run: no fiber, no shared
+array, no stale record.
+
