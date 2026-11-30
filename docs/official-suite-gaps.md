@@ -3645,3 +3645,27 @@ up to 4x), immediate forms + constant folding, then dispatch experiments last --
 tail-call 10-15% headline was largely an LLVM 19 artefact (nelhage), the honest gain being
 1-5%.
 
+## 228: inline caches for globals and fields -- 1.56x, and a bug that could hang
+
+P5 from docs/lilypads.md. Tables carry a `ver` counter bumped on every write and on a
+metatable change; `GETGLOBAL`/`GETFIELDK` each own a monomorphic cache slot
+(table, version, value) on the proto. A hit is two compares and a copy; a miss is the
+normal lookup plus a refill. Tables with a metatable are never cached, so `__index` cannot
+be bypassed.
+
+Measured (min of 3): global-call loop 0.050 s -> 0.032 s (1.56x, now 2.0x behind PUC),
+field+call loop likewise. Benchmarks that were already local-heavy (call, loop, method,
+table) are unchanged, which is the expected shape: an IC only pays where a name is looked
+up.
+
+AND the bug the new benchmark found: `s = s + math.floor(o.a) + math.abs(o.a)` hung. The
+in-place operand rewrite restored the register high-water mark with `min(a,b)`, and `a` can
+be a LOCAL slot number, so a local index was recycled as a temporary and the loop counter
+was overwritten -- an infinite loop, in committed code, from a change that made everything
+else faster. N_BINOP and N_INDEX now save the mark before the operands and restore it after
+(`t0 + (dest >= 0 ? 0 : 1)`).
+
+Recorded because it is the exact failure mode this project keeps meeting: a speed change
+that is silent, plausible, and wrong, caught only because a benchmark exercised a shape the
+old ones did not. `tests/bench.lua` gains `global` and `field` cases for it.
+

@@ -253,6 +253,8 @@ typedef struct wb_lv_kv { wb_lv_value k, v; int used; int tomb; int cm;
 struct wb_lv_table {
     wb_lv_kv *e; size_t cap, count;
     struct wb_lv_table *meta;
+    unsigned ver;                    /* bumped on every write and on a metatable
+                                      * change: inline caches validate against it */
     size_t seq;                      /* cached array-part length for `#`     */
     int seq_dirty;
     unsigned gcgen;                  /* last mark generation (0 = none)     */

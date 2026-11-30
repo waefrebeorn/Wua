@@ -60,7 +60,24 @@ static int emit(bcst *s, int op, int a, int b, int c, int bx) {
     }
     p->code[p->ncode].ins = BC_MK(op, a, b, c);
     p->code[p->ncode].bx = bx;
+    p->code[p->ncode].ic = -1;
     return p->ncode++;
+}
+
+/* Reserve an inline-cache slot for the instruction just emitted. */
+static void set_ic(bcst *s, int at) {
+    bc_proto *p = s->p;
+    if (at < 0 || at >= p->ncode) return;
+    if (p->nics >= p->cics) {
+        int nc = p->cics ? p->cics * 2 : 16;
+        bc_ic *nn = (bc_ic *)wb_lv_arena_alloc(s->L, (size_t)nc * sizeof(bc_ic));
+        if (!nn) { bc_err(s); return; }
+        if (p->nics) memcpy(nn, p->ics, (size_t)p->nics * sizeof(bc_ic));
+        p->ics = nn; p->cics = nc;
+    }
+    p->code[at].ic = p->nics;
+    memset(&p->ics[p->nics], 0, sizeof(bc_ic));
+    p->nics++;
 }
 
 static int addk(bcst *s, wb_lv_value v) {
@@ -189,7 +206,11 @@ static int expr(bcst *s, ex *e, int dest) {
             emit(s, BC_GETUPVAL, r, 0, 0, u);
             return r;
         }
-        emit(s, BC_GETGLOBAL, r, 0, 0, addk(s, wb_lv_strl(wb_lv_intern(s->L, e->name, strlen(e->name)), strlen(e->name))));
+        {
+            int at = emit(s, BC_GETGLOBAL, r, 0, 0,
+                          addk(s, wb_lv_strl(wb_lv_intern(s->L, e->name, strlen(e->name)), strlen(e->name))));
+            set_ic(s, at);
+        }
         return r;
     }
     case N_PAREN: return expr(s, e->e1, r);
@@ -200,15 +221,15 @@ static int expr(bcst *s, ex *e, int dest) {
         return r;
     }
     case N_INDEX: {
+        int t0i = s->nextreg;
         int tobj = expr(s, e->e1, -1);
         int kk = (e->e2 && e->e2->t == N_STR)
                ? addk(s, wb_lv_strl(wb_lv_intern(s->L, e->e2->str, e->e2->slen), e->e2->slen))
                : -1;
         int k = (kk >= 0) ? 0 : expr(s, e->e2, -1);
-        if (kk >= 0) emit(s, BC_GETFIELDK, r, tobj, 0, kk);
+        if (kk >= 0) set_ic(s, emit(s, BC_GETFIELDK, r, tobj, 0, kk));
         else         emit(s, BC_GETFIELD, r, tobj, k, 0);
-        if (tobj < s->nextreg) s->nextreg = tobj;
-        if (kk < 0 && k < s->nextreg) s->nextreg = k;
+        s->nextreg = t0i + (dest >= 0 ? 0 : 1);
         return r;
     }
     case N_AND: case N_OR: {
@@ -307,7 +328,14 @@ static int expr(bcst *s, ex *e, int dest) {
         /* Operands are read IN PLACE when they are plain locals: a local IS a
          * register, so `s = s + i` becomes one ADD rather than GETLOCAL/GETLOCAL/
          * ADD/SETLOCAL. The opcode histogram showed GETLOCAL at 33% of all
-         * executed instructions before this. */
+         * executed instructions before this.
+         *
+         * TEMP DISCIPLINE: the operand registers can be LOCAL slots (small
+         * indices), so the register high-water mark must be saved before and
+         * restored after -- collapsing it to min(a,b) once recycled a local slot
+         * as a temporary and overwrote the loop counter into an infinite loop. */
+        int t0 = s->nextreg;
+        if (dest >= 0 && dest >= t0) { bc_err(s); return 0; }
         int a = (e->e1 && e->e1->t == N_NAME && find_local(s, e->e1->name) >= 0)
               ? find_local(s, e->e1->name) : expr(s, e->e1, -1);
         int b = (e->e2 && e->e2->t == N_NAME && find_local(s, e->e2->name) >= 0)
@@ -336,9 +364,7 @@ static int expr(bcst *s, ex *e, int dest) {
         default: bc_err(s); return r;
         }
         emit(s, op, r, a, b, 0);
-        if (a > s->nextreg) s->nextreg = a;
-        if (b > s->nextreg) s->nextreg = b;
-        s->nextreg = (a > b ? b : a);
+        s->nextreg = t0 + (dest >= 0 ? 0 : 1);
         return r;
     }
     case N_UNARY: {
@@ -794,9 +820,17 @@ L_MOVE:    R[BC_A(I)] = R[BC_B(I)]; NEXT();
 L_GETLOCAL:  R[BC_A(I)] = R[BC_B(I)]; NEXT();
 L_SETLOCAL:  R[BC_A(I)] = R[BC_B(I)]; NEXT();
 L_GETGLOBAL: {
+    bc_ic *cache = (I->ic >= 0) ? &p->ics[I->ic] : NULL;
+    if (cache && cache->filled && cache->tab->ver == cache->ver) { R[BC_A(I)] = cache->v; NEXT(); }
     wb_lv_value k = p->k[BC_BX(I)];
-    R[BC_A(I)] = wb_lv_table_get(L, L->globals, k);
+    wb_lv_value v = wb_lv_table_get(L, L->globals, k);
     if (L->has_err) goto L_ERR;
+    R[BC_A(I)] = v;
+    /* A metatable would let __index answer differently, so those tables are
+     * never cached; wb_lv_setmetatable bumps the version anyway. */
+    if (cache && !L->globals->meta) {
+        cache->tab = L->globals; cache->ver = L->globals->ver; cache->v = v; cache->filled = 1;
+    }
     NEXT();
 }
 L_SETGLOBAL: {
@@ -924,7 +958,18 @@ L_NEWTABLE: {
     NEXT();
 }
 L_GETFIELD:  R[BC_A(I)] = wb_lv_index(L, R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
-L_GETFIELDK: R[BC_A(I)] = wb_lv_index(L, R[BC_B(I)], p->k[BC_BX(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_GETFIELDK: {
+    bc_ic *cache = (I->ic >= 0) ? &p->ics[I->ic] : NULL;
+    if (cache && cache->filled && cache->tab->ver == cache->ver) { R[BC_A(I)] = cache->v; NEXT(); }
+    wb_lv_value obj = R[BC_B(I)];
+    wb_lv_value v = wb_lv_index(L, obj, p->k[BC_BX(I)]);
+    if (L->has_err) goto L_ERR;
+    R[BC_A(I)] = v;
+    if (cache && obj.t == WB_LV_TABLE && !obj.as.tab->meta && v.t != WB_LV_NIL) {
+        cache->tab = obj.as.tab; cache->ver = obj.as.tab->ver; cache->v = v; cache->filled = 1;
+    }
+    NEXT();
+}
 L_SETFIELD:  wb_lv_setindex(L, R[BC_B(I)], R[BC_C(I)], R[BC_A(I)]); if (L->has_err) goto L_ERR; NEXT();
 L_SETFIELDK: wb_lv_setindex(L, R[BC_B(I)], p->k[BC_BX(I)], R[BC_A(I)]); if (L->has_err) goto L_ERR; NEXT();
 L_CLOSURE: {

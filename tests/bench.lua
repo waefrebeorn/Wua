@@ -65,3 +65,17 @@ bench("sort", 20000, function(n)
   table.sort(t)
   return t[1]
 end)
+
+-- Global and field access: what inline caches are for (docs/lilypads.md P5).
+bench("global", 500000, function(n)
+  local s = 0
+  for i = 1, n do s = s + math.floor(1.5) end
+  return s
+end)
+
+bench("field", 500000, function(n)
+  local o = {a = 1}
+  local s = 0
+  for i = 1, n do s = s + math.floor(o.a) + math.abs(o.a) end
+  return s
+end)

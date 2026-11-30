@@ -339,7 +339,8 @@ wb_lv_table *wb_lv_table_new(wb_lv *L, int narr, int nrec) {
 }
 
 void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
-    if (L->prof_on) L->prof.ts++; if (k.t == WB_LV_NIL) { wb_lv_error(L, "table index is nil (line %d)", L->curline); return; }
+    if (L->prof_on) L->prof.ts++;
+    t->ver++;                        /* any write invalidates inline caches */ if (k.t == WB_LV_NIL) { wb_lv_error(L, "table index is nil (line %d)", L->curline); return; }
     if (k.t == WB_LV_NUM && isnan(k.as.n)) { wb_lv_error(L, "table index is NaN (line %d)", L->curline); return; }
     if (t->count * 2 >= t->cap && !tgrow(L, t)) {
         wb_lv_error(L, "not enough memory");
@@ -462,6 +463,7 @@ wb_lv_table *wb_lv_getmetatable(wb_lv *L, wb_lv_value v) {
 void wb_lv_setmetatable(wb_lv *L, wb_lv_table *t, wb_lv_table *meta) {
     if (t) {
         t->meta = meta;
+        t->ver++;                    /* a new metatable changes every lookup */
         /* track every table that receives a metatable so collectgarbage can
          * find the ones carrying a __gc eventually */
         for (int i = 0; i < L->mtab_n; i++) if (L->mtab[i] == t) return;

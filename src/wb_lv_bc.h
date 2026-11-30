@@ -70,7 +70,20 @@ typedef enum {
 typedef struct {
     uint32_t ins;                 /* op | a<<8 | b<<16 | c<<24            */
     int32_t  bx;                  /* widened operand for K/JMP (unused for most) */
+    int32_t  ic;                  /* inline-cache slot, or -1              */
 } bc_ins;
+
+/* A monomorphic inline cache: the last table a GETGLOBAL/GETFIELDK saw, the
+ * table's version at the time, and the value it produced. A write to that table
+ * (or a metatable change) bumps its version and the next access misses. This is
+ * the technique Luau's portable interpreter uses to reach LuaJIT-interpreter
+ * speed without a JIT (docs/lilypads.md P5). */
+typedef struct {
+    wb_lv_table *tab;
+    unsigned     ver;
+    wb_lv_value  v;
+    int          filled;
+} bc_ic;
 
 typedef struct bc_proto {
     bc_ins   *code;
@@ -85,6 +98,8 @@ typedef struct bc_proto {
      * : the parent's upvalue index (PUC's encoding, negated). */
     int      *updesc; int nup;
     int       ncells;
+    bc_ic    *ics;                /* inline caches, one per cached instruction */
+    int       nics, cics;
     const char *src;
     char     *name;
 } bc_proto;
