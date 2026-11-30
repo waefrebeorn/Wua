@@ -4339,3 +4339,29 @@ PUC, so it depends on carried state and needs the hybrid path traced.
 
 Green unchanged: 20/20 AST.
 
+## 252: the VM miscompiled RECURSIVE local functions (silent) -- now refused
+
+    local function f(n) if n<=1 then return 1 end return n*f(n-1) end  print(f(5))
+
+    AST    120        VM (WUA_VM=1)   "attempt to call a nil value" then nothing
+
+The VM's upvalue capture is BY VALUE at closure creation (a register copy), and a recursive
+binding is assigned AFTER the closure exists -- so the child captured nil and `f(...)` inside
+it resolved to a global. Non-recursive captures look identical to by-reference, which is why
+this survived several rounds: `local a=1; local function f(x) return x+a end` is correct.
+
+Fix: `local function` whose body names the binding is REFUSED (a new `refs_name` scan), so the
+chunk runs on the AST. The contract holds -- identical output or no VM path -- and 120 is back.
+
+A crash worth recording: the first `refs_name` also walked `e->e3`/`e->e4`. Several node types
+store small integers there cast to pointers, and every VM run of the corpus died with 0xC0000005
+(math, sort, utf8, api, closure, goto...). Only e1/e2/lists/keys/names are walked now. Any AST
+walk in the VM must treat e3/e4 as untrusted.
+
+Equivalence check after the fix (AST vs WUA_VM=1, full stdout): only the known locals.lua :576
+divergence remains; math/gc6/sort differ only in random-seed lines.
+
+Next concrete step for the same class of bug: real cells for captured locals in the VM (the
+parent currently writes captured locals with SETLOCAL, so a cell never receives the value), and
+then recursion compiles instead of falling back.
+
