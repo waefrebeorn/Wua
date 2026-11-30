@@ -5341,3 +5341,19 @@ past 200 names raises `too many variables in assignment`. Measured: all six test
 also matches the test but is an artefact of its own recursion.
 Suite: AST 21/21, `WUA_VM=1` 21/21.
 
+## 299: right-associative operators escaped the parser's nesting guard
+
+errors.lua:658-659 concatenates/powers 500 deep: `a..a..a...` and `a^a^...`. Both parsed cleanly
+(the reference fails them), because `..` and `^` recurse through `parse_bin`, not through
+`parse_primary`, which is where the depth guard lived.
+
+`parse_bin` now has its own counter (`bindepth`, limit WB_LV_MAX_DEPTH) so the 500-deep chains fail
+with `chunk has too many syntax levels`. Measured: all ten testrep shapes (multi-assignment, braces,
+parens, calls, do/while/if/function, concat, power) load at 100 and fail at 500 with a message the
+suite accepts, identical to the reference's behaviour.
+
+The counter is SEPARATE from `P->depth` on purpose: charging both made 100 nested braces -- which the
+suite requires to PARSE -- fail, because parse_primary already charges one unit per level (measured,
+then split).
+Suite: AST 21/21, `WUA_VM=1` 21/21.
+

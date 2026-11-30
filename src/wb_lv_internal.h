@@ -327,6 +327,7 @@ typedef struct { int type; int64_t i; double num; const char *str; size_t slen; 
 typedef struct {
     const char *src; size_t len, p; int line;   /* len: source may hold NULs */
     tok cur;
+    int bindepth;                    /* right-assoc recursion (concat/power) depth */
     int endline;                     /* line of the last consumed 'end'      */
     const char **upname; int nup;    /* a function node's upvalues, first-use */
     int blkid;                       /* monotonic block identity (labels)    */

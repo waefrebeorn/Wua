@@ -322,7 +322,7 @@ static int binprec(int type) {
 }
 static int rightassoc(int type) { return type == T_CONCAT || type == '^'; }
 
-static ex *parse_bin(parser *P, int limit) {
+static ex *parse_bin_in(parser *P, int limit) {
     ex *lhs = parse_unary(P);
     if (P->err) return lhs;
     for (;;) {
@@ -341,6 +341,19 @@ static ex *parse_bin(parser *P, int limit) {
         lhs = e;
     }
     return lhs;
+}
+
+/* Right-associative operators (`a..a..a`, `a^a^a`) recurse through parse_bin, NOT
+ * through parse_primary, so they escaped the nesting guard: a 500-deep concat
+ * parsed cleanly where the reference fails. Counted here too. */
+static ex *parse_bin(parser *P, int limit) {
+    /* a SEPARATE counter from P->depth: parse_primary already charges one unit per
+     * nesting level, so charging both made 100 nested braces (legal) fail */
+    if (P->bindepth >= WB_LV_MAX_DEPTH) { perr_here(P, "chunk has too many syntax levels"); return NULL; }
+    P->bindepth++;
+    ex *r = parse_bin_in(P, limit);
+    P->bindepth--;
+    return r;
 }
 
 static ex *parse_expr(parser *P) { return parse_bin(P, 1); }
