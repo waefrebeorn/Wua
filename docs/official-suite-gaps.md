@@ -7224,3 +7224,29 @@ Given the default mask also has to be "crl" for that assert, both go together.
 
 Suite 25/25 on both executors with everything above in place.
 
+## 378: debug.setlocal crashed the process for ANY real write; gethook's three values
+
+The "gethook 3-value return crashes inside a hook" from item 377 was WRONG. Reducing db.lua:331-395 to a
+standalone file and bisecting gave the true reproducer:
+
+    local function q() local x = 5; print(debug.setlocal(1,1,'z'), x) end q()      -- 0xC0000005
+
+No hook, no GC, no gethook. `wb_lv_debug_local`'s WRITE branch returned 1 without ever setting `*name`,
+and d_setlocal then did `wb_lv_intern(L, nm, strlen(nm))` on NULL. Every real `debug.setlocal` crashed;
+non-existent indices "worked" because they took the 0 return first. The write branch now reports the
+name (and the value if asked). `debug.setlocal(1,1,'z')` -> n=x x=z.
+
+With that fixed, gethook's 3-value return was committed: (hook, "crl" in PUC's bit order, 0) -- the
+crash had nothing to do with multi-value returns. db.lua: 337 -> 359.
+
+`debug.getinfo().nups` was a CONSTANT `fn ? 1 : 0`; it now reports `fn->nup`. db.lua:359 asserts a
+caller has nups == 2 and we said 1. db.lua: 359 -> 398.
+
+MEASURED, next: the call hook does not record what PUC records at :398. Inside a hook `debug.getinfo(2)`
+resolves to the wrong thing: every level reports the HOOK's own closure as `func`, and a traceback taken
+inside a hook shows NO hook row at all (`nf=3: chunk, g, [C] traceback`) -- i.e. the hook body runs
+without a frame row of its own, so the in_hook level adjustment in getinfo points at its caller. That is
+the next defect: hooks need their own frame, and then the adjustment must be dropped.
+
+Suite 25/25 on both executors.
+

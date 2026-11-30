@@ -3130,7 +3130,16 @@ int wb_lv_debug_local(wb_lv *L, int frameno, int idx, const char **name,
             const char *nm = c->ord[j];
             if (!nm) continue;
             if (++seen != idx) continue;
-            if (write) { env_set(L, c, nm, newval); return 1; }
+            if (write) {
+                env_set(L, c, nm, newval);
+                /* the write path must still REPORT the name: d_setlocal returns
+                 * it, and leaving *name NULL made strlen(NULL) crash the process
+                 * (any real debug.setlocal did -- found via db.lua's f/g block,
+                 * which is exactly what the multi-value gethook work hit). */
+                if (name) *name = (strncmp(nm, "(for ", 5) == 0) ? "(for state)" : nm;
+                if (val) *val = newval;
+                return 1;
+            }
             if (name) *name = (strncmp(nm, "(for ", 5) == 0) ? "(for state)" : nm;
             if (val) *val = env_local_read(L, c, nm);
             return 1;

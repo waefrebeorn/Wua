@@ -2295,7 +2295,9 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         }
     }
     if (strchr(what, 'u')) {
-        wb_lv_table_set(L, t, wb_lv_str("nups"), wb_lv_integer(fn ? 1 : 0));
+        /* the REAL upvalue count, not a constant: db.lua:359 asserts a caller has
+         * nups == 2, and this reported 1 for everything */
+        wb_lv_table_set(L, t, wb_lv_str("nups"), wb_lv_integer(fn ? fn->nup : 0));
         wb_lv_table_set(L, t, wb_lv_str("nparams"), wb_lv_integer(fn ? fn->nparams : 0));
         wb_lv_table_set(L, t, wb_lv_str("isvararg"), wb_lv_bool(1));
     }
@@ -2459,7 +2461,18 @@ static wb_lv_value d_sethook(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 static wb_lv_value d_gethook(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)a; (void)n; (void)ud;
     if (L->hook_fn.t == WB_LV_NIL) return wb_lv_nil();
-    return L->hook_fn;
+    /* gethook() -> hook, mask ("crl" order), count (0 for a non-count hook):
+     * db.lua:336-337 reads f, m, c = debug.gethook() and asserts m == 'crl'. */
+    char mb[4]; int k = 0;
+    if (L->hook_mask & 1) mb[k++] = 'c';
+    if (L->hook_mask & 2) mb[k++] = 'r';
+    if (L->hook_mask & 4) mb[k++] = 'l';
+    mb[k] = 0;
+    wb_lv_value out[3];
+    out[0] = L->hook_fn;
+    out[1] = wb_lv_str(wb_lv_intern(L, mb, (size_t)k));
+    out[2] = wb_lv_integer(0);
+    return wb_lv_multi_value(L, out, 3);
 
 }
 static wb_lv_value d_getmetatable(wb_lv *L, wb_lv_value *a, int n, void *ud) {
