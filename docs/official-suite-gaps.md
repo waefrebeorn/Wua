@@ -7056,3 +7056,32 @@ our hook fires per AST node, so it reports the statement line and each operand o
 line events -- that is the piece a real fix needs: give the VM's instructions PUC-compatible line
 numbers and raise the line hook from the instruction stream instead of from the AST.
 
+## 369: db.lua's attribution rule, derived from the reference (the last gap, precisely specified)
+
+Item 361 said "instruction boundaries after code generation". Six probe chunks pin the rule down, and it
+is simpler than that: **each instruction carries the line of the lexer's position at the moment the
+instruction is EMITTED**, and for `a = <binop>` the emission order is
+
+    1. left operand's table load     at IN-INFIX time   -> the OPERATOR's line
+    2. right operand's load          at POSFIX time     -> the line AFTER the operator token
+    3. the binary operation itself                     -> the OPERATOR's line
+    4. the store (SETTABUP/SETTABLE)                    -> the line of the last token of the expression
+
+Verified against the reference on these shapes (line numbers are the chunk's own):
+
+    a = b[1] + b[1]   all on line 2                    ref 2,3        ours 2,3        ✓
+    a = b[1] +        <newline>  b[1]                  ref 2,3,2,3,4  ours 2,3,4      ✗
+    a = b[1]          <newline>  + b[1]                ref 3,4        ours 2,3,2,3,4  ✗
+    a = b              <newline> + b                   ref 3,4        ours 2,3,2,3,4  ✗
+    a = f(1,          <newline>  2)                    ref 2,3,2,1,3,4 ours 2,3,1,4   ✗
+    a = {             <newline>  1, <newline> 2}       ref 2,3,4      ours 2,3,4      ✓
+
+The two failures are the same phenomenon in both directions: when the operator is on the FIRST line we
+emit too few events (we never fire the ADD/store separately), and when it is on the SECOND line we emit
+the statement's line where the reference emits the operator's.
+
+So the implementation is a compiler change, not a hook tweak: the bytecode compiler must assign every
+instruction the line PUC derives above (our VM already raises the line hook per instruction in `NEXT()`,
+so once the assignment matches, the traces match on the VM path automatically), and the AST evaluator
+must stop firing its per-node hook when the chunk runs as bytecode. That is the whole of db.lua.
+
