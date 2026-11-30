@@ -461,6 +461,15 @@ static void al_walk(parser *P, ex *e, int **v, int *n, int *cap) {
  * (a global, reached through _ENV, which becomes an upvalue too). The order is
  * first use, which is the order Lua reports from debug.getupvalue.
  */
+/* The declaration id a NAME resolves to right now: the newest scoped local with
+ * that name, or -1 for a global. Scans backwards because a later declaration in
+ * the same block shadows an earlier one (and both keep their own id). */
+static int sc_decl(parser *P, const char *nm) {
+    for (int i = P->nsc - 1; i >= 0; i--)
+        if (!strcmp(P->scname[i], nm)) return P->scdecl[i];
+    return -1;
+}
+
 static void up_add(parser *P, int f, const char *nm, int decl) {
     if (f < 0 || f >= P->nups) return;
     struct uplist *u = &P->ups[f];
@@ -613,6 +622,15 @@ static ex *parse_prefix(parser *P) {
         e = espawn(P->pl);
         if (!e) { perr_here(P, "out of AST pool"); return NULL; }
         e->t = N_NAME; e->name = P->cur.str; e->line = line;
+        /* The declaration this name resolves to, recorded at parse time. -1 means
+         * "not a local": a global, resolved through _ENV at runtime as before.
+         * Nothing reads this yet -- it is the identity a cell will be keyed by
+         * (docs/plan-variable-cells.md step 2), indexed by DECLARATION because one
+         * block may declare the same name twice. */
+        e->i = sc_decl(P, e->name);
+        if (getenv("WUA_DECLDUMP"))
+            fprintf(stderr, "DECL %s:%d '%s' -> %d\n", P->L->chunkname ? P->L->chunkname : "?",
+                    line, e->name, (int)e->i);
         note_name(P, e->name);
         wb_lv_next_tok(P);
     } else {

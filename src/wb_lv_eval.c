@@ -2678,7 +2678,10 @@ void wb_lv_gc_collect(wb_lv *L) {
         t->gc_fin = 0;
         if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) {
             wb_lv_value self; self.t = WB_LV_TABLE; self.as.tab = t;
+            int save_fin = L->in_finalizer;
+            L->in_finalizer = 1;
             wb_lv_call(L, f, &self, 1);
+            L->in_finalizer = save_fin;
             t->gc_done = 1;
         }
     }

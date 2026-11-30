@@ -155,6 +155,9 @@ struct wb_lv {
     pool *pool;
 
     /* error isolation: a stack of catch points for pcall/xpcall */
+    int in_finalizer;                      /* the collector is running a __gc
+                                            * right now: that call is not a Lua one
+                                            * and must not type-check its receiver */
     jmp_buf *jmp; int njmp; int jmpcap;   /* catch records; per-coroutine, because a
                                            * longjmp must land on a frame that still
                                            * exists on THIS stack (shared records made

@@ -1307,10 +1307,19 @@ static wb_lv_value f_gc(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         wb_lv_error(L, "bad argument #%d to '?' (FILE* expected, got no value)", argnum(L, 1));
         return wb_lv_nil();
     }
-    if (a[0].t != WB_LV_TABLE || !a[0].as.tab->is_userdata) {
+    if (L->in_finalizer) goto do_close;    /* the collector's own call */
+    if (a[0].t != WB_LV_TABLE ||
+        (!a[0].as.tab->is_userdata &&
+         wb_lv_table_get(L, a[0].as.tab, wb_lv_str("f")).t == WB_LV_NIL &&
+         wb_lv_table_get(L, a[0].as.tab, wb_lv_str("h")).t == WB_LV_NIL &&
+         wb_lv_table_get(L, a[0].as.tab, wb_lv_str("closed")).t == WB_LV_NIL)) {
+        /* an io.lines ITERATOR also has this finalizer but is a plain table; the
+         * collector calls __gc with it, so a "must be userdata" check raised on
+         * every collected iterator (files.lua:110) */
         arg_type_err(L, 1, "?", "FILE*", a[0]);
         return wb_lv_nil();
     }
+do_close:
     if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t != WB_LV_NIL) return wb_lv_nil();
     /* `closed` is created as FALSE, so testing for presence skipped every
      * handle io.open made: 600 opens exhausted the CRT's handle table while

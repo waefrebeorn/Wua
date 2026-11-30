@@ -3181,3 +3181,29 @@ Step 1's plumbing was reverted rather than left in: it allocated a cell per name
 could not be validated, so it would have been a wrong foundation for step 3. The plan and
 this constraint stay.
 
+## 210: parse-time declaration ids, and the collector's __gc is not a Lua call
+
+Step 2a of docs/plan-variable-cells.md lands: every NAME node now records the declaration
+it resolves to at parse time (`e->i`, -1 for a global), resolved against the scoped-local
+stack newest-first. Nothing reads it yet -- it is the identity cells will be keyed by --
+and WUA_DECLDUMP prints them. Measured on
+
+    local x = 1
+    local x = 2
+    print(x)                        ->  print:-1  x:1        (the SECOND declaration)
+    do local y = 10 print(x, y) end ->  print:-1  x:1  y:2
+    local function f(a) local b = a + 1 return b + x end
+                                    ->  a:3  b:4  x:1        (outer local, captured)
+
+which is exactly the numbering a cell index needs: the two `x` declarations keep ids 0
+and 1, so shadowing does not collapse them (item 209's finding).
+
+Second fix in the same batch: the collector's `__gc` call was being type-checked as if a
+script had called the metamethod, so every collected io.lines iterator raised "FILE*
+expected, got table" -- files.lua dropped from :443 to :110. There is now an
+`L->in_finalizer` flag set around the finalizer loop, and the check only applies to real
+Lua calls. files.lua is back at :443.
+
+errors.lua now exceeds 240 s: the arena pressure from item 207 is the cause, not a new
+defect, and it is recorded there.
+
