@@ -6905,3 +6905,32 @@ is not the cost -- it is the `tostring` CALL path (`cfn_tostring`: getmetatable 
 `wb_lv_tostring_intern`, then a strlen'd value). The next step is to instrument that function's three
 pieces separately rather than guessing again.
 
+## 363: the intern table never grew -- 300x slowdown, and constructs.lua now PASSES
+
+PUC's string table doubles when it fills (luaS_resize / tablerehash). Wua's had a fixed 64 buckets from
+`wb_lv_alloc` and never resized, so the chain length grew with the number of distinct strings: every
+lookup walked it. Measured with `tostring(1)` -- the SAME value, so no allocation is involved:
+
+    fresh table                     0.16 us/op
+    after 100000 distinct strings   50.46 us/op     (reference: 0.06 us both times)
+
+That single degradation is what made constructs.lua (204000 compiled chunks, each interning its
+identifiers) time out. Implemented PUC's design: count interned short strings, double the bucket array
+when the count exceeds it, rehash every chain into the new modulo, and compare the stored hash before
+memcmp. The bucket array moved from arena memory to calloc so it can be grown and freed.
+
+Measured after (VM path, reference in brackets):
+
+    tostring(1) after 100k strings  0.16 us   [0.06]
+    tostring(i) unique              0.28 us   [0.12]
+    "x" .. i, 50k                   0.008 s   [0.006 s]      (was 0.884 s)
+    "x" .. f (float), 50k           0.038 s   [0.030 s]      (was 2.815 s)
+    t[i] = "x" .. i, 50k            0.013 s   [0.010 s]      (was 1.494 s AST / 0.709 s VM)
+    constructs.lua                  14.9 s, PASSES             (was: timeout, >120 s; ref 1.0 s)
+
+String and table work is now within 1.5x of the reference. What is left in constructs.lua is COMPILE
+speed, not string speed: `load()` of a small chunk is 10.5 us against the reference's 2.0 us, and
+constructs.lua compiles 204000 of them.
+
+Suite 25/25 on both executors.
+

@@ -252,13 +252,36 @@ const char *wb_lv_intern(wb_lv *L, const char *bytes, size_t len) {
     }
     unsigned h = strhash(bytes, len), b = h % L->nbuckets;
     for (istr *it = L->buckets[b]; it; it = it->next)
-        if (it->len == len && memcmp(it->s, bytes, len) == 0) return it->s;
+        if (it->hash == h && it->len == len && memcmp(it->s, bytes, len) == 0) return it->s;
     L->str_bytes += sizeof(istr) + len + 1;
     istr *n = (istr *)wb_lv_arena_alloc(L, sizeof(*n) + len + 1);
     if (!n) return "";
     n->len = len; n->hash = h; n->s = (char *)(n + 1);
     memcpy(n->s, bytes, len); n->s[len] = 0;
     n->next = L->buckets[b]; L->buckets[b] = n;
+    L->nstr++;
+    /* PUC's luaS_resize: the table DOUBLES when it fills up. Without this the chain
+     * length grows with the number of strings and every lookup becomes O(n) --
+     * measured: tostring(1) cost 0.16 us with a fresh table and 50.46 us after
+     * 100k distinct strings, while the reference stayed at 0.06 us. That single
+     * degradation is what made constructs.lua (204k compiled chunks) time out. */
+    if (L->nstr > L->nbuckets && L->nbuckets < (size_t)1 << 22) {
+        size_t onb = L->nbuckets, nnb = onb * 2;
+        istr **nb = (istr **)calloc(nnb, sizeof(*nb));
+        if (nb) {                        /* on failure keep the current table */
+            for (size_t i = 0; i < onb; i++) {
+                istr *p = L->buckets[i];
+                while (p) {
+                    istr *nx = p->next;
+                    size_t nb_i = (size_t)p->hash % nnb;
+                    p->next = nb[nb_i]; nb[nb_i] = p;
+                    p = nx;
+                }
+            }
+            free(L->buckets);
+            L->buckets = nb; L->nbuckets = nnb;
+        }
+    }
     return n->s;
 }
 

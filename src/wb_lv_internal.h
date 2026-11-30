@@ -101,6 +101,7 @@ typedef struct wb_lv_vmroot {
 struct wb_lv {
     struct anode *root;
     struct istr **buckets; size_t nbuckets;
+    size_t nstr;   /* short strings interned: the load factor that drives growth */
     wb_lv_table *globals;
     wb_lv_table *string_meta;        /* metatable for the string type        */
     wb_lv_table *type_meta[8];

@@ -20,7 +20,9 @@ wb_lv *wb_lv_alloc(void) {
     wb_lv *L = (wb_lv *)calloc(1, sizeof(*L));
     if (!L) return NULL;
     L->nbuckets = 64;
-    L->buckets = (istr **)wb_lv_arena_alloc(L, L->nbuckets * sizeof(*L->buckets));
+    /* calloc, not arena memory: the string table GROWS now (see intern_resize),
+     * and reallocating/freeing arena memory is not allowed. */
+    L->buckets = (istr **)calloc(L->nbuckets, sizeof(*L->buckets));
     L->globals = wb_lv_table_new(L, 0, 32);
     L->scap = 64;
     L->stk = (wb_lv_value *)wb_lv_arena_alloc(L, (size_t)L->scap * sizeof(*L->stk));
