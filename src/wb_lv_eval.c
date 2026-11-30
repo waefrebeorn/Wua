@@ -1890,8 +1890,9 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
                * carries it as the _ENV entry; a table env carries nothing and
                * IS the table (calls.lua:359) */
               wb_lv_value r = wb_lv_table_get(L, fn->defining->t, wb_lv_str("_ENV"));
-              if (r.t != WB_LV_NIL && r.as.tab != L->nil_local) gv = r;
-              else gv.as.tab = fn->defining->t;
+              if (r.t == WB_LV_TABLE && r.as.tab == L->nil_local) gv = wb_lv_nil();  /* explicit nil env */
+              else if (r.t != WB_LV_NIL) gv = r;
+              else gv.as.tab = fn->defining->t;                                      /* a table env IS the table */
           }
           else for (env *c = fn->defining; c; c = c->parent) {
               wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str("_ENV"));
@@ -2808,7 +2809,11 @@ env *wb_lv_env_for_value(wb_lv *L, wb_lv_value v) {
     if (v.t == WB_LV_TABLE) return wb_lv_env_for_table(L, v.as.tab);
     env *e = new_env(L, NULL);
     if (!e) return NULL;
-    wb_lv_table_set(L, e->t, wb_lv_str("_ENV"), v);
+    /* An explicitly-nil environment must stay DISTINGUISHABLE from a table env
+     * (which carries no "_ENV" entry at all): `load(s, nil, nil, nil)` gives the
+     * chunk _ENV = nil, and without the marker the container table was passed as
+     * the value instead (files.lua:596-597 expects `f() == nil`). */
+    wb_lv_table_set(L, e->t, wb_lv_str("_ENV"), (v.t == WB_LV_NIL) ? env_nil_marker(L) : v);
     e->consts = wb_lv_table_new(L, 0, 4);
     e->custom_env = 1;
     return e;

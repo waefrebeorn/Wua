@@ -6624,3 +6624,20 @@ needs the env to keep the raw value, not a table standing in for it.
 
 files.lua's first failure is now :597. Suite 24/24 on both paths.
 
+## 351: an explicitly-nil _ENV was indistinguishable from a table env
+
+`wb_lv_env_for_value` wrapped a non-table _ENV in a scope and stored the value as `t["_ENV"]` -- but
+storing nil REMOVES the key, so "the chunk's env is nil" and "the chunk's env is this table" looked the
+same, and the chunk installation code fell back to `gv.as.tab = defining->t`, handing the chunk the
+CONTAINER table as its _ENV. Hence:
+
+    load("return _ENV", nil, "t", nil)     was: table: 0x...     now: nil     (reference: nil)
+    loadfile(file, 't', nil)               files.lua:597 passes
+
+The nil is stored as the nil-marker (which already exists for exactly this purpose: it is how a declared
+but nil local is recorded), and the installation code distinguishes three cases: marker -> _ENV is nil,
+other value -> that value, no entry at all -> the scope's own table (the table-env case).
+
+files.lua's first failure moves from :597 to :608. Suite 24/24 on both paths, i.e. the marker change
+did not disturb the many places that rely on it.
+
