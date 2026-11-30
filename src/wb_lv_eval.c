@@ -1755,10 +1755,15 @@ int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int narg
      * hook is itself a Lua function, and resetting on its entry/exit made the
      * next traced line fire twice (db.lua's trace comparisons) */
     if (!L->in_hook) L->hook_lastline = -1;
+    int save_br = L->body_returned;
     int r = call_lua_results_inner(L, fn, args, nargs);
+    int body_ret = L->body_returned;
+    L->body_returned = save_br;
     /* the implicit return is attributed to the function's last line (PUC's
-     * RETURN instruction); the line hook sees it before the call returns */
-    if (!L->has_err && fn->endline > 0 && (L->hook_mask & 4)) {
+     * RETURN instruction); the line hook sees it before the call returns.
+     * ONLY for an implicit return: a body ending in `return 20` already reported
+     * that line, and the extra event made a 6-event trace 7 long (coroutine.lua). */
+    if (!L->has_err && !body_ret && fn->endline > 0 && (L->hook_mask & 4)) {
         const char *kc = L->chunkname;
         if (fn->src) L->chunkname = fn->src;
         fire_line_hook(L, fn->endline);
@@ -1904,6 +1909,7 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
 
         int wr = 0;
         if (fn->body && fn->body->t == N_BLOCK) exec(L, fn->body, e, &wr);
+        L->body_returned = wr;   /* an explicit `return` already reported its line */
 
         if (L->has_err) {
             env_pop(L);

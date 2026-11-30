@@ -5871,3 +5871,33 @@ Making this exact means firing the events where the INTERPRETER performs a call 
 and the VM's BC_CALL) rather than at the generic `wb_lv_call_value` entry -- the same site that would
 also give `debug.sethook` a correct frame for the hook itself.
 
+## 321: the hook trace is now EXACT (6 events), two defects fixed
+
+Item 320 listed the extra events. Two changes close it:
+
+  * The MAIN thread's per-context state was not restored across a resume. `main_env_save` /
+    `main_env_restore` saved `envst` and `jmp` only, so resuming from main installed the
+    COROUTINE's hook and left it installed after the yield: the trace function then fired for the
+    caller's own lines (measured: events at nf=0 for `repeat until not coroutine.resume(co)`). They
+    now save and restore `cur_fn` and the hook triple as well, which is the same lesson as item 311's
+    `cur_fn` (per-context state means ALL of it).
+  * A body ending in an explicit `return` got TWO line events: the statement's line, then the
+    "implicit return" line event for `fn->endline` (the closing `end`'s line). PUC emits one. The
+    implicit-return event now fires only when the body fell through (`L->body_returned`, set from
+    `was_return` after the body executes).
+
+Measured, ours against the reference on coroutine.lua:339-356:
+
+    reference  n=6  call,line,call,return,line,return
+    before     n=12 line,return,line,return,line,line,return,return,line,return,line,line
+    after      n=6  call,line,call,return,line,return      <- identical
+
+That block passes, as do the getinfo block (358-380, after item 319) and the weak-table block
+(400-418, after item 318). coroutine.lua still fails somewhere later, and the failure is
+STATE-dependent: block 136-222, block 224-277, the segments at 279-290 / 293-307 / 310-319 / 339-356 /
+358-380 / 383-397 / 400-418 all pass on their own, and prefixes 1..222, 1..277, 1..321, 1..356,
+1..419, 1..440, 1..460, 1..520 all pass, but the whole file does not. The next step is a marker-based
+bisect inside the region after 520 with prints left in the file rather than prefix truncation.
+
+Suite 23/23 both paths.
+

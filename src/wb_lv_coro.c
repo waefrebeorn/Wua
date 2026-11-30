@@ -97,14 +97,25 @@ static wb_lv_coro *current;          /* the running coroutine, NULL for main */
 static struct env **main_envst;
 static int main_envcap, main_envtop;
 static jmp_buf *main_jmp; static int main_jmpcap;
+/* The MAIN thread's per-context state, saved the same way a coroutine's is. The
+ * hook fields and cur_fn belong here too: resuming from main restored envst/jmp
+ * but left the COROUTINE's hook installed, so after a yield the coroutine's trace
+ * function kept firing for the caller's lines (measured: hook events at nf=0 for
+ * the harness's own `repeat until not coroutine.resume(co)` line). */
+static wb_lv_func *main_cur_fn;
+static wb_lv_value main_hook_fn; static int main_hook_mask, main_hook_lastline;
 static void main_env_save(wb_lv *L) {
     main_envst = L->envst; main_envcap = L->envcap; main_envtop = L->envtop;
     main_jmp = L->jmp; main_jmpcap = L->jmpcap;
+    main_cur_fn = L->cur_fn;
+    main_hook_fn = L->hook_fn; main_hook_mask = L->hook_mask; main_hook_lastline = L->hook_lastline;
 }
 static void main_env_restore(wb_lv *L) {
     if (!main_envst) return;
     L->envst = main_envst; L->envcap = main_envcap; L->envtop = main_envtop;
     L->jmp = main_jmp; L->jmpcap = main_jmpcap;
+    L->cur_fn = main_cur_fn;
+    L->hook_fn = main_hook_fn; L->hook_mask = main_hook_mask; L->hook_lastline = main_hook_lastline;
 }
 
 /* Is v a coroutine handle that has no C-side coroutine behind it -- i.e. the
