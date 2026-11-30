@@ -2306,3 +2306,15 @@ types both spelled "table" (ours says "compare two table values" where PUC says
 exist here -- we have no light userdata), and two calls that return false instead of
 raising ('(FILE* expected, got My Type)', io.write, collectgarbage).
 
+## 174: comparison compares NAMES, not kinds
+
+Two tables whose __name differs are not "two table values". PUC's luaG_ordererror
+compares the type NAMES, which type_name_of supplies:
+
+    {} < XX        -> attempt to compare table with My Type
+    XX < io.stdin  -> attempt to compare My Type with FILE*
+    XX < XX        -> attempt to compare two My Type values
+    1 < "x"        -> attempt to compare number with string
+
+All four identical to lua54ref. Green on the 19-file set.
+

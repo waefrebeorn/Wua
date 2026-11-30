@@ -680,9 +680,14 @@ wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
             return wb_lv_bool(!wb_lv_truthy(r));
         }
     }
-    if (a.t == b.t)
-        wb_lv_error(L, "attempt to compare two %s values (line %d)",
-                    wb_lv_type_name_of(a), L->curline);
+    if (a.t == b.t) {
+        /* PUC compares the type NAMES: two tables whose __name differs are not
+         * "two table values" but "table with My Type" */
+        const char *na = wb_lv_type_name_of(a), *nb = wb_lv_type_name_of(b);
+        if (na && nb && strcmp(na, nb))
+            wb_lv_error(L, "attempt to compare %s with %s (line %d)", na, nb, L->curline);
+        wb_lv_error(L, "attempt to compare two %s values (line %d)", na, L->curline);
+    }
     wb_lv_error(L, "attempt to compare %s with %s (line %d)",
                 wb_lv_type_name(a.t), wb_lv_type_name(b.t), L->curline);
     return wb_lv_nil();
