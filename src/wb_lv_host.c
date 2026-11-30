@@ -1349,11 +1349,17 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         strcpy(chunkbuf, "[string \"...\"]");
         chunkname = chunkbuf;
     } else {
-        size_t lim = srclen < 45 ? srclen : 45;
-        size_t k = 0;
-        for (; k < lim; k++) chunkbuf[9 + k] = (src[k] == '\n' || src[k] == '\r') ? ' ' : src[k];
+        /* PUC's luaO_chunkid: show the first line, at most 45 chars, and add
+         * "..." only when something was cut. The cap is what keeps chunkbuf
+         * inside its 45-byte budget -- cutting at a newline at offset 200 was
+         * an overflow. */
+        size_t lim = srclen < 45 ? srclen : 45, k = 0;
+        int cut = srclen > lim ? 1 : 0;
+        for (size_t z = 0; z < lim; z++)
+            if (src[z] == '\n' || src[z] == '\r') { lim = z; cut = 1; break; }
         memcpy(chunkbuf, "[string \"", 9);
-        if (srclen > lim) { memcpy(chunkbuf + 9 + k, "...", 3); k += 3; }
+        for (; k < lim; k++) chunkbuf[9 + k] = src[k];
+        if (cut) { memcpy(chunkbuf + 9 + k, "...", 3); k += 3; }
         chunkbuf[9 + k] = '"'; chunkbuf[10 + k] = ']'; chunkbuf[11 + k] = 0;
         chunkname = chunkbuf;
     }

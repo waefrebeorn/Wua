@@ -1640,7 +1640,18 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         else src = p;
     }
     else if (strncmp(rawname, "[string ", 8) != 0) {
-        snprintf(srcbuf, sizeof srcbuf, "[string \"%.45s\"]", rawname);
+        {   /* PUC's luaO_chunkid: a multi-line source is shown up to its first
+             * newline, then "..."; a long single line is cut at 45. */
+            size_t rl = strlen(rawname), lim = rl < 45 ? rl : 45, k;
+            int cut = rl > lim ? 1 : 0;
+            for (size_t z = 0; z < lim; z++)
+                if (rawname[z] == '\n' || rawname[z] == '\r') { lim = z; cut = 1; break; }
+            char tmp[64];
+            for (k = 0; k < lim; k++) tmp[k] = rawname[k];
+            if (cut) { memcpy(tmp + k, "...", 3); k += 3; }
+            tmp[k] = 0;
+            snprintf(srcbuf, sizeof srcbuf, "[string \"%s\"]", tmp);
+        }
         src = srcbuf;
     }
     /* srcbuf is a stack local: the value handed to Lua must own its bytes */

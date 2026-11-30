@@ -2389,3 +2389,25 @@ of assignments) built to test errors raised while building an error message, and
 ours dies with "not enough memory" on them instead of naming the global. That is the
 next thing to measure -- whether the message path itself allocates without bound.
 
+## 178: chunk ids cut at the first newline, and a 45-byte budget that must be respected
+
+PUC's luaO_chunkid shows only the first line of a string source, at most 45 chars,
+and appends "..." only when something was cut:
+
+    load("while 1 do\n  local a\nend")  -> [string "while 1 do..."]
+    load("return 1 +")                    -> [string "return 1 +"]      (nothing cut)
+    load(<200 assignments>)               -> [string "aaa = x1; aaa = x2; ..."]
+
+Ours kept the whole first 45 chars including newlines. Fixing that, the first
+version set the copy limit to the NEWLINE's offset instead of the buffer's, so a
+source whose first newline sat past byte 45 wrote past chunkbuf and literals.lua
+died with an access violation (0xC0000005, "testing scanner"). The limit is now the
+lesser of the newline offset and 45. Verified identical to lua54ref on all three
+shapes; green 19/19 restored.
+
+Still divergent, and visible on every error from the standalone host: our traceback
+says "--- frames (0) ---" where PUC prints "[C]: in function 'assert'" and the Lua
+frames. That is the next surface to build, together with errors.lua's "not enough
+memory" (our arena never reclaims, so a few hundred megabytes of later tests
+exhaust it).
+
