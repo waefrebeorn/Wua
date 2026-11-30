@@ -913,10 +913,16 @@ static wb_lv_value o_tmpname(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 
 static wb_lv_value o_execute(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)ud;
-    if (n < 1 || a[0].t != WB_LV_STR) return wb_lv_nil();
+    /* os.execute() with NO argument asks whether a shell is available and returns
+     * true (PUC's luaL_execresult with a null command); Wua returned nil, so
+     * main.lua:14's `assert(os.execute())` failed on the first line of the file. */
+    if (n < 1 || a[0].t == WB_LV_NIL) return wb_lv_bool(1);
+    if (a[0].t != WB_LV_STR) return wb_lv_nil();
     int r = system(a[0].as.s);
     wb_lv_value out[3];
-    out[0] = wb_lv_bool(r == 0);
+    /* success is `true`, failure is `nil` (NOT false): measured against the
+     * reference build, `os.execute("exit 3")` prints `nil exit 3`. */
+    out[0] = (r == 0) ? wb_lv_bool(1) : wb_lv_nil();
     out[1] = wb_lv_str(wb_lv_intern(L, "exit", 4));
     out[2] = wb_lv_integer(r);
     return wb_lv_multi_value(L, out, 3);

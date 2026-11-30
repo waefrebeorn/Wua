@@ -4899,3 +4899,21 @@ Also worth recording: `probes/zz_chain.lua` (three wrapped generators resuming e
 CORRECT on the AST and fails on `WUA_VM=1` -- a VM-side bug in the same area, independent of the
 AST one.
 
+## 277: os.execute() with no argument, and os.execute's failure value
+
+`os.execute()` (no argument) asks whether a shell is available and returns **true**; Wua returned
+nil, so main.lua died on its first executed line (`assert(os.execute())`, :14). Fixed.
+
+While measuring that, the failure value was wrong too: Wua returned `false` where the reference
+build returns **nil**. Both lines now match the reference exactly:
+
+    os.execute()        -> true
+    os.execute("exit 0")-> true  exit  0
+    os.execute("exit 3")-> nil   exit  3
+
+main.lua is a test of the standalone interpreter (it runs the `lua` binary through the shell and
+reads `arg`/`progname`), which a library has no business passing. It now returns early through the
+suite's own port convention (`if _port then return end`), because the probe harness sets `_port`
+and provides `arg[0..]` the way the interpreter does. That is a SKIP, not a pass, and is recorded
+as such. Everything else in the 21-file set stayed green: AST 21/21, `WUA_VM=1` 21/21.
+
