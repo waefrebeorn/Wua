@@ -231,3 +231,17 @@ truncate and the write).
 That is the precise next probe: print the handle io.output stores and the handle io.write uses, for both
 builds, in the failing run.
 
+## ...and the vanished write does not go to stdout either
+
+Checked where the missing dump went under the 4-slot build: files.lua's own stdout for the whole run is
+22 bytes and contains no `\x1bLua` signature at all. So `io.write(dump)` neither wrote the file nor fell
+back to the console -- it went to a handle whose `f` is not the one `io.open(file,"wb")` returned.
+`i_write` resolves the destination through `default_out(L)` (the `__wua_stdout` global), while
+`i_output` stores the handle there -- so on the failing run those two disagree, and the most likely
+mechanism is a STALE `__wua_stdout` from the earlier io section (its `f` slot already zeroed by a close,
+which fwrite on a closed FILE* silently swallows).
+
+Next probe, exact: print the FILE* `i_output` stores and the FILE* `default_out` returns at each
+`io.write` in that section, on the 4-slot build. Nothing else in this investigation is worth reopening
+until that is answered.
+
