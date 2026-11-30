@@ -2785,3 +2785,22 @@ its <close> variables run inside that close), there is no depth to count and no
 
 Next step on this thread is therefore unwinding, not a counter.
 
+## 195: the cascade IS measurable -- ref nests 99 deep, we nest 1
+
+Single-coroutine unwinding is correct (a suspended coroutine with a <close> closes it
+and reports dead, identical to lua54ref). The chain is different, and the difference
+is nesting, measured from Lua by counting active __close handlers:
+
+    local active = 0
+    ...
+
+    ref:  count 99   max_active 99      (each __close closes the previous one WHILE
+                                         still inside its own handler)
+    ours: count 400  max_active 1       (every handler completes before the next)
+
+So the handlers never overlap in our engine: `coroutine.close(previous)` called from
+inside a handler runs the previous coroutine's handler only after the current one has
+returned. That is the whole of it -- no counter can see depth that does not exist.
+Either the closing fiber's unwind is deferred until the switch returns, or previous is
+already CO_DEAD by the time its own handler asks to close it.
+
