@@ -3532,3 +3532,32 @@ Six call/func checks identical on AST, VM and PUC: a closure local, a global fun
 `type(g)` on a VM closure, an early return inside `if`, a local inside the callee, and a
 call in a loop body.
 
+## 224: method calls and short-circuit operators on the VM -- 27.7x on the method bench
+
+`o:m(args)` compiles to: method in R[base], `self` in R[base+1], arguments from R[base+2]
+-- one contiguous argument vector for BC_CALL. The parser hands the compiler an N_INDEX
+node (`INDEX(o,"m")`), not a name, which is why the first attempt refused it.
+
+`and`/`or` are short-circuiting: the left value stays in the destination register and the
+right side overwrites it only after a conditional jump over it.
+
+Measured, `function o:m(x) return x+1 end` called 300k times:
+
+    AST      1.355 s
+    VM       0.049 s    27.7x
+    PUC      0.011 s    now 4.5x behind ref (was 340x)
+
+Eight checks identical on AST, VM and PUC (method with an argument, `self` field read, a
+dotted `function t.f`, `self` mutation across two calls, `a and b or c` with nil and with a
+value, `x or error(...)` not evaluating the right side, function in a loop).
+
+One real bug found by the three-way check: the object register sat BETWEEN `self` and the
+arguments, so the callee received the table as its first argument ("attempt to perform
+arithmetic on a table value"). The object is now computed above the argument vector and its
+register is reused for the first argument once `self` has been copied.
+
+Green set: 11 files pass with WUA_VM=1. `tests/bench.lua` still takes the AST path as a
+whole, and the reason is worth recording: its closures capture `n` from the enclosing
+benchmark function, so the chunk needs UPVALUES -- which is the next step, and the one item
+122 / cells is about.
+

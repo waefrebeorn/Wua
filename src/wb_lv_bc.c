@@ -92,6 +92,7 @@ static void declare(bcst *s, const char *nm, int slot) {
 static int expr(bcst *s, ex *e, int dest);
 static int addkid(bcst *s, ex *fnnode);
 static void block(bcst *s, ex *b);
+static void patch_here(bcst *s, int at);
 
 static int const_int(int64_t v, int *out) { *out = (int)v; return (int64_t)*out == v; }
 
@@ -150,6 +151,16 @@ static int expr(bcst *s, ex *e, int dest) {
         if (kk < 0 && k < s->nextreg) s->nextreg = k;
         return r;
     }
+    case N_AND: case N_OR: {
+        /* short circuit: the value stays in r, the right side overwrites it only
+         * when it must be evaluated */
+        int a = (dest >= 0) ? dest : r;
+        expr(s, e->e1, a);
+        int j = emit(s, e->t == N_AND ? BC_JMPIFNOT : BC_JMPIF, a, 0, 0, 0);
+        expr(s, e->e2, a);
+        patch_here(s, j);
+        return a;
+    }
     case N_TABLE: {
         /* {v1, v2, k=v, ...}: positional items are numbered 1,2,3,... in the
          * order they appear, keyed fields never shift them (the rule the AST
@@ -178,12 +189,49 @@ static int expr(bcst *s, ex *e, int dest) {
         }
         return r;
     }
-    case N_CALL: case N_METHOD: {
+    case N_METHOD: {
+        /* o:m(args) == o.m(o, args). The parser gives us N_INDEX(obj, "m") as
+         * e1 -- not a name -- with the arguments in list[]. The method goes in r,
+         * `self` in r+1, and the arguments after it: one contiguous argument
+         * vector for BC_CALL. */
+        ex *idx = e->e1;
+        if (!idx || idx->t != N_INDEX) { bc_err(s); return r; }
+        int t0 = s->nextreg;
+        int base = r;
+        /* the argument vector must be CONTIGUOUS: fn at base, self at base+1,
+         * arguments from base+2. The object therefore lives above the argument
+         * vector (base+2 is reserved for it while it is computed) -- putting it
+         * between fn and the arguments fed `self` twice and made the callee read
+         * the table as its first argument. */
+        s->nextreg = base + 3;
+        int obj = expr(s, idx->e1, base + 2);
+        s->nextreg = base + 3;
+        if (idx->e2 && idx->e2->t == N_STR)
+            emit(s, BC_GETFIELDK, base, obj, 0,
+                 addk(s, wb_lv_strl(wb_lv_intern(s->L, idx->e2->str, idx->e2->slen), idx->e2->slen)));
+        else {
+            int kr = expr(s, idx->e2, -1);
+            emit(s, BC_GETFIELD, base, obj, kr, 0);
+        }
+        emit(s, BC_MOVE, base + 1, obj, 0, 0);
+        /* self is captured, so the object's register is free: the arguments
+         * start at base+2 and stay contiguous with fn/self */
+        s->nextreg = base + 2;
+        int nargs = 1;                                  /* self */
+        for (int i = 0; i < e->nlist; i++) {
+            int ar = newreg(s);
+            expr(s, e->list[i], ar);
+            nargs++;
+        }
+        emit(s, BC_CALL, base, nargs, 0, 0);
+        s->nextreg = t0;
+        return r;
+    }
+    case N_CALL: {
         /* callee in r, arguments in r+1.. */
         int base = r;
         int t0 = s->nextreg;
         s->nextreg = base + 1;
-        if (e->t == N_METHOD) { bc_err(s); s->nextreg = t0; return r; }
         expr(s, e->e1, base);
         int nargs = 0;
         for (int i = 0; i < e->nlist; i++) {
@@ -418,7 +466,34 @@ static void stmt(bcst *s, ex *e) {
         return;
     }
     case N_FUNCSTAT: {
-        if (e->nlist != 0) { bc_err(s); return; }   /* function t.f(): not yet */
+        if (e->nlist != 0) {
+            /* function t.f / function o:m -- set the field on the table named by
+             * e->e1, walking e->names[] for the path */
+            int t0 = s->nextreg;
+            int obj = newreg(s);
+            if (!e->e1 || e->e1->t != N_NAME) { bc_err(s); return; }
+            int oslot = find_local(s, e->e1->name);
+            if (oslot >= 0) emit(s, BC_GETLOCAL, obj, oslot, 0, 0);
+            else if (e->e1->i < 0)
+                emit(s, BC_GETGLOBAL, obj, 0, 0,
+                     addk(s, wb_lv_strl(wb_lv_intern(s->L, e->e1->name, strlen(e->e1->name)), strlen(e->e1->name))));
+            else { bc_err(s); return; }
+            for (int i = 0; i < e->nlist - 1; i++) {
+                int nx = newreg(s);
+                emit(s, BC_GETFIELDK, nx, obj, 0,
+                     addk(s, wb_lv_strl(wb_lv_intern(s->L, e->names[i], strlen(e->names[i])), strlen(e->names[i]))));
+                obj = nx;
+            }
+            int idx = addkid(s, e->e2);
+            if (!s->ok) return;
+            int fr = newreg(s);
+            emit(s, BC_CLOSURE, fr, 0, 0, idx);
+            const char *last = e->names[e->nlist - 1];
+            emit(s, BC_SETFIELDK, fr, obj, 0,
+                 addk(s, wb_lv_strl(wb_lv_intern(s->L, last, strlen(last)), strlen(last))));
+            s->nextreg = t0;
+            return;
+        }
         int idx = addkid(s, e->e2);
         if (!s->ok) return;
         int r = newreg(s);
