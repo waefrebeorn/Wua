@@ -210,3 +210,24 @@ prime suspect -- if handle lookup goes through a table, bucket layout changes it
 stale entry can be picked). That is where to look next; the 3.5x per-call memory win behind it is still
 worth having.
 
+## The 16->4 failure, localised to a single read
+
+Instrumented loadfile to print `len`, the BOM/shebang `bias` and the first bytes of every chunk it reads
+(WUA_LFDBG), then ran files.lua on both builds:
+
+    16-slot: ... len=53 bias=0 bytes=1b4c7561 ("\x1bLua" -- a real dump)      -> loadfile succeeds
+     4-slot: ... len=53 bias=0 bytes=1b4c7561  ... then len=0 bias=0 bytes=   -> error at :567
+
+The last load under the 4-slot build reads an EMPTY file. So the dump was written somewhere else and the
+path was re-created empty afterwards: `io.output(io.open(file,"wb"))` + `io.write(...)`, where the write
+did not land on the handle io.output installed.
+
+In ISOLATION the same two-block sequence (files.lua:553-559 then :562-570, including the same os.tmpname
+path, remove, re-create) passes on BOTH builds -- block2 size=53, loadfile=function. So it needs
+files.lua's earlier state: something opened during the io tests is still around and, with a different
+bucket layout, wins the "current output" lookup (or a stale handle's flush/close lands between the
+truncate and the write).
+
+That is the precise next probe: print the handle io.output stores and the handle io.write uses, for both
+builds, in the failing run.
+

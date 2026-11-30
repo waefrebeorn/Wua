@@ -1277,6 +1277,12 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
      * luaL_loadfilex reports "attempt to load a binary chunk (mode is 't')" for a
      * file that merely STARTS with 0x1B, before validating anything
      * (files.lua:609-611 writes "\27 return 10" and expects exactly that). */
+    if (getenv("WUA_LFDBG")) {
+        fprintf(stderr, "LF len=%zu bias=%d bytes=", (size_t)len, bias);
+        for (size_t i = (size_t)bias; i < (size_t)len && i < (size_t)bias + 6; i++)
+            fprintf(stderr, "%02x", (unsigned char)src[i]);
+        fprintf(stderr, "\n");
+    }
     if (len > bias && (unsigned char)src[bias] == 0x1B) {
         if (lmode && !strchr(lmode, 'b')) {
             free(src);
