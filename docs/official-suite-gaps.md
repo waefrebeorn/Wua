@@ -3274,3 +3274,33 @@ thought `f` was a GLOBAL and only the call-time env made it work. That is the ga
 
 green 18/18.
 
+## 214: hivememory embedded -- src/wb_lv_hive.h, verified on its own contract
+
+WuBuOS and wubuwizard solve the allocation-and-identity class of problem with a hive
+(stable slots + skipfield + freelist + per-tag budgets). Wua's open defects are that same
+class, so the pattern is now embedded rather than reinvented per defect:
+`src/wb_lv_hive.h` (docs/wua-hivememory.md maps each defect to a primitive).
+
+The one property everything else rests on -- "a live slot's address never moves" -- is
+tested directly in `tests/wb_lv_hive_test.c`, and the test found two real bugs in my first
+implementation before any interpreter code touched it:
+
+  * `skip[]` marks DROPPED slots, so a "first non-dropped slot" scan cannot tell a
+    never-used slot from a live one -- it handed out live memory. Measured: 75 of 100
+    slots corrupted, 50 of 50 survivors wrong. Fixed with a per-block high-water mark
+    (`nused`): fresh slots come from `nused++`, dropped slots only from the freelist.
+  * the validator treated slots beyond the high-water mark as live (`skip` is 0 there),
+    reporting a healthy hive as broken.
+
+Final run:
+
+    stable: ok (moved 0)
+    reuse: 150 emits, 50 reuses, blocks 25 -> 25 ok
+    survivors: ok (bad 0)
+    foreach: visited 100 live 100 ok
+    locate: dropped ok live ok
+    validate: ok
+
+Not wired into the evaluator yet: env scopes are step 1 of docs/wua-hivememory.md, and
+that step is gated on the 18-file green set like every other change.
+
