@@ -1252,6 +1252,7 @@ const char *wb_lv_parse_driver_n(wb_lv *L, const char *src, size_t len, pool *pl
     p_validate_gotos(&P);                    /* root-scope goto validation */
     /* CELLS: mark every declaration some nested function captures. Boxing is then
      * decided where the declaration runs, not guessed at closure creation. */
+    if (getenv("WUA_PARSEDBG")) fprintf(stderr, "PARSE ndecl=%d cdeclnode=%d nsc=%d nups=%d\n", P.ndecl, P.cdeclnode, P.nsc, P.nups);
     if (P.declnode) {
         for (int f = 0; f < P.nups; f++)
             for (int u = 0; u < P.ups[f].n; u++) {

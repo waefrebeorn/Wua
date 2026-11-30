@@ -5996,3 +5996,23 @@ Next: compare the parser's per-local bookkeeping (`scdecl` / `pdecl` / `declnode
 arrays) for the chunk WITH and WITHOUT that one closure, looking for an index that shifts when a
 capture is added.
 
+## 325: two hypotheses tested and ELIMINATED for the chunk corruption
+
+Both were plausible and both are now measured as NOT the cause; the instrumentation stays behind
+`WUA_PARSEDBG` (`PARSE ndecl=.. cdeclnode=.. nsc=.. nups=..` at end of parse).
+
+  * `declnode` is a FIXED 512-entry array (`calloc(512)`) that is never grown while `P->ndecl` keeps
+    incrementing monotonic ids, so ids past 512 lose their node silently. Measured counts: the
+    reproducer chunk has `ndecl=147`, the whole coroutine.lua has `ndecl=311` -- the limit is never
+    reached, so raising it to 8192 changed nothing (reverted).
+  * Every other parser array is a dynamic `n/c` pair (scname/scblk/scfn/scdecl, allname/allblk/allfn,
+    ups, ufline, label/goto, cname/cdep/cflag, lit) and the block stack grows; `nups=157` for the
+    whole file, far below the 255 upvalue limit that IS enforced with a proper error.
+
+What remains is that adding `D = function () return C end` in a branch that never runs changes how
+lines ~139-529 execute, and that capturing `C` does it while capturing `x` or `main` does not. The
+most likely remaining mechanism is the cell/box plan: a capture is what marks a local as a box, so
+this is the one construct in that branch that changes the CHUNK's cell layout rather than adding code.
+Next probe: print the box/cell plan (which decl ids become cells) for the chunk with and without that
+line and diff it.
+
