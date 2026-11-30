@@ -6592,3 +6592,16 @@ files.lua's first failure moves from :531 to :577 (past the BOM, shebang and bin
 
 Suite 24/24 on both paths.
 
+## 349: a binary chunk may follow a comment line -- loadfile looked for the signature at byte 0 only
+
+files.lua:572-577 writes "#this is a comment for a binary file\0\n" followed by `string.dump(...)` and
+expects loadfile to skip the comment line and then find the chunk. The signature check from item 348
+looked at byte 0, so it fell through to the lexer ("unexpected symbol near '<\27>'" at line 2).
+loadfile now records where the comment line ends (it blanks the line, keeping the newline) and looks for
+the signature just past it, passing `src + bias` to the dump loader.
+
+Measured: the comment+binary file loads and its chunk returns 20; files.lua's first failure moves from
+:577 to :594.
+
+Suite 24/24 on both paths.
+

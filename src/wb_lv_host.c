@@ -1225,16 +1225,21 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     }
     /* the shebang line is only a comment when it is the FIRST thing in the file --
      * after the BOM, if there is one (files.lua:544 writes "\xEF\xBB\xBF# ..."). */
+    size_t bias = 0;
     if (len > start && src[start] == '#') {
-        for (size_t i = start; i < len && src[i] != '\n'; i++) src[i] = ' ';
+        size_t i = start;
+        while (i < len && src[i] != '\n') src[i++] = ' ';
+        /* a BINARY chunk may follow the comment line (files.lua:572-577 writes
+         * "#this is a comment for a binary file\0\n" then a dump) */
+        if (i < len) bias = i + 1;
     }
     /* A dumped chunk is BINARY: PUC's luaL_loadfilex checks the signature before
      * lexing, and files.lua:553-558 loads `string.dump` output from a file and calls
      * it. Parsing it as text gave "unexpected symbol near '<\27>'". */
     /* 12 bytes are enough to recognise it -- the 15-byte header's last three
      * (\x04\x08\x08) are version/format fields that dump_parse validates itself. */
-    if (len >= 12 && !memcmp(src, "\x1bLuaT\x00\x19\x93\r\n\x1a\n", 12)) {
-        wb_lv_value r = load_binary_blob(L, src, len);
+    if (len >= bias + 12 && !memcmp(src + bias, "\x1bLuaT\x00\x19\x93\r\n\x1a\n", 12)) {
+        wb_lv_value r = load_binary_blob(L, src + bias, len - bias);
         free(src);
         return r;
     }
