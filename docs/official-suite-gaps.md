@@ -4010,3 +4010,40 @@ coroutine's frames can see, and a resume state that used to limp along now fails
 -- evidence that the change is not local, so it must be reverted (as it was) rather than
 shipped half-connected.
 
+## 240: positional upvalues LAND -- closure.lua :193 passes, and three bugs were behind it
+
+Attempt 8, with the pin-walk print that 239 said to start with. The trace paid for itself
+three times over:
+
+  1. `PIN up=x decl=1 env=... declsGot=-99 hit=1 bidx=-1 cm=NULL` -- the walk claimed a
+     match in a scope that had no declaration table at all. The fallback presence test
+     (`v != nil || v.as.tab == L->nil_local`) matched almost any nil-valued table, so the pin
+     landed on the WRONG scope and created a fresh box seeded from a presence marker (= nil).
+     Fix: when a declaration id is known, only a `decls` id match counts.
+  2. The per-iteration boxes seeded from `t[name]`, which holds only a presence MARKER once
+     the name is boxed -- so the second execution of `local x = i` started nil. Fix: seed
+     from the previous box's value when there is one.
+  3. `env_set` ran BEFORE the box was created, so a declaration wrote into the PREVIOUS
+     iteration's box -- the one a closure had already captured. Fix: create the box first,
+     then install the value (locals and parameters alike).
+
+Measured, exact:
+
+    closure.lua repeat-until block:  i=11 a[1]()=1 a[3]()=3 i=4   (identical to PUC)
+    closure.lua                  :193 passes, now fails at :266   (was :266 before attempt 4)
+    calls.lua                    405 -> 403
+    goto.lua                     :203 unchanged
+    green set, AST path          18/18
+    green set, WUA_VM=1          17/18 -- locals.lua now fails (see below)
+
+This is the first time the upvalue machinery has moved closure.lua past the identity block
+AND the repeat-until block at the same time. The design that got there is the one the
+reference implementations use: a positional `upbox[]` per closure, boxes allocated by the
+declaration that owns them, and writes also going through the positional slot.
+
+REGRESSION, recorded rather than hidden: `locals.lua` fails under `WUA_VM=1` at :576
+(`checktable`), which was green before this change. The AST path is 18/18 and the VM's own
+path is untouched, so the interaction is on the hybrid boundary -- most likely a closure the
+VM compiles calling a closure the AST evaluates, or the reverse, with two different notions
+of where a captured local lives. That is the next thing to isolate.
+

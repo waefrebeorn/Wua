@@ -408,6 +408,8 @@ struct wb_lv_func {
     int strip;                 /* dumped without debug info: errors read "?:-1:"
                                 * and name no variables (errors.lua:282) */
     unsigned parammask;        /* parameters that must be boxes (captured) */
+    int *pdecl;                /* declaration id per parameter (box ownership) */
+    env **upboxenv; int *upboxidx; wb_lv_value **upbox; int nupbox;
     unsigned gcgen;            /* the epoch this closure was last found live:
                                 * weak tables must be able to release a
                                 * function (gc.lua:438-443 stores __gc in a

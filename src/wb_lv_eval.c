@@ -175,6 +175,43 @@ static wb_lv_value *env_box_get(wb_lv *L, env *e, const char *name, int *out_idx
     return e->boxv[idx];
 }
 
+static wb_lv_value *env_box_new(wb_lv *L, env *e, const char *name) {
+    if (!e) return NULL;
+    if (e->nbox >= e->boxcap) {
+        int nc = e->boxcap ? e->boxcap * 2 : 4;
+        wb_lv_value **nb = (wb_lv_value **)realloc(e->boxv, (size_t)nc * sizeof(*nb));
+        if (!nb) return NULL;
+        e->boxv = nb; e->boxcap = nc;
+    }
+    if (!e->cellmap) e->cellmap = wb_lv_table_new(L, 0, 4);
+    if (!e->cellmap) return NULL;
+    wb_lv_value *b = (wb_lv_value *)WB_LV_ALLOCN(wb_lv_value, 1, L);
+    if (!b) return NULL;
+    /* seed the new box from the CURRENT value: t[name] holds only a presence
+     * marker once the name is boxed, so a second execution of the same
+     * declaration (loop body) started nil. */
+    wb_lv_value cur;
+    int prev = env_boxidx(L, e, name);
+    if (prev >= 0) cur = *e->boxv[prev];
+    else {
+        cur = wb_lv_table_get(L, e->t, wb_lv_str(name));
+        if (cur.t == WB_LV_TABLE && cur.as.tab == L->nil_local) cur = wb_lv_nil();
+    }
+    *b = cur;
+    e->boxv[e->nbox] = b;
+    wb_lv_table_set(L, e->cellmap, wb_lv_str(name), wb_lv_integer(e->nbox));
+    e->nbox++;
+    wb_lv_table_set(L, e->t, wb_lv_str(name), env_nil_marker(L));
+    if (getenv("WUA_PINDBG")) fprintf(stderr, "BOXN env=%p name=%s idx=%d box=%p\n", (void*)e, name, e->nbox-1, (void*)b);
+    return b;
+}
+
+static int fn_upval_index(wb_lv_func *fn, int decl) {
+    if (!fn || decl < 0 || !fn->updecl) return -1;
+    for (int i = 0; i < fn->nup; i++) if (fn->updecl[i] == decl) return i;
+    return -1;
+}
+
 static void env_set(wb_lv *L, env *e, const char *name, wb_lv_value v) { if (L->prof_on) L->prof.envs++;
     if (!e) return;
     {
@@ -1279,7 +1316,15 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
     case N_INT: return wb_lv_integer(e->i);
     case N_NUM: return wb_lv_number(e->num);
     case N_STR: return wb_lv_strl(e->str, e->slen);
-    case N_NAME: return env_get(L, en, e->name);
+    case N_NAME: {
+        wb_lv_func *cf = L->cur_fn;
+        if (cf && cf->upbox && e->i >= 0) {
+            int ui = fn_upval_index(cf, (int)e->i);
+            if (getenv("WUA_PINDBG") && ui >= 0) fprintf(stderr, "READN %s decl=%d ui=%d pin=%p valt=%d\n", e->name, (int)e->i, ui, (void*)(cf->upbox?cf->upbox[ui]:NULL), (cf->upbox&&cf->upbox[ui])?cf->upbox[ui]->t:-1);
+            if (ui >= 0 && cf->upbox[ui]) return *cf->upbox[ui];
+        }
+        return env_get(L, en, e->name);
+    }
     case N_PAREN: {
         /* parenthesised: exactly one value */
         if (e->e1 && (e->e1->t == N_CALL || e->e1->t == N_METHOD || e->e1->t == N_VARARG)) {
@@ -1464,6 +1509,42 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
         fn->chunkroot = L->pool;   /* one identity space per chunk */
         fn->nparams = e->nlist;
         fn->parammask = (unsigned)e->pmask;
+        fn->pdecl = e->pdecl;
+        if (fn->nup > 0 && e->upname) {
+            fn->upboxenv = (env **)WB_LV_ALLOCN(env *, (size_t)fn->nup, L);
+            fn->upboxidx = (int *)WB_LV_ALLOCN(int, (size_t)fn->nup, L);
+            fn->upbox = (wb_lv_value **)WB_LV_ALLOCN(wb_lv_value *, (size_t)fn->nup, L);
+            fn->nupbox = fn->upbox ? fn->nup : 0;
+            for (int ui = 0; fn->upbox && ui < fn->nup; ui++) {
+                const char *un = e->upname[ui];
+                if (!un || !strcmp(un, "_ENV")) continue;
+                int decl = e->updecl ? e->updecl[ui] : -1;
+                for (env *c2 = en; c2; c2 = c2->parent) {
+                    int hit = 0;
+                    if (decl >= 0 && c2->decls) {
+                        wb_lv_value d2 = wb_lv_table_get(L, c2->decls, wb_lv_str(un));
+                        hit = (d2.t == WB_LV_INT && (int)d2.as.i == decl);
+                    } else if (decl < 0) {
+                        int bi2 = env_boxidx(L, c2, un);
+                        wb_lv_value v2 = wb_lv_table_get(L, c2->t, wb_lv_str(un));
+                        hit = (bi2 >= 0) || v2.t != WB_LV_NIL;
+                    }
+                    /* decl >= 0 and no decls entry: NOT this scope. The old
+                     * fallback tested the presence marker and matched almost any
+                     * nil-valued table, so the pin landed on the wrong ev. */
+                    int bidx2 = env_boxidx(L, c2, un);
+                    if (getenv("WUA_PINDBG")) {
+                        wb_lv_value d3 = c2->decls ? wb_lv_table_get(L, c2->decls, wb_lv_str(un)) : wb_lv_nil();
+                        fprintf(stderr, "PIN up=%s decl=%d env=%p declsGot=%d hit=%d bidx=%d cm=%p\n",
+                                un, decl, (void*)c2, (d3.t==WB_LV_INT)?(int)d3.as.i:-99, hit, bidx2, (void*)c2->cellmap);
+                    }
+                    if (!hit) continue;
+                    wb_lv_value *bx2 = (bidx2 >= 0) ? c2->boxv[bidx2] : env_box_get(L, c2, un, &bidx2);
+                    if (bx2) { fn->upboxenv[ui] = c2; fn->upboxidx[ui] = bidx2; fn->upbox[ui] = bx2; }
+                    break;
+                }
+            }
+        }
         fn->params = e->names;
         fn->varargs = NULL; fn->nvarargs = 0;
         fn->bc = NULL;
@@ -1677,13 +1758,13 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
           }
           wb_lv_table_set(L, e->t, wb_lv_str("_ENV"), gv);
           e->envtbl = (gv.t == WB_LV_TABLE) ? gv.as.tab : NULL; }
-        for (int i = 0; i < fn->nparams; i++)
-            env_set(L, e, fn->params[i], (i < nargs) ? args[i] : wb_lv_nil());
         /* a captured PARAMETER needs a box too, created at install time so the
          * closure and the frame share it (closure.lua's f(x)) */
-        if (fn->parammask)
-            for (int i = 0; i < fn->nparams && i < 32; i++)
-                if (fn->parammask & (1u << i)) env_box_get(L, e, fn->params[i], NULL);
+        for (int i = 0; i < fn->nparams; i++) {
+            if (fn->pdecl) note_decl(L, e, fn->params[i], fn->pdecl[i]);
+            if (i < 32 && (fn->parammask & (1u << i))) env_box_new(L, e, fn->params[i]);
+            env_set(L, e, fn->params[i], (i < nargs) ? args[i] : wb_lv_nil());
+        }
 
         /* varargs: everything past the named parameters */
         int nva = (nargs > fn->nparams) ? nargs - fn->nparams : 0;
@@ -2011,9 +2092,9 @@ end" -> 3) */
         int nn = e->nlist;
         if (nvals == 0) {
             for (int i = 0; i < nn; i++) {
+                if (e->op & 2) env_box_new(L, en, e->names[i]);
                 env_set(L, en, e->names[i], wb_lv_nil());
                 if (e->updecl) note_decl(L, en, e->names[i], e->updecl[i]);
-                if (e->op & 2) env_box_get(L, en, e->names[i], NULL);
             }
             L->curline = save;
             return wb_lv_nil();
@@ -2048,9 +2129,11 @@ end" -> 3) */
             }
         for (int i = 0; i < nn; i++) {
             wb_lv_value lv = (i < nt) ? tmp[i] : wb_lv_nil();
+            /* box FIRST: env_set has to land in the NEW box, or the previous
+             * iteration's box (already captured by a closure) is overwritten. */
+            if (e->op & 2) env_box_new(L, en, e->names[i]);
             env_set(L, en, e->names[i], lv);
             if (e->updecl) note_decl(L, en, e->names[i], e->updecl[i]);
-            if (e->op & 2) env_box_get(L, en, e->names[i], NULL);
             if (attrs && (attrs[i] & 1) && en->consts)
                 wb_lv_table_set(L, en->consts, wb_lv_str(e->names[i]), wb_lv_bool(1));
             if (attrs && (attrs[i] & 2)) {
@@ -2116,7 +2199,15 @@ end" -> 3) */
                 wb_lv_setindex(L, objs[i], keys[i], v);
                 L->pending_name = sn; L->pending_what = sw;
             }
-            else env_assign(L, en, e->list[i]->name, v);
+            else {
+                /* POSITIONAL write: a closure's upvalue is its pinned box, not
+                 * whatever the scope chain happens to resolve the name to. */
+                wb_lv_func *cf = L->cur_fn;
+                int ui = (cf && cf->upbox && e->list[i] && e->list[i]->i >= 0)
+                             ? fn_upval_index(cf, (int)e->list[i]->i) : -1;
+                if (ui >= 0 && cf->upbox[ui]) *cf->upbox[ui] = v;
+                else env_assign(L, en, e->list[i]->name, v);
+            }
             if (L->has_err) break;
         }
         L->curline = save;
