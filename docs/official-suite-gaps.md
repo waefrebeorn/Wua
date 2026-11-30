@@ -5211,3 +5211,19 @@ every length 50..70 in all three shapes: identical except one row -- a 45-charac
 `errors.lua` now gets past :384; the next assertion is further down the file.
 Suite: AST 21/21, `WUA_VM=1` 21/21.
 
+## 292: a bad generic-for iterator is attributed to the explist line and named
+
+`errors.lua:404` loads `"\n\n for k,v in \n 3 \n do \n print(k) \n end"` and expects the message to
+carry line 4. Wua reported line 3 (the `for` keyword) and no name. Measured against the reference:
+
+    reference  [string "..."]:4: attempt to call a number value (for iterator 'for iterator')
+    Wua (now)  [string "..."]:4: attempt to call a number value (for iterator 'for iterator')
+
+The iterator call now sets `L->curline` to the LAST explist expression's line and carries
+`pending_name`/`pending_what` = "for iterator" for the duration of the call (restored after), which is
+the same shape the existing name-reporting path already used for globals. Identical on the AST and
+`WUA_VM=1`.
+
+`errors.lua` now gets past :399; the next assertion is further down.
+Suite: AST 21/21, `WUA_VM=1` 21/21.
+

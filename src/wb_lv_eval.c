@@ -2596,9 +2596,18 @@ wb_lv_value r = exec(L, e->e2, en, &wr);
             }
             env_push_close(L, ls, out[3]);
         }
+        /* PUC attributes a bad iterator to the line of the EXPLIST, not the `for`
+         * keyword, and names it: "attempt to call a number value (for iterator
+         * 'for iterator')" (errors.lua:404 loads `for k,v in \n 3 \n do ...`). */
+        const char *sav_pn = L->pending_name, *sav_pw = L->pending_what;
+        int itline = (nv > 0 && e->list[nv - 1]) ? e->list[nv - 1]->line : e->line;
         while (!L->has_err) {
             wb_lv_value args[2]; args[0] = s; args[1] = ctrl;
-            wb_lv_value *res = NULL; int nr = wb_lv_call_value(L, f, args, 2, &res);
+            wb_lv_value *res = NULL;
+            L->curline = itline;
+            L->pending_name = "for iterator"; L->pending_what = "for iterator";
+            int nr = wb_lv_call_value(L, f, args, 2, &res);
+            L->pending_name = sav_pn; L->pending_what = sav_pw;
             if (L->has_err) break;
             if (nr == 0 || res[0].t == WB_LV_NIL) break;
             ctrl = res[0];
