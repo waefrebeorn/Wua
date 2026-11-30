@@ -116,6 +116,29 @@ static void scope_push(parser *P, const char *nm) {
         if (!nn || !nb || !nf || !nd) return;
         P->scname = nn; P->scblk = nb; P->scfn = nf; P->scdecl = nd; P->csc = nc;
     }
+    /* PUC's MAXVARS: at most 200 active locals per function (errors.lua:690-696
+     * declares 302 and requires "too many local variables" plus the line). */
+    {
+        /* Count only locals whose block is still OPEN: the scope list is not
+         * rewound at every block end, so a long chunk full of `do ... end` blocks
+         * accumulated hundreds of dead entries and a legal 1100-line chunk failed
+         * (locals.lua:1122). PUC limits ACTIVE locals. */
+        int live = 0;
+        for (int i = 0; i < P->nsc; i++) {
+            if (P->scfn[i] != P->fnid) continue;
+            int open = 0;
+            for (int k = 0; k < P->nblkstk; k++) if (P->blkstk[k] == P->scblk[i]) { open = 1; break; }
+            if (open) live++;
+        }
+        if (live >= 200) {
+            char m[128];
+            snprintf(m, sizeof m, "too many local variables (limit is 200) in function at line %d",
+                     (P->fnid < P->cufline && P->ufline[P->fnid] > 0) ? P->ufline[P->fnid]
+                                                                     : P->cur.line);
+            perr_here(P, m);
+            return;
+        }
+    }
     P->scname[P->nsc] = nm; P->scblk[P->nsc] = cur_blk(P); P->scfn[P->nsc] = P->fnid;
     P->scdecl[P->nsc] = P->ndecl++;         /* the cell identity of this local */
     P->nsc++;
@@ -497,6 +520,15 @@ static void up_add(parser *P, int f, const char *nm, int decl) {
     if (f < 0 || f >= P->nups) return;
     struct uplist *u = &P->ups[f];
     for (int i = 0; i < u->n; i++) if (!strcmp(u->names[i], nm)) return;
+    /* PUC's MAXUPVAL: a function may capture at most 255 upvalues
+     * (errors.lua:667-687 builds 256 and requires "too many upvalues"). */
+    if (u->n >= 255) {
+        char m[128];
+        snprintf(m, sizeof m, "too many upvalues (limit is 255) in function at line %d",
+                 (f < P->cufline && P->ufline[f] > 0) ? P->ufline[f] : P->cur.line);
+        perr_here(P, m);
+        return;
+    }
     if (u->n >= u->cap) {
         int nc = u->cap ? u->cap * 2 : 4;
         const char **nv = (const char **)realloc(u->names, (size_t)nc * sizeof(*nv));
@@ -530,6 +562,14 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method) {
         if (nv) { P->ups = nv; memset(P->ups + P->cups, 0, (size_t)(nc - P->cups) * sizeof(*nv)); P->cups = nc; }
     }
     int myfn = P->nups < P->cups ? P->nups++ : -1;
+    if (myfn >= 0) {                      /* remember where this function starts */
+        if (myfn >= P->cufline) {
+            int nc = P->cufline ? P->cufline * 2 : 8;
+            int *nl2 = (int *)realloc(P->ufline, (size_t)nc * sizeof(*nl2));
+            if (nl2) { P->ufline = nl2; P->cufline = nc; }
+        }
+        if (myfn < P->cufline) P->ufline[myfn] = line;
+    }
     int save_fnid = P->fnid;
     if (myfn >= 0) P->fnid = myfn;
     expect(P, '(', "'(' expected");

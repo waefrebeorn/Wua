@@ -5375,3 +5375,20 @@ parsed. The suite only searches for "too many registers", so this is a known, re
 not parity.
 Suite: AST 21/21, `WUA_VM=1` 21/21.
 
+## 301: the 255-upvalue and 200-local limits, with the wording the suite greps for
+
+errors.lua:667-696 builds a function capturing 256 upvalues and another declaring 302 locals, and
+requires the load errors to contain "too many upvalues"/"line 5" and "too many local
+variables"/"line 2".
+
+Added: `up_add` refuses the 256th capture, the scoped-local registration refuses the 201st live local,
+and both messages now carry PUC's parentheticals plus the enclosing function's line
+(`... (limit is 255) in function at line 5 ...`), tracked in a new `ufline` array filled by
+`parse_funcbody`.
+
+Measured -- and the first version was WRONG: counting every scope-list entry rejected locals.lua:1122,
+a legal 1100-line chunk. The scope list is not rewound at every block end, so dead entries accumulate;
+PUC limits ACTIVE locals. The count now only considers entries whose block is still open (measured:
+locals.lua green again, the 302-local probe still fails).
+Suite: AST 21/21, `WUA_VM=1` 21/21.
+

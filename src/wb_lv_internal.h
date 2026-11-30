@@ -337,6 +337,7 @@ typedef struct {
     const char **allname; int *allblk; int *allfn; int nall, call;  /* every local, ever */
     int fnid;                        /* which function we are parsing        */
     struct uplist { const char **names; int *decl; int n, cap; } *ups; int nups, cups;
+    int *ufline; int cufline;       /* each function's declaration line, for limit errors */
     const char **scname; int *scblk; int *scfn; int *scdecl; int nsc, csc;  /* scoped locals */
     int ndecl;                       /* unique id per local declaration      */
     ex **declnode; int cdeclnode;     /* id -> declaring node (item 122)      */
