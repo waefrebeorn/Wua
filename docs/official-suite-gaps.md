@@ -5772,3 +5772,28 @@ owns a coroutine.
 Everything else in that block matches the reference exactly (f() 21, x()() 32, x() == f true, then
 43 and 53), so only the collection assertion fails.
 
+## 317: root cause -- a C function has no GC identity, so a weak-table entry holding one never dies
+
+Item 316 measured that a `coroutine.wrap` handle survives in a `__mode="kv"` table. The mechanism is
+narrower and more general than coroutines:
+
+    value in a weak table        Wua      reference
+    Lua closure                  cleared  cleared
+    coroutine.create handle      cleared  cleared
+    coroutine.wrap result        ALIVE    cleared
+    (a global like print)        ALIVE    ALIVE      <- both, and correctly: _G still holds it
+
+`gc_dead_this_cycle` (wb_lv_eval.c:2997) classifies only `WB_LV_TABLE` and `WB_LV_FUNCTION` as
+collectable. A C function is an IMMEDIATE value -- `{ f, ud }` inside the tagged union, with no heap
+object -- so it can never be "dead", and `cfn_wrap` returns exactly such a value. The entry is
+therefore immortal by construction, not because anything marks the coroutine.
+
+Severity, measured rather than assumed: NOT a leak of scale (20,000 wraps cost 1 KB) and NOT a
+use-after-free (a wrap keeps resuming correctly across two full collections: 1, 2, 3). It is a
+weak-table semantic gap.
+
+The honest fix is architectural: give C functions heap identity, or give `wb_lv_func` a native body
+(`wb_lv_cfunc nat; void *nat_ud;`) so `coroutine.wrap` returns a real closure the collector can
+release -- the latter is a few lines in the struct plus handling in `wb_lv_call_lua`, `type()`,
+`getinfo` and the mark phase, and it also makes every function-valued weak cache behave like PUC.
+
