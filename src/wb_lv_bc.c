@@ -77,6 +77,14 @@ static int emit(bcst *s, int op, int a, int b, int c, int bx) {
         if (p->ncode) memcpy(nn, p->code, (size_t)p->ncode * sizeof(bc_ins));
         p->code = nn; p->ccode = nc;
     }
+    switch (op) {
+    case BC_CALL: case BC_CALLALL: case BC_CALLVAR: case BC_RETVAR:
+    case BC_NEWTABLE: case BC_CLOSURE: case BC_SETLIST: case BC_VARARGS:
+    case BC_CONCAT: case BC_NEWCELL:
+        p->may_alloc = 1;
+        break;
+    default: break;
+    }
     if (op == BC_SETTOP) {
         /* A SETTOP must only clear what this frame could have left dirty. Every
          * emission site gets the bound here, so a body that wrote nothing clears
@@ -1529,6 +1537,15 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
     /* Clear only what this proto can address. memset over the whole 256-register
      * frame is 4 KB + 2 KB of stores on EVERY call -- on a 1M-call benchmark that
      * is 6 GB of stores, and it showed up as most of the remaining gap. */
+    if (!p->may_alloc) {
+        /* Nothing in this frame can allocate, so no collection can run inside it:
+         * the register window needs no clearing and no root entry. The parameters
+         * are copied below, and a missing argument is written as nil. */
+        for (int i = 0; i < p->nparams && i < nargs; i++) R[i] = args[i];
+        for (int i = nargs; i < p->nparams; i++) R[i] = wb_lv_nil();
+        root.n = nregs_live;
+        goto BODY;
+    }
     if (p->isvararg) {
         /* varargs live in the reserved top registers, so they must be cleared
          * AND rooted (the GC walks R[0..root.n)). More than BC_VARMAX values is
@@ -1553,6 +1570,7 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
             fprintf(stderr, "ENTER %s nargs=%d p0.i=%lld p0.t=%d\n", p->name ? p->name : "?",
                     nargs, (long long)R[0].as.i, (int)R[0].t);
     }
+BODY:
     bc_ins *code = p->code;
     bc_ins *I = NULL;
     int pc = 0;

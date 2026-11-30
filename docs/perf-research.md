@@ -652,3 +652,20 @@ Bug worth recording: the first version passed the immediate as `bx` instead of `
 instruction whose operand should be `c` was the tell; a disassembler that prints both fields caught it,
 a runtime test alone would have said "infinite loop, cause unknown".
 
+## SHIPPED: a frames that cannot allocate needs no root and no window clear
+
+`bc_run_body` cleared the register window (memset of maxregs x 32 bytes) and published a GC root on EVERY
+call. A proto that contains no call, table constructor, closure, concat or cell cannot allocate, so no
+collection can run inside it: those two steps are dead work there. The compiler now sets `p->may_alloc` at
+every allocating opcode and the prologue skips the clear and the root for the rest.
+
+    call0  0.093 -> 0.085 us/op        (PUC 0.017)
+    call1  0.090 -> 0.085
+    call2  0.095 -> 0.086
+
+Benchmarks (best of 3): binarytrees 12 0.33 s (PUC 0.30), spectralnorm 300 0.61 s (PUC 0.10) -- down from
+0.66 -- fannkuchredux 9 0.58 s, nbody 0.12 s. Suite 25/25 both executors.
+
+Safety: the guard is exact. A call is the only way this frame can trigger a collection (calls are exactly
+what sets `may_alloc`), and the parameters are still written explicitly, with a missing argument as nil.
+

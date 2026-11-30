@@ -103,6 +103,9 @@ typedef struct bc_proto {
     int       nparams;
     int       maxregs;
     int       isvararg;           /* the proto takes `...` */
+    int       may_alloc;          /* can this proto allocate (call/newtable/closure)?
+                                   * If not, no GC can run inside the frame, so the
+                                   * register window needs neither clearing nor rooting. */
     /* register -> local name, so an error can say `(local 't')` the way the AST
      * does: wb_lv_index names the variable from pending_name. */
     const char **rname; int nrname;
