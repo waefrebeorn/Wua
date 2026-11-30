@@ -6692,3 +6692,24 @@ form because files.lua matches it with `string.find(..., true)`.
 files.lua's first failure moves from :784 to the os.time validation block (an assert inside the
 `checkerr` helper; measured message: "field 'year' is out-of-bound"). Suite 24/24 on both paths.
 
+## 355: os.time was a stub -- no date tables, and the bound check overflowed
+
+`o_time` returned `time(NULL)` for every call, so `os.time{year=...}` ignored its argument entirely and
+none of files.lua:821-830's refusals could happen. It now fills a `struct tm` from the table with PUC's
+defaults (year/month/day required, hour 12, min/sec 0, isdst -1) and its three diagnostics:
+
+    field '<f>' is not an integer      (a string, or a float with a fraction)
+    field '<f>' missing in date table  (year/month/day absent)
+    field '<f>' is out-of-bound        (outside INT_MIN+delta .. INT_MAX+delta)
+    bad argument #1 to 'os.time' (table expected)
+
+The delta matters: year's bound is INT_MIN+1900..INT_MAX+1900 and is checked on the RAW value, so
+`year = -(1<<31) + 1899` is out-of-bound even though it fits an int.
+
+One bug of my own, caught by measuring instead of assuming: the bound was written as
+`(double)(2147483647 + delta)`, which computes the sum in INT -- for delta 1900 it wrapped negative and
+EVERY date table became "out-of-bound". Written in double (`2147483647.0 + (double)delta`) it is right.
+
+Measured: os.time(os.date("*t", t)) == t for t in {0, 1, 1000, 0x7fffffff, 0x80000000}, identical to the
+reference. files.lua's first failure moves from :797 to :933. Suite 24/24 on both paths.
+

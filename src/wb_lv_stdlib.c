@@ -853,9 +853,71 @@ void wb_lv_register_math(wb_lv *L) { cfname_prefix = "math.";
 
 /* ------------------------------------------------------------------ os */
 
+/* One field of an os.time date table, with PUC's three diagnostics. Returns 0 when
+ * the field is absent (which is legal for hour/min/sec/isdst), -1 on error raised. */
+static int time_field2(wb_lv *L, wb_lv_table *t, const char *name, int need, int delta, int *out) {
+    wb_lv_value v = wb_lv_table_get(L, t, wb_lv_str(name));
+    if (v.t == WB_LV_NIL) {
+        if (need) {
+            wb_lv_error(L, "field '%s' missing in date table", name);
+            return -1;
+        }
+        return 0;
+    }
+    double d;
+    if (v.t == WB_LV_INT) d = (double)v.as.i;
+    else if (v.t == WB_LV_NUM) d = v.as.n;
+    else { wb_lv_error(L, "field '%s' is not an integer", name); return -1; }
+    if (d != (double)(int64_t)d) { wb_lv_error(L, "field '%s' is not an integer", name); return -1; }
+    /* PUC's bound is INT_MIN+delta .. INT_MAX+delta, checked on the RAW value before
+     * subtracting the delta: a year of INT_MIN+1899 is therefore out-of-bound even
+     * though it fits an int (files.lua:827-830). */
+    /* 2147483647 + delta must be computed in DOUBLE: as an int it overflows for
+     * delta = 1900 and wrapped negative, so every year was "out-of-bound". */
+    if (!((d >= 0) ? (d <= 2147483647.0 + (double)delta)
+                   : (d >= -2147483648.0 + (double)delta))) {
+        wb_lv_error(L, "field '%s' is out-of-bound", name);
+        return -1;
+    }
+    *out = (int)(d - (double)delta);
+    return 1;
+}
+static int time_field(wb_lv *L, wb_lv_table *t, const char *name, int need, int *out) {
+    return time_field2(L, t, name, need, 0, out);
+}
+
 static wb_lv_value o_time(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)a; (void)n; (void)ud;
-    return wb_lv_integer((int64_t)time(NULL));
+    (void)ud;
+    if (n < 1 || a[0].t == WB_LV_NIL) return wb_lv_integer((int64_t)time(NULL));
+    if (a[0].t != WB_LV_TABLE) {
+        wb_lv_error(L, "bad argument #1 to 'os.time' (table expected)");
+        return wb_lv_nil();
+    }
+    /* PUC fills a struct tm from the table: year/month/day REQUIRED, hour 12,
+     * min/sec 0, isdst -1 unless given (files.lua:821-830 checks each refusal). */
+    struct tm ts;
+    memset(&ts, 0, sizeof ts);
+    int y = 0, mo = 0, d = 0, h = 12, mi = 0, se = 0, isdst = -1;
+    if (time_field2(L, a[0].as.tab, "year", 1, 1900, &y) < 0) return wb_lv_nil();
+    if (time_field2(L, a[0].as.tab, "month", 1, 1, &mo) < 0) return wb_lv_nil();
+    if (time_field(L, a[0].as.tab, "day", 1, &d) < 0) return wb_lv_nil();
+    if (time_field(L, a[0].as.tab, "hour", 0, &h) < 0) return wb_lv_nil();
+    if (time_field(L, a[0].as.tab, "min", 0, &mi) < 0) return wb_lv_nil();
+    if (time_field(L, a[0].as.tab, "sec", 0, &se) < 0) return wb_lv_nil();
+    {
+        wb_lv_value b = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("isdst"));
+        if (b.t == WB_LV_BOOL) isdst = b.as.b ? 1 : 0;
+        else if (b.t != WB_LV_NIL) {
+            int iv = 0;
+            if (time_field(L, a[0].as.tab, "isdst", 0, &iv) < 0) return wb_lv_nil();
+            isdst = iv;
+        }
+    }
+    ts.tm_year = y; ts.tm_mon = mo; ts.tm_mday = d;
+    ts.tm_hour = h; ts.tm_min = mi; ts.tm_sec = se; ts.tm_isdst = isdst;
+    time_t t = mktime(&ts);
+    if (t == (time_t)(-1)) return wb_lv_nil();
+    return wb_lv_integer((int64_t)t);
 }
 static wb_lv_value o_clock(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)a; (void)n; (void)ud;
