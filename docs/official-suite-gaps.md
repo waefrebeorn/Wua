@@ -4211,3 +4211,36 @@ Green set: 19/19 of the tracked files on the AST path, now including closure.lua
 makes 20 of the 33 files in the corpus directory pass. `WUA_VM=1`: 18/19, locals.lua :576
 still the one GC-timing divergence (item 245).
 
+## 247: FOUND -- the parser gave the first closure the CHUNK's function index
+
+`note_name` records an upvalue into every function strictly inside its owner:
+`for (f = owner+1; f <= fnid; f++) up_add(...)`. Function indices come from
+`int myfn = P->nups < P->cups ? P->nups++ : -1;`, with `P->nups` starting at 0 -- so the
+FIRST function parsed got index 0, which is the CHUNK's own id. For any closure created
+directly in the chunk, `owner+1 .. fnid` was `1 .. 0`: empty. Every such closure got
+`nup = 0`.
+
+Consequences that all looked like separate bugs:
+
+  * `debug.getupvalue(f, 1)` returned nil for an ordinary closure that plainly captures a
+    local -- the engine believed it had no upvalues;
+  * therefore `debug.setupvalue` had no slot to write (calls.lua:399), and the box-pinning
+    code in N_FUNC never ran (`nup == 0`), so `fn->upbox` stayed NULL;
+  * `debug.upvalueid` fell back to the (scope, name) key, which is why closure.lua's identity
+    tests passed anyway -- the fallback happened to be right, and the box path was dead code.
+
+Fix: reserve slot 0 for the chunk (`P.nups = 1`, array allocated at parse start).
+
+Measured after the fix:
+
+    orig   a   42           debug.getupvalue(f,1) now reports the name AND the value
+    nup1   a   42           a dumped+loaded closure keeps its upvalue NAMES
+    setup1 a   hi           debug.setupvalue returns the name and the write lands
+
+Green set: 20/20 on the AST path (closure, goto, constructs included), 19/20 with WUA_VM=1
+(locals.lua :576, the GC-timing divergence of item 245). No regressions.
+
+Still open on calls.lua: after `load(string.dump(f), "", "b", nil)` the loaded closure's
+upvalues must be NIL except the first (_ENV); ours restores the captured values (x() == 20
+where PUC gives nil), which is what :399 asserts. That is the next concrete step.
+

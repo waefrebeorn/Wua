@@ -1127,6 +1127,13 @@ const char *wb_lv_parse_driver_n(wb_lv *L, const char *src, size_t len, pool *pl
     memset(&P, 0, sizeof P);
     P.src = src; P.len = len; P.line = 1; P.L = L; P.pl = pl; P.p = 0;
     wb_lv_next_tok(&P);
+    /* Slot 0 belongs to the CHUNK. Without reserving it the first function to be
+     * parsed got index 0 -- the chunk's own id -- so note_name's "add to every
+     * function inside the owner" loop (owner+1 .. fnid) added nothing, and EVERY
+     * closure ended up with nup = 0: debug.getupvalue and the cell pinning had
+     * nothing to look at. */
+    { int nc0 = 8; P.cups = nc0; P.nups = 1;
+      P.ups = (struct uplist *)calloc((size_t)nc0, sizeof(*P.ups)); }
     P.declnode = (ex **)calloc(512, sizeof(ex *));
     P.cdeclnode = P.declnode ? 512 : 0;
     int m = 0;

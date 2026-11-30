@@ -2178,10 +2178,17 @@ static wb_lv_value d_getupvalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (n < 2 || a[0].t != WB_LV_FUNCTION || !a[0].as.fn) return wb_lv_nil();
     wb_lv_func *fn = a[0].as.fn;
     int idx = (int)wb_lv_tointeger(a[1], NULL);
+    if (getenv("WUA_UPDBG")) fprintf(stderr, "GETUPV idx=%d nup=%d upname=%s upbox=%p nupbox=%d\n", idx, fn->nup, (fn->upname&&fn->upname[0])?fn->upname[0]:"-", (void*)fn->upbox, fn->nupbox);
     if (idx < 1 || idx > fn->nup) return wb_lv_nil();
     wb_lv_value out[2];
     out[0] = wb_lv_str(fn->upname[idx - 1]);
-    out[1] = upvalue_value(L, fn, fn->upname[idx - 1]);
+    /* a captured declaration lives in a BOX; the scope table only keeps a
+     * presence marker there, so the name-based lookup returned nil
+     * (calls.lua:395 read the upvalue of a dumped closure). */
+    if (fn->upbox && fn->nupbox >= idx && fn->upbox[idx - 1])
+        out[1] = *fn->upbox[idx - 1];
+    else
+        out[1] = upvalue_value(L, fn, fn->upname[idx - 1]);
     return wb_lv_multi_value(L, out, 2);
 }
 
@@ -2200,6 +2207,14 @@ static wb_lv_value d_setupvalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         return wb_lv_multi_value(L, out, 2);
     }
     const char *nm = fn->upname[idx - 1];
+    /* a CAPTURED declaration is a box: writing the scope table would land on the
+     * presence marker while reads go through the box, so the write vanished
+     * (calls.lua:401 setupvalue left x() nil). */
+    if (fn->upbox && fn->nupbox >= idx && fn->upbox[idx - 1]) {
+        *fn->upbox[idx - 1] = a[2];
+        wb_lv_value out[2]; out[0] = wb_lv_str(nm); out[1] = a[2];
+        return wb_lv_multi_value(L, out, 2);
+    }
     if (!strcmp(nm, "_ENV")) {
         if (fn->defining) wb_lv_table_set(L, fn->defining->t, wb_lv_str("_ENV"), a[2]);
     } else {
