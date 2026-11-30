@@ -3052,3 +3052,31 @@ Measured: locals.lua inside a coroutine (the wrapper that reproduced it) goes
 This also explains why the same file never crashed as a normal run: no fiber, no shared
 array, no stale record.
 
+## 205: map of what is left -- six files, two structural gaps, two features
+
+Measured stop for every failing file after item 204, and what each one actually needs:
+
+    errors.lua:30    arena exhaustion. Instrumented: the 1000-statement chunk
+                     ("aaa = x1; ... aaa = x1000; aaa = bbb + 1") is loaded and run and
+                     the failure is "not enough memory", not a wrong message -- the
+                     message suite itself has 0 mismatches. Same root as gc.lua:463.
+    gc.lua:463       collectgarbage("count") needs allocated-minus-reclaimed (item 202).
+    files.lua:443    io.lines' close value must be reachable through debug.getlocal.
+    db.lua:25        per-instruction line events (item 185).
+    calls.lua:405    real upvalue cells (item 122).
+    closure.lua:266  real upvalue cells.
+    coroutine.lua:218 real upvalue cells (a <close> handler writes an upvalue and the
+                     write is lost).
+    goto.lua:203     real upvalue cells.
+    cstack.lua:108   nesting depth in the close cascade (item 194-195): our unwinding is
+                     flat, PUC's runs through the C stack.
+
+Three of those six files are one item (upvalue cells) and two more are another (arena
+reclamation). Neither is a patch: upvalues are resolved by name through the scope chain,
+so cells mean changing how a variable is addressed; and the arena never returns memory, so
+"reclaimed" has no meaning until something frees.
+
+What is NOT a gap, measured today: big.lua (passes), heavy.lua and verybig.lua (pass),
+nested coroutines, coroutine.wrap inside a coroutine, yielding from a <close>, close from
+inside a coroutine, and the 18 green files.
+
