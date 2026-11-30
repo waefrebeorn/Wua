@@ -1110,6 +1110,10 @@ static void fire_line_hook(wb_lv *L, int line) {
 void wb_lv_fire_line_hook(wb_lv *L, int line) { fire_line_hook(L, line); }
 int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_lv_value **out) {
     *out = NULL;
+    /* debug.sethook(f, "c"): a CALL event for every function, Lua or C. It had no caller
+     * at all, so "c" was silently a no-op; coroutine.lua:351 expects the call of the body
+     * and of coroutine.yield (a C function) in its 6-event trace. */
+    fire_hook(L, 1, NULL);
     if (fn.t == WB_LV_CFUNCTION) {
         wb_lv_value save_cf = L->cur_cf;   /* error messages name the C function */
         L->cur_cf = fn;

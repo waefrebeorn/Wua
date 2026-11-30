@@ -5734,3 +5734,20 @@ both the C-call site in `wb_lv_call_value` and the Lua-function entry in each ex
 
 Suite unaffected: 23/23 on both paths.
 
+## 315: "call" hook events fire now (first five events match); the rest are extra
+
+`fire_hook(L, 1, ...)` had no caller at all, so `debug.sethook(f, "c")` was silently a no-op on both
+paths. It is now raised from `wb_lv_call_value`, which covers a Lua body entry and a C function alike
+(the reference's two `call` events in coroutine.lua:351 are exactly those).
+
+    reference  n=6   call,line,call,return,line,return
+    Wua        n=16  call,line,call,return,line,call,return,line,line,return,return,line,call,return,line,line,call
+
+The first five agree. The sixth must be the body's `return`, where Wua emits another `call`: our
+call/return events are not paired per frame, so internal calls (metamethod lookups, the hook's own
+plumbing) add events the reference never reports. Getting this exact needs the event raised at frame
+PUSH and POP in each executor rather than at the single `wb_lv_call_value` entry.
+
+Suite unaffected by the new events: 23/23 on both paths, and events.lua (which exercises the hook
+machinery hardest) passes.
+
