@@ -7111,3 +7111,26 @@ duplicate-evaluation bug in the assignment path, not line attribution, and it is
 
 Suite 25/25 on both executors with the change in place.
 
+## 371: a chunk never reports its end line -- db.lua's "large gaps" section now passes
+
+A chunk whose source ends with a newline (or a whitespace-only line) fired ONE EXTRA event at the
+phantom line after the last statement:
+
+    local b={10}\na=b[1]+b[1]\nb=4\n      wua 4,1,3,4,3,4,5,6      ref 4,1,3,4,3,4,5
+
+The implicit-return event (item 321) used `fn->endline`, which for a CHUNK is the line the source ends
+on -- the reference's main chunk never reports that. It is now skipped when `fn->chunkroot` is set.
+
+Result: db.lua's "large gaps in source" block -- the case that had blocked the file since item 324 --
+passes entirely, and its first failure moves to the `local function foo()\nend` chunk at :134, where the
+reference emits one event we do not:
+
+    local function foo()\nend\nfoo()\nA = 1\nA = 2\nA = 3
+    wua 4,2,3,4,5,6      ref 4,2,3,2,4,5,6
+
+That extra event sits immediately after the function's `end` (line 2) and before `foo()` (line 3), so it
+is the CLOSURE/store pair PUC attributes to the `end` line; firing the statement's own line there is
+wrong (it reported 1, not 2). One event away from db.lua.
+
+Suite 25/25 on both executors.
+

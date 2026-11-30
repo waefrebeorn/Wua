@@ -1801,7 +1801,11 @@ int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int narg
      * RETURN instruction); the line hook sees it before the call returns.
      * ONLY for an implicit return: a body ending in `return 20` already reported
      * that line, and the extra event made a 6-event trace 7 long (coroutine.lua). */
-    if (!L->has_err && !body_ret && fn->endline > 0 && (L->hook_mask & 4)) {
+    /* NOT for a CHUNK: the reference's main chunk never reports its end line, and
+     * firing it added a phantom event whenever the source ended with a newline
+     * (measured: `local b={10}\na=b[1]+b[1]\nb=4\n` traced 4,1,3,4,3,4,5,6 against the
+     * reference's 4,1,3,4,3,4,5 -- db.lua's "large gaps" chunk ends with a blank line). */
+    if (!L->has_err && !body_ret && fn->endline > 0 && (L->hook_mask & 4) && !fn->chunkroot) {
         const char *kc = L->chunkname;
         if (fn->src) L->chunkname = fn->src;
         fire_line_hook(L, fn->endline);
