@@ -7531,3 +7531,24 @@ Because the whole chunk is refused, db.lua runs on the AST evaluator, whose fram
 so the temporary index has nothing to read. Compiling db.lua is therefore the prerequisite for it to pass
 under either executor -- worth chasing on its own, since a table constructor at nloc=0 is a small shape.
 
+## `{...}` compiles (validated), but compiling it exposes an events.lua bug
+
+Implemented a trailing vararg item in a table constructor: `BC_VARARGS` copies the varargs into a register
+block and publishes the count (`last_n = va_n`), then `BC_SETLIST` appends that many from index pos+1.
+Verified against the reference on the shapes that matter:
+
+    local function f(...) local t = {...} return #t, t[1], t[3] end   f(1,2,3) -> 3 1 3,  f() -> 0 nil nil
+    local function g(a, ...) local t = {a, ...} return #t, t[2] end   g(9,8,7) -> 3 8
+    local function h(...) local t = {...} t[#t+1]=99 ...              h("a","b") -> a,b,99
+
+All identical to PUC on bytecode. NOT shipped: with `{...}` compiling, events.lua's chunk reaches the VM and
+`events.lua:15` now fails (metatables) where the chunk was previously refused and ran on the AST. That is a
+separate VM bug, but until it is found, shipping this turns the suite gate red, so it is reverted with the
+implementation recorded here for a re-apply.
+
+db.lua's next refusal, measured: node 21 (N_FUNCSTAT) at db.lua:467 --
+`function a:f (a, b, ...) local arg = {...}; local c = 13 end`. The compiler has NO `case N_FUNCSTAT` at
+all, so every `function NAME(...) ... end` statement refuses the chunk. Implementing it (`NAME = <closure>`
+through the same store path N_ASSIGN uses, plus a leading `self` for the `a:f` form) is the next real step
+and would unblock a lot more than db.lua.
+
