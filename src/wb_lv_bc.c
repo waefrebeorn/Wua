@@ -1522,6 +1522,7 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
             L->frames[vslot] = vfn;
             L->fnames[vslot] = (vfn && vfn->name) ? vfn->name : "=chunk";
             L->flines[vslot] = (unsigned short)(L->curline > 0 ? L->curline : (vfn ? vfn->defline : 0));
+            L->fregs[vslot] = R;        /* debug.getlocal(level, i) reads R[i-1] */
             L->nframes = vslot + 1;
         }
     }
@@ -2164,7 +2165,7 @@ L_RETURN_DONE:
      * the whole function and would close everything a second time. */
     if (!L->bc_unsupported) vm_close_slots(L, R, tbc_slot, &ntbc, 0);
     if (rootd >= 0 && L->nvmroots > rootd) L->nvmroots = rootd;   /* the frame is gone */
-    if (vslot >= 0 && L->nframes == vslot + 1) L->nframes = vslot;   /* pop our frame */
+    if (vslot >= 0 && L->nframes == vslot + 1) { L->fregs[vslot] = NULL; L->nframes = vslot; }   /* pop our frame */
     return ret;
 #undef NEXT
 }

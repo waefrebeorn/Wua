@@ -2445,6 +2445,20 @@ static wb_lv_value d_getlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)arg0;
     int64_t level = wb_lv_tointeger(a[0], NULL);
     if (level < 0) { wb_lv_error(L, "bad argument #1 to 'getlocal' (level out of range)"); return wb_lv_nil(); }
+    /* LEVEL 0 is the running C function -- `debug.getlocal` itself. PUC reports its
+     * stack slots as "(C temporary)": slot 1 is its first argument, slot 2 its
+     * second (db.lua:403-408 does exactly that: getlocal(0,1) -> (C temporary), 0
+     * and getlocal(0,2) -> (C temporary), 2, with 0 and 3+ answering nil).
+     * Divergence recorded: when getlocal is reached from ANOTHER C function, PUC's
+     * level 0 is that function's frame; ours is always getlocal's own. */
+    if (level == 0) {
+        int64_t idx0 = (n >= 2) ? wb_lv_tointeger(a[1], NULL) : 0;
+        if (idx0 < 1 || idx0 > n) return wb_lv_multi_value(L, NULL, 0);
+        wb_lv_value out[2];
+        out[0] = wb_lv_str(wb_lv_intern(L, "(C temporary)", 13));
+        out[1] = a[idx0 - 1];
+        return wb_lv_multi_value(L, out, 2);
+    }
     if (n < 2) return wb_lv_nil();
     int64_t idx = wb_lv_tointeger(a[1], NULL);
     if (idx == 0) return wb_lv_multi_value(L, NULL, 0);      /* 0 = count of locals */

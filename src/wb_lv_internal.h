@@ -132,6 +132,10 @@ struct wb_lv {
      * enclosing function". Filled by the Lua-call loop, cleared on frame exit;
      * C functions (getinfo, pcall, ...) do not push. */
     wb_lv_func *frames[512];
+    /* the REGISTER WINDOW of each frame, for debug.getlocal/setlocal on a
+     * bytecode frame: PUC exposes a frame's temporaries by stack index
+     * (db.lua:411 reads index 3 of the caller and :413 writes it) */
+    wb_lv_value *fregs[512];
     const char *fnames[512];
     const char *fwhats[512];
     const char *fnamek[512];    /* how the callee was named at the call site:

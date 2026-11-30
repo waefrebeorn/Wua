@@ -7344,3 +7344,38 @@ Per-call cost is the remaining performance gap (call0 0.093 us against PUC's 0.0
 ablating the prologue showed the register-window memset is ~10% of that, the vmroot publish ~2%, and the
 frame push nothing measurable, so the rest is spread across the C call itself and argument copying.
 
+## 383: debug.getlocal(0, i) -- C temporaries (db.lua 403-408 now pass)
+
+Level 0 is the running C function. PUC exposes its stack slots as `"(C temporary)"`: slot 1 is the first
+argument, slot 2 the second, and 0 or nargs+1 answer nil. Implemented (bounded by nargs, so it cannot
+misreport):
+
+    debug.getlocal(0,1) -> "(C temporary)", 0
+    debug.getlocal(0,2) -> "(C temporary)", 2
+    debug.getlocal(0,3) -> nil
+    debug.getlocal(0,0) -> nil
+
+db.lua now fails at :411 instead of :403.
+
+Divergence recorded: when getlocal is reached from ANOTHER C function, PUC's level 0 is that function's
+frame; ours is always getlocal's own. Not exercised by the corpus.
+
+## Next gap: PUC's temporary SLOT NUMBERING (db.lua:411-419)
+
+    function f()
+      assert(select(2, debug.getlocal(2,3)) == 1)   -- the caller's `(a+1)` temp
+      debug.setlocal(2, 3, 10)                      -- ... and it must become 10
+      return 20
+    end
+    function g(a,b) return (a+1) + f() end
+    assert(g(0,0) == 30)
+
+The temporary IS reachable -- adding a register-window fallback returned `("(temporary)", 1)`, just at
+index 4 where PUC says index 3 -- because our compiler parks `(a+1)` in a different register than PUC does
+(disassembly of g: `ADDI 3, 0, 1` then `ADD 2, 3, 4`, where PUC's g puts the same temp in slot 2).
+
+So the fix is not in the debug library at all: register allocation would have to match PUC's slot numbering
+(temp allocated at nextreg, result written over the first operand) before a hard-coded index can agree.
+Reverted the fallback; `L->fregs[frame]` (the frame's register window pointer) is recorded per frame and
+stays, since any such attempt needs it. Suite 25/25 both executors.
+
