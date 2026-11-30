@@ -6731,3 +6731,37 @@ stub and my own int overflow in its bound check -> os.time's in-place normalisat
 
 db.lua is the one remaining file.
 
+## 357: full-corpus sweep -- 73 files run on both engines, 5 real gaps left
+
+Every .lua in the official test directory was run against `wua` and against `lua54ref.exe` (the reference
+build) with the same 35-45 s timeouts:
+
+    files run:            73
+    pass on Wua:          65
+    fail on BOTH engines: 3   (all.lua -- needs main.lua's harness; big.lua -- "attempt to yield from
+                              outside a coroutine"; heavy.lua -- times out on both)
+    REAL gaps:            5
+
+    constructs.lua   Wua TIMEOUT   ref 0        (too slow or looping; 40 s is enough for the reference)
+    db.lua           Wua rc 1      ref 0        (the code-generation line-attribution item from 334-336)
+    gc.lua           Wua rc 1      ref 0        (gc.lua:465)
+    gc_dbg.lua       Wua rc 1      ref 0        (gc_dbg.lua:478)
+    gc_dbg2.lua      Wua rc 1      ref 0        (gc_dbg2.lua:480)
+
+The three gc files fail at the same construct and it is NOT a collection defect: the weak-table
+SEMANTICS are right (a script keeping a 2^15 string key with a number value and dropping a table key and
+a table value ends with exactly the string entry on both engines). What differs is the MAGNITUDE of
+`collectgarbage("count")`:
+
+    long string keys of 2^22, before -> after a full collect
+    Wua:  +4100 KB -> +4 KB
+    ref:  +8193 KB -> +4096 KB
+
+i.e. the reference keeps counting the 4 MB string that survives in the weak table; our count() does not
+include live interned string bytes (they live in the arena, whose bytes `gc_live_bytes` does not track).
+gc.lua's asserts are written against PUC's allocator accounting, so this needs count() to report live
+string storage, not a change to the collector.
+
+That is the honest shape of the remaining work: one semantic gap (db.lua's line events), one performance
+gap (constructs.lua), and one accounting gap (the three gc files).
+
