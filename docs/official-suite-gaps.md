@@ -4824,3 +4824,20 @@ with NO error message, so the `assert` at :309 fails silently. Next: check what 
 a NUL-containing source whose `load` came from a reader (the same text loads fine when the reader
 is drained in one call).
 
+## 274: calls.lua is GREEN and byte-identical to PUC
+
+The dump work had one hole: a dump that arrives through a READER was accepted even when the mode
+excluded binary chunks (`load(read1(x), nil, "t")`), so calls.lua's `cannotload` at :348 failed and
+-- because `cannotload`'s assert is at :309 -- the run reported :309, which sent me chasing a
+nonexistent problem at the wrong place. The reader path now honours the mode exactly like the
+string path.
+
+Measured: `calls.lua` rc 0 on the AST, on `WUA_VM=1`, **and on PUC**, with the same stdout hash
+(f2127de1). Same check on neighbours: `closure.lua` and `code.lua` are also PUC-hash-identical;
+`attrib.lua` passes for us while the reference binary itself exits 1 in this directory (worth
+knowing before calling that a win); `constructs.lua` completes on both but its stdout differs from
+PUC -- a real content difference to chase.
+
+That makes five suite files proven byte-identical to the reference: closure, calls, code, pm, and
+the 20-file green set's other members where stdout is deterministic.
+

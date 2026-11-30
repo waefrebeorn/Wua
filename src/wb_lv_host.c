@@ -1463,7 +1463,14 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
             if (!isdump) return load_syntax_error(L, "attempt to load a text chunk (mode is 'b')");
         }
         if (srclen >= 4 && !memcmp(src, "\x1bLua", 4)) {
-            /* a READER feding a dump (calls.lua:340 read1() byte by byte) */
+            /* a READER feeding a dump (calls.lua:340 read1() byte by byte). Like the
+             * string case, a binary chunk is refused when the mode excludes it:
+             * calls.lua:348 loads a DUMP through a reader with mode "t" and wants
+             * "attempt to load a binary chunk". */
+            if (mode && !strchr(mode, 'b')) {
+                free(buf);
+                return load_syntax_error(L, "attempt to load a binary chunk (mode is 't')");
+            }
             wb_lv_func *orig = NULL; int stripd = 0; const char *derr = NULL;
             int prc = dump_parse(src, srclen, &orig, &stripd, &derr);
             free(buf);
