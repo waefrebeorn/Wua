@@ -6248,3 +6248,25 @@ order than PUC emits instructions for them. Two things to fix, in this order: th
 events, and the extra event at the statement's own line (2) that the reference does not report for this
 statement.
 
+## 335: node lines run PAST the chunk's last line -- measured node by node
+
+`WUA_HOOKDBG` now prints every node the expression-level line hook fires for (`EVNODE t=<type>
+line=<n> last=<last>`). For the three-line chunk
+
+    local b={10}
+    a = b[1] + b[1]
+    b = 4
+
+the trace is `3,1,2,3,2,3,4` and the node stream contains `t=8 line=3` and `t=8 line=4` while the chunk
+has only THREE lines. So the sequence numbers are not merely mis-ordered (item 334 saw 5 before 4):
+some nodes carry a line PAST the end of the source.
+
+That points at the parser's line attribution rather than at hook ordering: an `ex->line` taken from the
+lexer's current token AFTER it has advanced yields the following line, so an expression that ends a
+statement inherits the next statement's line. The single-line chunk above is the cleanest witness --
+the reference emits one event per statement (`1,2,3`) and we emit six.
+
+This is the thing to fix before any further hook work, because every measurement in items 332-334 rides
+on `ex->line` being the line the construct STARTS on. A fix here will shift line numbers in error
+messages and tracebacks too, so the gate is the full 24-file suite plus the three measured traces.
+

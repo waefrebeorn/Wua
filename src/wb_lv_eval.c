@@ -1402,8 +1402,10 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
      * line of its closing `end`, and reporting it here added an event PUC never emits
      * (measured: db.lua's `local function foo()\nend` chunk traced 3,2,4,3,5,6,7 where
      * the reference gives 3,4,3,5,6,7). */
-    if ((L->hook_mask & 4) && e && e->line > 0 && !L->in_hook && e->t != N_FUNC)
+    if ((L->hook_mask & 4) && e && e->line > 0 && !L->in_hook && e->t != N_FUNC) {
+        if (getenv("WUA_HOOKDBG")) fprintf(stderr, "EVNODE t=%d line=%d last=%d\n", (int)e->t, e->line, L->hook_lastline);
         fire_line_hook(L, e->line);
+    }
     if (!e) return wb_lv_nil();
     switch (e->t) {
     case N_CALL: case N_METHOD: {
