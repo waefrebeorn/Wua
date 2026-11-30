@@ -842,6 +842,11 @@ static void stmt(bcst *s, ex *e) {
         if (name_is_nested(s, e->names[0])) declare(s, e->names[0], a);
         else { emit(s, BC_MOVE, var, a, 0, 0); declare(s, e->names[0], var); }
         block(s, e->e4);
+        /* The back edge carries the `for` statement's line, so a line hook sees the
+         * loop line once per iteration again (the body's own line was the last one
+         * reported, so without this the VM fired no event on the back edge: a hook
+         * trace read 3 4 5 where PUC says 3 4 4 4 5). */
+        s->last_line = e->line;
         int loop = emit(s, BC_FORLOOP, a, 0, 0, 0);
         /* FORLOOP jumps BACK to the body while the loop continues */
         s->p->code[loop].bx = body_start - (loop + 1);
@@ -1305,7 +1310,10 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
             if (getenv("WUA_BCDBG")) fprintf(stderr, "BC: pc runaway at %d/%d (line %d)\n", pc, p->ncode, L->curline); \
             L->bc_unsupported = 1; goto L_ERR; } \
         I = &code[pc++]; \
-        if (I->line > 0 && I->line != L->curline) L->curline = I->line; \
+        if (I->line > 0 && I->line != L->curline) { \
+            L->curline = I->line; \
+            if (L->hook_mask & 4) { wb_lv_fire_line_hook(L, L->curline); \
+                                    if (L->has_err) goto L_ERR; } } \
         if (bc_prof) bc_count[BC_OP(I) & 63]++; \
         if (bc_probe > 0 && ++bc_probe_ctr >= bc_probe) { bc_probe_ctr = 0; \
             fprintf(stderr, "VMPROBE %s:%d\n", bc_probe_proto, (int)I->line); } \

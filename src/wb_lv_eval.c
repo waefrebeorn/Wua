@@ -1056,6 +1056,11 @@ static void fire_line_hook(wb_lv *L, int line) {
     L->in_hook = 0;
 }
 
+
+/* The register VM calls this when an instruction introduces a new line: debug.sethook
+ * with "l" must fire from VM code too (it never did -- WUA_VM=1 + a line hook printed
+ * nothing at all). Defined here because the hook machinery lives in this file. */
+void wb_lv_fire_line_hook(wb_lv *L, int line) { fire_line_hook(L, line); }
 int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_lv_value **out) {
     *out = NULL;
     if (fn.t == WB_LV_CFUNCTION) {

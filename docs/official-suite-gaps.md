@@ -4969,3 +4969,24 @@ Why the two earlier errors.lua runs were useless: the first used `timeout 900` o
 longer, and the second had markers that pushed the runtime past 120 s in an execute_code cell. Both
 are recorded here so the next attempt goes straight to a background run with a generous timeout.
 
+## 280: line hooks fire from VM code (they fired nowhere before)
+
+`debug.sethook(f, "l")` had NO effect under `WUA_VM=1`: the register VM never consulted the hook, so
+a chunk that ran on the VM produced no line events at all (probe: AST and the reference print
+`3 4 4 4 5`, the VM printed nothing). The VM's line tracker now calls the hook whenever an
+instruction introduces a new line, and a hook that raises unwinds through the VM's error path.
+
+Measured now: VM prints `3 4 5` for
+
+    debug.sethook(function (ev, line) io.write(line, " ") end, "l")
+    local s = 0
+    for i = 1, 3 do s = s + i end
+
+where the AST and the reference print `3 4 4 4 5`: the remaining difference is that the VM does not
+re-report the loop line on each back edge (the FORLOOP instruction carries it now -- see below --
+but the tracker has already seen that line, so no event is emitted). Fixing that needs a
+per-frame "last reported line" like PUC's traceexec, which is also what db.lua's exact traces want.
+
+No cost when no hook is installed (the check sits inside the existing "line changed" branch) and no
+regression: 10M-loop benchmark unchanged (0.15 s), suite AST 21/21 and `WUA_VM=1` 21/21.
+
