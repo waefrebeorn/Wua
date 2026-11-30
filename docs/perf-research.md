@@ -132,3 +132,31 @@ VM's dispatch and operand lifting for one instruction, not in the table. The sam
 micro-costs further is wasted work; the win has to come from the dispatch loop (specialising the hot
 N_INDEX/N_ASSIGN/N_CALL paths, or a compact opcode stream instead of re-dispatching on AST node types).
 
+## External corpus (benchmarks game): where the time and the memory actually go
+
+Measured against `lua54ref` on the same programs, same machine, VM path:
+
+    program          ours        reference   output
+    nbody  (N=?)     0.02 s      0.01 s      byte-identical
+    binary-trees 8   0.63 s      0.21 s      byte-identical (needs io.popen + arg[-1])
+    fannkuchredux 7  0.29 s      0.04 s      byte-identical
+    spectralnorm 100 2.21 s      0.04 s      identical number
+    spectralnorm 200 10.81 s     0.13 s      identical number
+    spectralnorm 1000  FAILED ("not enough memory", line 7, after 59 s)   reference 1.44 s
+
+spectralnorm is the diagnostic one: it is a pure nested-loop of function calls (A(i,j) three
+arithmetic ops), so its cost is exactly the per-call figure already measured -- 0.067 us against the
+reference's 0.010 -- multiplied by 10^6 calls. It is not a float problem, and not a hash problem.
+
+MEMORY, measured directly: `collectgarbage("count")` after 200 k integer inserts `t[i]=i` reports
+81,997 KB -- 410 bytes per entry -- against 19,281 KB on the AST path. Empty calls do NOT leak (200 k
+calls grow 3,137 KB, and one collectgarbage() returns it to 29 KB), so the growth is table storage:
+wb_lv_kv slots are wide AND every growth generation's array stays in the arena (the total is the sum of
+all generations, roughly 2x the final array). spectralnorm-1000 then dies of it.
+
+Next two items, in order of payoff:
+  1. table storage: free the old generation instead of leaving it in the arena, and consider a compact
+     slot (the value tag is already there; the array part PUC keeps for 1..n is what makes it 10 ns/op
+     and ~24 B/entry);
+  2. the dispatch loop, as recorded above -- it is the same cost that makes calls 6-8x slower.
+
