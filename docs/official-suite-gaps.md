@@ -5457,3 +5457,27 @@ count of 0 vs one nil) -- a separate one-line difference.
 
 Suite unchanged: AST 22/22, `WUA_VM=1` 22/22.
 
+## 305: a generic-for's body scope now hangs off the loop's hidden slots
+
+`debug.getlocal` walks a frame's scopes from the innermost outward, and the generic-for's body scope
+was parented to the FUNCTION scope, skipping the loop scope that holds the hidden control slots. So
+the slots existed but were unreachable. Measured before/after on `for l in io.lines(file)`:
+
+    before  1 file  2 fh  3 (for state) function  4 (for state) nil  5 (for state) string  6 nil ... 7 nil
+    after   1 file  2 fh  3 (for state) table     4 (for state) nil  5 (for state) string
+            6 (for state) userdata  7 l string
+    ref     1 file  2 fh  3 (for state) function  4 (for state) nil  5 (for state) string
+            6 (for state) userdata  7 l string  8 (for state) number
+
+The slot ORDER and count now match (4 state slots, then the loop variable); slot 3 differs in TYPE
+(our iterator is a table where the reference's is a function -- same values, different shape). Slot 8
+(the enclosing numeric-for's control slot) is not emitted at all: numeric for-loops expose no hidden
+slots yet.
+
+Also measured and still open: `gettoclose(1)`-style code (files.lua:428) -- `debug.getlocal(2, i)`
+from a helper called inside the loop -- enumerates NOTHING, even though the level resolves to the
+chunk frame (`frameno=0`) and `fenvs[0]` is now recorded. Level 2 from a helper works when the helper
+is called from a plain statement, so the difference is the loop body. Not localised.
+
+Suite: AST 22/22, `WUA_VM=1` 22/22.
+

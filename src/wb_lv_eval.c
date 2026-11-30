@@ -2642,10 +2642,20 @@ wb_lv_value r = exec(L, e->e2, en, &wr);
             if (nr == 0 || res[0].t == WB_LV_NIL) break;
             ctrl = res[0];
             if (ls) wb_lv_table_set(L, ls->t, wb_lv_str("(for control)"), ctrl);
-            env *fe = new_env(L, en);
+            /* parent the body scope to the loop's hidden-slot scope, so
+             * debug.getlocal sees "(for state)" between the function's locals and the
+             * loop variable -- the order the reference reports (files.lua:428) */
+            env *fe = new_env(L, ls ? ls : en);
             if (!fe) break;
             for (int i = 0; i < e->nlist && i < nr; i++) {
                 env_set(L, fe, e->names[i], res[i]);
+                env_ord_add(L, fe, e->names[i]);      /* visible to debug.getlocal */
+            }
+            /* PUC gives the 4th slot of a generic-for to the to-be-closed value and
+             * numbers it AFTER the loop variables (files.lua:428 returns it) */
+            if (ls && no > 3 && out[3].t != WB_LV_NIL && !(out[3].t == WB_LV_BOOL && !out[3].as.b)) {
+                wb_lv_table_set(L, ls->t, wb_lv_str("(for close)"), out[3]);
+                env_ord_add(L, ls, "(for close)");   /* the 4th "(for state)" slot */
             }
             int wr = 0;
             /* the iterator head fires every iteration, before the body */
@@ -2764,6 +2774,12 @@ wb_lv_value wb_lv_exec_root(wb_lv *L, ex *root) {
     }
     env *top = new_env(L, NULL);
     if (!top) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
+    /* the chunk IS a frame (wb_lv_run pushed it): record its scope so
+     * debug.getlocal can enumerate a main-chunk frame and its open blocks */
+    if (L->nframes > 0 && L->nframes <= 512) {
+        top->fnid = (void *)L->frames[0];
+        L->fenvs[0] = top;
+    }
     /* The main chunk has an _ENV upvalue too: without the entry, `_ENV = t`
      * at top level wrote into _G instead of redirecting the chunk
      * (events.lua:10-15). */
@@ -2889,7 +2905,16 @@ int wb_lv_debug_local(wb_lv *L, int frameno, int idx, const char **name,
     /* the top-level chunk does not go through the call path that records fenvs;
      * fall back to the innermost open scope, which IS that frame's (db.lua and
      * files.lua both call getlocal from a main-chunk loop) */
-    if (!fe) fe = (L->envtop > 0) ? L->envst[L->envtop - 1] : NULL;
+    int chunkframe = 0;
+    if (!fe) {
+        /* the top-level chunk keeps no fenvs row: its scopes are the OLDEST on the
+         * chain, so take the outermost env and no fnid filter (every env above it
+         * belongs to a callee, which has its own frame) */
+        env *r = (L->envtop > 0) ? L->envst[L->envtop - 1] : NULL;
+        while (r && r->parent) r = r->parent;
+        fe = r;
+        chunkframe = 1;
+    }
     if (!fe) return 0;
     env *chain[64]; int nc = 0;
     env *top = (L->envtop > 0) ? L->envst[L->envtop - 1] : fe;
@@ -2897,7 +2922,7 @@ int wb_lv_debug_local(wb_lv *L, int frameno, int idx, const char **name,
     for (env *c = top; c && nc < 64; c = c->parent) {
         /* only scopes that belong to THIS frame: the callee's scopes are on the
          * same chain, and PUC would not report them for a caller's level */
-        if (c->fnid == owner) chain[nc++] = c;
+        if (chunkframe || c->fnid == owner) chain[nc++] = c;
         if (c == fe) break;
     }
     if (nc == 0) { chain[0] = fe; nc = 1; }
