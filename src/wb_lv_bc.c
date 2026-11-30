@@ -101,7 +101,7 @@ static int addk(bcst *s, wb_lv_value v) {
 static int newreg(bcst *s) {
     int r = s->nextreg++;
     if (s->nextreg > s->maxreg) s->maxreg = s->nextreg;
-    if (s->nextreg >= 240) bc_err(s);
+    if (s->nextreg >= 224) bc_err(s);   /* 224..255 reserved for varargs */
     return r;
 }
 
@@ -230,6 +230,11 @@ static int expr(bcst *s, ex *e, int dest) {
         return r;
     }
     case N_PAREN: return expr(s, e->e1, r);
+    case N_VARARG: {
+        if (!s->p->isvararg) { bc_err(s); return r; }
+        emit(s, BC_VARARG, r, 0, 0, 0);     /* single value: the first one */
+        return r;
+    }
     case N_FUNC: {
         int idx = addkid(s, e);
         if (!s->ok) return r;
@@ -331,11 +336,39 @@ static int expr(bcst *s, ex *e, int dest) {
         s->nextreg = base + 1;
         expr(s, e->e1, base);
         int nargs = 0;
+        int vararg_tail = 0;
         for (int i = 0; i < e->nlist; i++) {
+            if (e->list[i] && e->list[i]->t == N_VARARG) {
+                /* `f(a, ...)`: the fixed arguments stay put and the varargs are
+                 * copied right after them, so the call has one contiguous vector. */
+                if (!s->p->isvararg || i != e->nlist - 1) { bc_err(s); break; }
+                vararg_tail = 1;
+                continue;
+            }
+            if (e->list[i] && (e->list[i]->t == N_CALL || e->list[i]->t == N_METHOD) &&
+                i == e->nlist - 1) {
+                /* the LAST argument is a call: its results expand into the
+                 * argument list (print(f()) must print every value, not one) */
+                int ar = newreg(s);
+                int t1 = s->nextreg;
+                s->nextreg = ar + 1;
+                expr(s, e->list[i]->e1, ar);
+                int n2 = 0;
+                for (int j = 0; j < e->list[i]->nlist; j++) { int aj = newreg(s); expr(s, e->list[i]->list[j], aj); n2++; }
+                emit(s, BC_CALLALL, ar, n2, 0, 0);
+                s->nextreg = t1;
+                vararg_tail = 2;
+                break;
+            }
             int ar = newreg(s);
             expr(s, e->list[i], ar);
             nargs++;
         }
+        if (!s->ok) return r;
+        if (vararg_tail) {
+            if (vararg_tail == 1) emit(s, BC_VARARGS, base + 1 + nargs, 0, 0, 0);
+            emit(s, BC_CALLVAR, base, nargs, vararg_tail == 2 ? 1 : 0, 0);
+        } else
         emit(s, BC_CALL, base, nargs, 0, 0);
         s->nextreg = t0;             /* arguments are dead after the call */
         return r;
@@ -507,6 +540,7 @@ static int addkid(bcst *s, ex *fnnode) {
     cs.nested = (const char **)wb_lv_arena_alloc(s->L, 4096 * sizeof(char *));
     collect_nested(fnnode->e1, &cs, 0);
     kid->nparams = fnnode->nlist;
+    kid->isvararg = (fnnode->op & 1) ? 1 : 0;   /* parser marks `...` in op bit 0 */
     for (int i = 0; i < fnnode->nlist; i++) {
         int slot = newreg(&cs);
         declare(&cs, fnnode->names[i], slot);
@@ -716,7 +750,31 @@ static void stmt(bcst *s, ex *e) {
     }
     case N_RETURN: {
         if (e->nlist == 0) { emit(s, BC_RETURN, 255, 0, 0, 0); return; }
-        if (e->nlist > 1) { bc_err(s); return; }
+        /* `return ...` and `return a, b, ...` */
+        if (e->nlist == 1 && e->list[0] && e->list[0]->t == N_VARARG) {
+            if (!s->p->isvararg) { bc_err(s); return; }
+            emit(s, BC_VARARGS, 0, 0, 0, 0);  /* `return ...`: copy them down to R[0..] */
+            emit(s, BC_RETVAR, 0, 0, 1, 0);   /* c=1: exactly the frame's varargs */
+            return;
+        }
+        int last_varg = (e->list[e->nlist - 1] && e->list[e->nlist - 1]->t == N_VARARG);
+        if (last_varg) {
+            if (!s->p->isvararg) { bc_err(s); return; }
+            int base = s->nextreg;
+            int nf = e->nlist - 1;
+            for (int i = 0; i < nf; i++) { int rr = newreg(s); expr(s, e->list[i], rr); }
+            emit(s, BC_VARARGS, base + nf, 0, 0, 0);
+            emit(s, BC_RETVAR, base, nf, 1, 0);   /* c=1: append the varargs */
+            return;
+        }
+        if (e->nlist > 1) {
+            /* several plain values: one contiguous vector, then RETVAR (which
+             * appends nothing when the frame has no varargs) */
+            int base = s->nextreg;
+            for (int i = 0; i < e->nlist; i++) { int rr = newreg(s); expr(s, e->list[i], rr); }
+            emit(s, BC_RETVAR, base, e->nlist, 0, 0);
+            return;
+        }
         if (is_multival(e->list[0])) { bc_err(s); return; }   /* return f(): all results */
         int r = expr(s, e->list[0], -1);
         emit(s, BC_RETURN, r, 0, 0, 0);
@@ -912,7 +970,7 @@ static const char *bc_opname[] = { "NOP","LOADK","LOADINT","LOADNIL","LOADBOOL",
     "EQ","LT","LE","NE","GT","GE","JMP","JMPIF","JMPIFNOT","FORPREP","FORLOOP",
     "CALL","RETURN","CLOSE","SETTOP","NEWTABLE","GETFIELD","GETFIELDK",
     "SETFIELD","SETFIELDK","CLOSURE","NEWCELL","GETCELL","SETCELL","GETUPVAL",
-    "SETUPVAL" };
+    "SETUPVAL","VARARG","VARARGS","CALLVAR","RETVAR","CALLALL" };
 
 /* WUA_BCDUMP=1: disassemble every proto after compilation. The first thing worth
  * having when a compiled chunk misbehaves -- reading the register numbers beats
@@ -942,8 +1000,26 @@ static void bc_prof_dump(void) {
 }
 
 
+#define BC_VARBASE 224
+#define BC_VARMAX  32
+
+/* A VM callee hands back several values as one MULTI (`return ...`): unpack it
+ * into the result registers, or print() receives the MULTI object itself. */
+static void vm_unpack(wb_lv_value r, wb_lv_value *dst, int nres) {
+    if (nres < 1) nres = 1;
+    if (r.t == WB_LV_MULTI && r.as.multi) {
+        for (int i = 0; i < nres; i++)
+            dst[i] = (i < r.as.multi->n) ? r.as.multi->v[i] : wb_lv_nil();
+        return;
+    }
+    dst[0] = r;
+    for (int i = 1; i < nres; i++) dst[i] = wb_lv_nil();
+}
+
 wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
     wb_lv_value R[256];
+    int va_n = 0;                   /* live varargs: R[BC_VARBASE .. +va_n) */
+    int last_n = 0;                 /* result count of the last CALLALL */
     wb_lv_value *cells[256];        /* captured locals: one box per declaration */
     wb_lv_vmroot root;              /* published to the collector for this frame */
     int rootd = -1;
@@ -958,6 +1034,17 @@ wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
     /* Clear only what this proto can address. memset over the whole 256-register
      * frame is 4 KB + 2 KB of stores on EVERY call -- on a 1M-call benchmark that
      * is 6 GB of stores, and it showed up as most of the remaining gap. */
+    if (p->isvararg) {
+        /* varargs live in the reserved top registers, so they must be cleared
+         * AND rooted (the GC walks R[0..root.n)). More than BC_VARMAX values is
+         * refused rather than truncated. */
+        nregs_live = 256;
+        memset(R, 0, sizeof R);
+        int nva = (nargs > p->nparams) ? nargs - p->nparams : 0;
+        if (nva > BC_VARMAX) { L->bc_unsupported = 1; return wb_lv_nil(); }
+        for (int i = 0; i < nva; i++) R[BC_VARBASE + i] = args[p->nparams + i];
+        va_n = nva;
+    } else
     memset(R, 0, (size_t)nregs_live * sizeof(wb_lv_value));
     if (ncells_live > 0) memset(cells, 0, (size_t)ncells_live * sizeof(wb_lv_value *));
     for (int i = 0; i < p->nparams; i++) R[i] = (i < nargs) ? args[i] : wb_lv_nil();
@@ -987,7 +1074,8 @@ wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
         &&L_CALL, &&L_RETURN, &&L_CLOSE, &&L_SETTOP,
         &&L_NEWTABLE, &&L_GETFIELD, &&L_GETFIELDK, &&L_SETFIELD, &&L_SETFIELDK,
         &&L_CLOSURE, &&L_NEWCELL, &&L_GETCELL, &&L_SETCELL, &&L_GETUPVAL,
-        &&L_SETUPVAL
+        &&L_SETUPVAL,
+        &&L_VARARG, &&L_VARARGS, &&L_CALLVAR, &&L_RETVAR, &&L_CALLALL
     };
 #define NEXT() do { I = &code[pc++]; \
         if (I->line > 0 && I->line != L->curline) L->curline = I->line; \
@@ -1136,7 +1224,7 @@ L_CALL: {
         wb_lv_value r = wb_lv_bc_run(L, callee->bc, &R[a + 1], n);
         L->cur_fn = save;
         if (L->has_err || L->bc_unsupported) goto L_ERR;
-        R[a] = r;
+        vm_unpack(r, &R[a], nres);
         NEXT();
     }
     wb_lv_value *out = NULL;
@@ -1209,6 +1297,62 @@ L_CLOSURE: {
     }
     { wb_lv_value fv; fv.t = WB_LV_FUNCTION; fv.as.fn = fn; R[BC_A(I)] = fv; }
     NEXT();
+}
+L_VARARG: {
+    int bx = BC_BX(I);
+    R[BC_A(I)] = (bx >= 0 && bx < va_n) ? R[BC_VARBASE + bx] : wb_lv_nil();
+    NEXT();
+}
+L_VARARGS: {
+    int d = BC_A(I);
+    if (d < 0 || d + va_n > BC_VARBASE) { L->bc_unsupported = 1; goto L_ERR; }
+    for (int i = 0; i < va_n; i++) R[d + i] = R[BC_VARBASE + i];
+    NEXT();
+}
+L_CALLALL: {
+    int a = BC_A(I), n = BC_B(I);
+    {
+        wb_lv_value *out = NULL;
+        int got = wb_lv_call_value(L, R[a], &R[a + 1], n, &out);
+        if (L->has_err) goto L_ERR;
+        if (got > 200) got = 200;
+        for (int i = 0; i < got; i++) R[a + i] = out ? out[i] : wb_lv_nil();
+        last_n = got;
+        NEXT();
+    }
+}
+L_CALLVAR: {
+    int a = BC_A(I), nfixed = BC_B(I);
+    int n2 = nfixed + (BC_C(I) ? last_n : va_n);
+    if (a + 1 + n2 > BC_VARBASE) { L->bc_unsupported = 1; goto L_ERR; }
+    /* the varargs were copied to R[a+1+nfixed..] by the preceding VARARGS */
+    if (R[a].t == WB_LV_FUNCTION && R[a].as.fn->bc) {
+        wb_lv_func *callee = R[a].as.fn;
+        wb_lv_func *save = L->cur_fn;
+        L->cur_fn = callee;
+        wb_lv_value r = wb_lv_bc_run(L, callee->bc, &R[a + 1], n2);
+        L->cur_fn = save;
+        if (L->has_err || L->bc_unsupported) goto L_ERR;
+        R[a] = r;
+        NEXT();
+    }
+    {
+        wb_lv_value *out = NULL;
+        int got0 = wb_lv_call_value(L, R[a], &R[a + 1], n2, &out);
+        if (L->has_err) goto L_ERR;
+        R[a] = (got0 > 0 && out) ? out[0] : wb_lv_nil();
+        NEXT();
+    }
+}
+L_RETVAR: {
+    int base = BC_A(I), nfixed = BC_B(I);
+    /* C says whether the return list ENDS with `...`: only then do the frame's
+     * varargs join the values (`return a, b` in a vararg function must not). */
+    int n2 = nfixed + (BC_C(I) ? va_n : 0);
+    wb_lv_value tmp[BC_VARMAX + 8];
+    for (int i = 0; i < n2 && i < BC_VARMAX + 8; i++) tmp[i] = R[base + i];
+    ret = wb_lv_multi_value(L, tmp, n2 < BC_VARMAX + 8 ? n2 : BC_VARMAX + 8);
+    goto L_RETURN_DONE;
 }
 L_NEWCELL: {
     int idx = BC_BX(I);

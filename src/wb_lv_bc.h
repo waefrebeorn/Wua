@@ -64,6 +64,11 @@ typedef enum {
     BC_SETCELL,    /* *cells[Bx] = R[A]                   */
     BC_GETUPVAL,   /* A = *upvals[Bx]                     */
     BC_SETUPVAL,   /* *upvals[Bx] = R[A]                  */
+    BC_VARARG,     /* A = vararg[Bx] (nil past the end)   */
+    BC_VARARGS,    /* copy the frame's varargs to R[A..]  */
+    BC_CALLVAR,    /* like CALL, with the frame's varargs appended */
+    BC_RETVAR,     /* like RETURN, with the frame's varargs appended */
+    BC_CALLALL,    /* A..: call R[A], keep ALL results at R[A..], count in last_n */
     BC__COUNT
 } wb_lv_op;
 
@@ -93,6 +98,7 @@ typedef struct bc_proto {
     int       nk, ck;
     int       nparams;
     int       maxregs;
+    int       isvararg;           /* the proto takes `...` */
     struct bc_proto **kids;       /* nested protos, in BC_CLOSURE order  */
     int       nkids, ckids;
     /* upvalue capture plan: desc[i] is instack ? the parent frame's cell index

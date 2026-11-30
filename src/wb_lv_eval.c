@@ -1602,6 +1602,14 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
         wb_lv_value r = wb_lv_bc_run(L, fn->bc, args, nargs);
         L->cur_fn = save_self;
         if (L->has_err) return 0;
+        /* `return ...` and `return a, b` hand back several values: the VM
+         * represent them as one MULTI, and the caller must see them expanded
+         * (print(...) used to receive the MULTI object itself). */
+        if (r.t == WB_LV_MULTI && r.as.multi) {
+            int n = r.as.multi->n;
+            for (int i = 0; i < n; i++) stk_push(L, r.as.multi->v[i]);
+            return n;
+        }
         stk_push(L, r);
         return 1;
     }

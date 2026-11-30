@@ -4443,3 +4443,40 @@ needs VARARGS before anything else: a per-frame vararg region, a single-value `B
 a variable-arity call/return (`BC_VARARGS` + `BC_CALL` with nargs = -1) for `f(...)` / `return ...`.
 That is the next work item, and it is the one that unlocks running the suite on the VM at all.
 
+## 256: VARARGS in the VM -- the suite's #1 coverage blocker is gone
+
+Implemented the whole vararg path, which nearly every official file needs:
+
+  * a per-frame vararg area in the reserved top registers (`R[224..255]`, max 32; more is
+    REFUSED rather than truncated), cleared and GC-rooted by extending the frame clear to the
+    whole array only when the proto is vararg;
+  * `BC_VARARG` (single value), `BC_VARARGS` (copy the area down to a register), `BC_CALLVAR`
+    (`f(a, ...)`, with C selecting "the frame's varargs" or "the last call's result count"),
+    `BC_CALLALL` (call and keep ALL results, count in `last_n`), `BC_RETVAR` (`return ...`,
+    `return a, b`, `return a, b, ...`);
+  * a VM callee that returns several values hands back one MULTI, and the AST caller now
+    EXPANDS it (`print(f(...))` used to receive the MULTI object and print "(multi)").
+
+Measured, all four shapes byte-identical to the AST and to PUC:
+
+    f(...) return select("#", ...)          -> 3        3
+    f(a,...) return a, select("#", ...)     -> 1  2     1  2
+    g(...) return ...   print(g(7,8))       -> 7  8     7  8
+    h(a,b) via w(...) = h(...)              -> 7        7
+
+Three bugs found and fixed on the way, each by a wrong-output test rather than by reading:
+
+  1. `RETVAR` appended the frame's varargs unconditionally, so `return a, b` inside a vararg
+     function returned `a, b, ...` (5 values instead of 2);
+  2. the emit helper's 4th argument is `c` and the 5th is `bx` -- I passed flags into `bx`
+     twice, which silently turned the vararg flags off;
+  3. `return ...` copied nothing: it read R[0..] instead of first running `BC_VARARGS`.
+
+New refusal frontier for chunk-level compilation (measured, after varargs):
+
+    sort.lua     N_TABLE at :23      strings.lua  N_INT at :304
+    closure.lua  N_FUNC at :60       calls/db/pm  N_LOCALFUNC (:19/:8/:15)
+    goto.lua     N_GOTO at :47       events.lua   N_FUNC at :97
+
+Suite equivalence (AST vs `WUA_VM=1`, full stdout, 20 files): only locals.lua :576.
+
