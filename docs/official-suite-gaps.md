@@ -7032,3 +7032,27 @@ Corpus standing now: of the 73 official .lua files, the only real gap left is db
 line attribution, item 361); constructs.lua passes (item 364), all.lua only fails because it runs the
 remaining failing file, big.lua and heavy.lua fail on the reference too.
 
+## 368: corpus standing -- 70 of 73 official files pass; db.lua is the only real gap
+
+Full sweep, every `.lua` in the official test directory, `WUA_VM=1`, 60 s per file:
+
+    files      73
+    pass       70
+    fail        3
+
+      db.lua    rc 1 at db.lua:25 (the code-generation line attribution of item 361)   <- the only
+                                                                                          real gap
+      all.lua   rc 1 at .all.lua:25 -- it RUNS db.lua, so it inherits that failure
+      big.lua   "attempt to yield from outside a coroutine" -- the reference fails identically
+
+(gc.lua, gc_dbg.lua, gc_dbg2.lua and constructs.lua, all of which were red last time, are green now:
+items 364 and 367.)
+
+The whole remaining difference is line events for a statement SPLIT across lines. PUC fires them at
+instruction boundaries after its expression code generation, so `a = b[1] + b[1]` spread over three
+lines reports the operator line and the operand line (each twice) and never the statement's own line;
+our hook fires per AST node, so it reports the statement line and each operand once. Both executors
+(AST and bytecode VM) produce identical traces here, i.e. the VM does not emit its own per-instruction
+line events -- that is the piece a real fix needs: give the VM's instructions PUC-compatible line
+numbers and raise the line hook from the instruction stream instead of from the AST.
+
