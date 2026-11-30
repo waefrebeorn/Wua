@@ -175,3 +175,22 @@ stays in the arena (sum of generations ~2x the live array) AND every call alloca
 regardless of slot size. The fix is frame/env REUSE (a free list per frame shape) plus freeing the old
 table generation, not more slot squeezing -- slot squeezing has now been measured as worth ~10%.
 
+## FAILED EXPERIMENT, recorded: initial bucket count 16 -> 4
+
+Rationale: most tables are a call frame's params plus a few locals, and 16 slots x 72 bytes x two tables
+per call is what fills the arena in a 10^6-call loop. Measured on its own it looked good -- the AST path's
+200 k empty calls went 448 KB -> 128 KB, table inserts 19,870 -> 17,053 KB -- but it turned files.lua
+RED on BOTH executors:
+
+    files.lua:567: attempt to load a text chunk (mode is 'b')
+
+and reverting the one line makes files.lua pass again. So a table's INITIAL BUCKET COUNT decides whether
+`load` reports a text chunk as binary -- i.e. something on that path depends on bucket layout (iteration
+order of a small table is the plausible mechanism; not yet proved). Reverted; suite 25/25 both executors.
+Whoever retries this must find that dependency first, because shrinking the first generation is the
+obvious per-call memory win (3.5x on the AST path).
+
+spectralnorm-1000 still OOMs (75.8 s) while the reference needs 1.44 s: the arena never returns memory
+and every call allocates its frame env (120 bytes) plus two tables. The real fix remains env/table
+REUSE, which needs a captured-scope flag so a closure that captured a frame does not get it recycled.
+
