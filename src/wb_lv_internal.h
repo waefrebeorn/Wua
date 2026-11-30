@@ -42,6 +42,10 @@ typedef struct ex {
     int64_t i; double num; const char *str; const char *name;
     size_t slen;                     /* byte length when t == N_STR          */
     int op;                          /* operator token for N_BINOP/N_UNARY  */
+    struct bc_proto *bcp;            /* cached bytecode for this function body
+                                      * (or NULL); bcstate says whether it was
+                                      * tried, so a refusal is not retried      */
+    int bcstate;
     int *pdecl;                      /* N_FUNC: declaration id per parameter;
                                       * N_FORNUM/N_FORIN: per control variable
                                       * (docs/plan-variable-cells.md step 2b) */

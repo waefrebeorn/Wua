@@ -38,6 +38,9 @@ typedef struct bcst {
     int nnested;
     struct bcst *parent;
     int depth;
+    int brk[32];                       /* pending `break` jumps for the loop
+                                        * being compiled                    */
+    int nbrk;
     int ups[32][2];                    /* upvalue plan: {instack, index}    */
     int nups;
     int ok;
@@ -514,6 +517,17 @@ static int addkid(bcst *s, ex *fnnode) {
     return idx;
 }
 
+/* Loops: `break` jumps are collected and patched at the loop's end, so a break
+ * inside an if-block closes correctly. Each nested loop saves the count. */
+static void add_brk(bcst *s, int at) {
+    if (s->nbrk >= 32) { bc_err(s); return; }
+    s->brk[s->nbrk++] = at;
+}
+static void patch_brks(bcst *s, int from) {
+    for (int i = from; i < s->nbrk; i++) patch_here(s, s->brk[i]);
+    s->nbrk = from;
+}
+
 /* patch a jump's bx to point at the current end of code */
 static void patch_here(bcst *s, int at) {
     if (at < 0) return;
@@ -617,6 +631,7 @@ static void stmt(bcst *s, ex *e) {
     }
     case N_FORNUM: {
         /* R[A]=init R[A+1]=limit R[A+2]=step ; body ; FORLOOP back */
+        int nb0 = s->nbrk;
         int save_nloc = s->nloc, save_reg = s->nextreg;
         int a = newreg(s);
         newreg(s); newreg(s);                        /* limit, step */
@@ -642,6 +657,7 @@ static void stmt(bcst *s, ex *e) {
          * cannot run at all; skipping to just after FORLOOP is the continuation
          * point. Getting this wrong made a 10M loop run its body once. */
         s->p->code[prep].bx = (loop + 1) - (prep + 1);
+        patch_brks(s, nb0);
         s->nloc = save_nloc; s->nextreg = save_reg;
         return;
     }
@@ -663,6 +679,7 @@ static void stmt(bcst *s, ex *e) {
         return;
     }
     case N_WHILE: {
+        int nb0 = s->nbrk;
         int top = s->p->ncode;
         int c = expr(s, e->e1, -1);
         int jf = emit(s, BC_JMPIFNOT, c, 0, 0, 0);
@@ -671,6 +688,7 @@ static void stmt(bcst *s, ex *e) {
         int back = emit(s, BC_JMP, 0, 0, 0, 0);
         s->p->code[back].bx = top - (back + 1);
         patch_here(s, jf);
+        patch_brks(s, nb0);
         return;
     }
     case N_RETURN: {
@@ -745,6 +763,7 @@ static void stmt(bcst *s, ex *e) {
          *   nil, rebind the loop variables, run the body, jump back. */
         int nv = (int)(intptr_t)e->e4;
         if (nv < 1 || nv > 3) { bc_err(s); return; }          /* 4th = to-be-closed */
+        int nb0 = s->nbrk;
         int save_nloc = s->nloc, save_reg = s->nextreg;
         int cf = newreg(s), cs = newreg(s), cc = newreg(s), cb = newreg(s);
         for (int i = 0; i < e->nlist; i++) newreg(s);          /* the results */
@@ -780,10 +799,34 @@ static void stmt(bcst *s, ex *e) {
         int back = emit(s, BC_JMP, 0, 0, 0, 0);
         s->p->code[back].bx = iter - (back + 1);
         patch_here(s, jout);
+        patch_brks(s, nb0);
         s->nloc = save_nloc; s->nextreg = save_reg;
         return;
     }
-    case N_REPEAT: case N_GOTO: case N_LABEL: case N_BREAK:
+    case N_REPEAT: {
+        /* repeat body until cond -- the condition is INSIDE the body's scope, so
+         * the body statements are compiled inline (block() would drop the scope
+         * before the condition could see the body's locals). */
+        int nb0 = s->nbrk;
+        int save_nloc = s->nloc, save_reg = s->nextreg;
+        int top = s->p->ncode;
+        if (e->e1 && e->e1->t == N_BLOCK) {
+            for (int i = 0; i < e->e1->nlist; i++) stmt(s, e->e1->list[i]);
+        } else if (e->e1) stmt(s, e->e1);
+        int cond = expr(s, e->e2, -1);
+        int back = emit(s, BC_JMPIFNOT, cond, 0, 0, 0);
+        s->p->code[back].bx = top - (back + 1);
+        patch_brks(s, nb0);
+        s->nloc = save_nloc; s->nextreg = save_reg;
+        return;
+    }
+    case N_BREAK: {
+        if (s->nbrk == 0 && s->p->ncode == 0) { bc_err(s); return; }
+        int at = emit(s, BC_JMP, 0, 0, 0, 0);
+        add_brk(s, at);
+        return;
+    }
+    case N_GOTO: case N_LABEL:
         bc_err(s);                   /* not compiled yet: AST path handles it */
         return;
     default: bc_err(s); return;

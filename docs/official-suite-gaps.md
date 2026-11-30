@@ -3700,3 +3700,28 @@ the first result into the STATE register instead of the CONTROL register (so `ne
 string and said "bad argument #1 to 'next'"), and register numbering had to keep the triple
 and the call block disjoint.
 
+## 230: repeat/until and break on the VM; per-function compilation measured (and gated)
+
+`repeat ... until` is compiled with the condition INSIDE the body's scope (the body is
+emitted inline, not through `block()`, because the condition can see the body's locals), and
+`break` is a jump collected per loop and patched at the loop's end -- so a break inside an
+if-block inside a nested loop closes the right loop. Seven checks (repeat with the condition
+reading a body local, break in for-num/for-in/while/nested-for, repeat with a `#t` condition)
+are identical on AST, VM and PUC.
+
+Also tried: compile each FUNCTION body from the AST path, so a file with varargs at the top
+level still gets its hot functions on the VM. It works and it is fast where it works --
+sort.lua 7.88 s -> 3.99 s (1.98x) -- but constructs.lua goes from 122 s to more than 280 s,
+so it is behind `WUA_VM_FUNCS=1` and off by default until that regression is explained.
+
+Two things learned from it, both worth keeping:
+
+  * Compiling per CLOSURE CREATION is a trap: constructs.lua creates closures in loops, and
+    the first version recompiled the same body on every creation, turning 122 s into an
+    unfinished run. The compiled proto is now cached on the AST node
+    (`bcp`/`bcstate`), and `espawn_at` memsets every node it hands out, so a recycled node
+    can never carry a stale proto.
+  * A hang is not automatically the new code's fault, but it is always the new code's problem
+    to explain. The constructs.lua regression is unexplained and recorded as such rather than
+    waved through as "the suite is heavy".
+

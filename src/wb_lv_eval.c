@@ -1414,6 +1414,29 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
         fn->nparams = e->nlist;
         fn->params = e->names;
         fn->varargs = NULL; fn->nvarargs = 0;
+        fn->bc = NULL;
+        fn->upvals = NULL; fn->nupvals = 0;
+        /* Hybrid execution: a function whose body compiles runs on the register
+         * VM even when the CHUNK around it does not. Chunks are all-or-nothing,
+         * which is why the official suite files never used the VM; a leaf
+         * function that captures nothing and has no varargs can always be
+         * compiled, and the AST keeps everything else. Anything the compiler
+         * refuses leaves fn->bc NULL and the AST runs it. */
+        /* WUA_VM_FUNCS, not WUA_VM: measured 1.98x on sort.lua but constructs.lua
+         * went from 122 s to >280 s, so per-function compilation is opt-in until
+         * that regression is explained (docs/official-suite-gaps.md item 230). */
+        if (getenv("WUA_VM_FUNCS") && e->nup == 0 && !e->op) {
+            /* Compile ONCE per function body, not once per closure: constructs.lua
+             * creates closures in loops, and compiling on every creation turned a
+             * 122 s file into one that did not finish in 290 s. */
+            if (e->bcstate == 0) {
+                bc_proto *p = NULL;
+                e->bcstate = wb_lv_bc_compile(L, e->e1, e->names, e->nlist,
+                                              e->name ? e->name : "?", &p) && p ? 1 : 2;
+                e->bcp = (e->bcstate == 1) ? p : NULL;
+            }
+            if (e->bcstate == 1) fn->bc = e->bcp;
+        }
         wb_lv_value r; r.t = WB_LV_FUNCTION; r.as.fn = fn;
         return r;
     }
