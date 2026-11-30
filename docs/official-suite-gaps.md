@@ -5751,3 +5751,24 @@ PUSH and POP in each executor rather than at the single `wb_lv_call_value` entry
 Suite unaffected by the new events: 23/23 on both paths, and events.lua (which exercises the hook
 machinery hardest) passes.
 
+## 316: a coroutine.wrap handle is never collected (weak table keeps it alive)
+
+coroutine.lua:400-418 stores a `coroutine.wrap` handle in a weak-keyed/weak-valued table, drops the
+variable, collects, and asserts the entry is gone. Measured, ours against the reference:
+
+    plain table in a weak table     collected  /  collected
+    coroutine.create handle         collected  /  collected
+    coroutine.wrap handle           ALIVE      /  collected     (never started)
+    coroutine.wrap handle           ALIVE      /  collected     (suspended)
+    coroutine.wrap handle           ALIVE      /  collected     (dead)
+
+So it is not suspension: a wrap handle that was never resumed survives too. `cfn_wrap` returns a
+CFUNCTION whose `ud` is the `wb_lv_coro *`, and the coroutine's `handle_tab` is reachable only through
+that `ud` -- `wb_lv_coro` is a plain malloc'd struct the collector does not trace, so the only way the
+table can stay marked is that the CFUNCTION itself is not collected. The `coroutine.create` path
+returns the handle table directly and IS collected, which isolates the leak to functions whose `ud`
+owns a coroutine.
+
+Everything else in that block matches the reference exactly (f() 21, x()() 32, x() == f true, then
+43 and 53), so only the collection assertion fails.
+
