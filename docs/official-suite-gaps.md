@@ -7155,3 +7155,17 @@ Result: db.lua's entire line-trace section -- the block that had blocked the fil
 passes on both executors, and the file's first failure moves from :25 to :222, which is a different
 feature entirely (not line tracing).
 
+## 373: a `do` block has no instruction, so its line is not in activelines
+
+db.lua:214-223 checks `debug.getinfo(f, "L").activelines` has NO extra lines. A bare `do ... end` was
+counted as active; the reference's set skips it (there is no instruction on the `do` line -- the same
+reason the line HOOK never fires for N_DO, item 333). Split out of the N_WHILE/N_REPEAT case in the
+parse-time activelines walk.
+
+Measured on a probe with a do-block inside an if inside a function:
+
+    ours: 4,6,8,9,10,12,13,14,16,17,18        reference: 4,6,8,9,10,13,14,16,17,18
+
+(the 12 is the `do`). Identical now. db.lua still stops at :222 on a different checkactivelines case, so
+there is at least one more line-set difference; suite 25/25 on both executors.
+

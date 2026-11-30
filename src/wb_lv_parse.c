@@ -486,7 +486,14 @@ static void al_walk(parser *P, ex *e, int **v, int *n, int *cap) {
         al_walk(P, e->e3, v, n, cap);
         for (int i = 1; i < e->nlist; i += 2) al_walk(P, e->list[i], v, n, cap);
         return;
-    case N_DO: case N_WHILE: case N_REPEAT:
+    /* `do ... end` has NO instruction of its own, so its line is not active -- the
+     * reference's activelines for a function with a bare do-block skip it
+     * (measured: ours had 12 where the reference has none; db.lua:222 is exactly
+     * "no extra lines"). A while/repeat DO test on their line. */
+    case N_DO:
+        al_walk(P, e->e2 ? e->e2 : e->e1, v, n, cap);
+        return;
+    case N_WHILE: case N_REPEAT:
         al_add(P, e->line, v, n, cap);
         al_walk(P, e->e2 ? e->e2 : e->e1, v, n, cap);
         return;
