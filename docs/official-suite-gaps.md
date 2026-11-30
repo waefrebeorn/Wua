@@ -6641,3 +6641,21 @@ other value -> that value, no entry at all -> the scope's own table (the table-e
 files.lua's first failure moves from :597 to :608. Suite 24/24 on both paths, i.e. the marker change
 did not disturb the many places that rely on it.
 
+## 352: loadfile ignored MODE, and only recognised a binary chunk by its full signature
+
+Two rules PUC applies to `loadfile(file, mode, env)` that were missing:
+
+  * MODE was never read, so `loadfile(file, 'b')` on a text file loaded it happily (files.lua:607-608
+    wants nil plus a message containing "a text chunk") and `loadfile(file, 't')` on a binary file
+    tried to lex it;
+  * a file is a binary chunk when its first byte is 0x1B -- PUC reports "attempt to load a binary chunk
+    (mode is 't')" for `"\27 return 10"`, which is not a valid dump at all. We required the 12-byte
+    signature, so that file fell through to the lexer and produced a syntax error instead
+    (files.lua:609-611).
+
+Both refusals are now produced in the right order (signature byte, then mode, then header validation):
+`attempt to load a text chunk (mode is 'b')` and `attempt to load a binary chunk (mode is 't')`.
+
+Measured: files.lua's first failure moves from :611 to :772 -- the whole run of io.open/io.lines/seek
+tests between them passes. Suite 24/24 on both paths.
+

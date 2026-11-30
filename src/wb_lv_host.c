@@ -1198,10 +1198,14 @@ static char *lv_readfile(const char *path, size_t *n) {
 
 /* a string.dump() blob, loaded through the same path as load() */
 static wb_lv_value load_binary_blob(wb_lv *L, const char *src, size_t len);
+static wb_lv_value load_syntax_error(wb_lv *L, const char *msg);
 
 static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     if (n < 1 || args[0].t != WB_LV_STR) { wb_lv_error(L, "bad argument #1 to 'loadfile' (string expected)"); return wb_lv_nil(); }
+    /* loadfile(file [, mode [, env]]): MODE restricts text vs binary chunks, and
+     * files.lua:604-612 checks both refusals ("a text chunk" / "a binary chunk"). */
+    const char *lmode = (n >= 2 && args[1].t == WB_LV_STR) ? args[1].as.s : NULL;
     size_t len = 0;
     char *src = lv_readfile(args[0].as.s, &len);
     if (!src) {
@@ -1238,10 +1242,22 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
      * it. Parsing it as text gave "unexpected symbol near '<\27>'". */
     /* 12 bytes are enough to recognise it -- the 15-byte header's last three
      * (\x04\x08\x08) are version/format fields that dump_parse validates itself. */
-    if (len >= bias + 12 && !memcmp(src + bias, "\x1bLuaT\x00\x19\x93\r\n\x1a\n", 12)) {
+    /* The SIGNATURE byte alone decides "this is a binary chunk": PUC's
+     * luaL_loadfilex reports "attempt to load a binary chunk (mode is 't')" for a
+     * file that merely STARTS with 0x1B, before validating anything
+     * (files.lua:609-611 writes "\27 return 10" and expects exactly that). */
+    if (len > bias && (unsigned char)src[bias] == 0x1B) {
+        if (lmode && !strchr(lmode, 'b')) {
+            free(src);
+            return load_syntax_error(L, "attempt to load a binary chunk (mode is 't')");
+        }
         wb_lv_value r = load_binary_blob(L, src + bias, len - bias);
         free(src);
         return r;
+    }
+    if (lmode && !strchr(lmode, 't')) {
+        free(src);
+        return load_syntax_error(L, "attempt to load a text chunk (mode is 'b')");
     }
     wb_lv_pool_get(L);
     ex *root = NULL;
