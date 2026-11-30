@@ -334,3 +334,27 @@ Single-name locals in a loop body compile fine (v1/v3/v4 probes), so the trigger
 `local a, b = expr, expr` inside a loop body. Fixing these two is worth more than any further micro-
 optimisation of the dispatch loop: it is the difference between 204x and whatever the VM does on nbody.
 
+### CORRECTION to the section above
+
+The "miscompile" repro was MY bug, not the VM's: `local u,v = {1},{1}` with N=3 makes `u[2]` legitimately
+nil, and PUC raises the same error. With correctly sized tables the loop is byte-identical on PUC, the VM
+and the AST (3.0 3.0). Retracted; no VM arithmetic/multi-local bug was ever demonstrated.
+
+What IS real, and is now pinned exactly: `N_CALL` refuses when the LAST argument is a call whose OWN last
+argument is a call/method -- `f(g(h(x)))` -- via an explicit `deep` scan. Minimal proof:
+
+    d2  ... loop ... print(vBv, vv)                              BC: compile=1  (VM)
+    t7  ... loop ... io.write(string.format("%0.9f", math.sqrt(vBv)))   FIRST refusal node 7
+    t9  ... loop ... local x = math.sqrt(vBv) io.write(string.format("%0.9f", x))  compile=1
+    t2  print(string.format("%0.9f", 1.0))                       compile=1  (two levels fine)
+
+The runtime already has the machinery for it: BC_CALLALL publishes its result count (`last_n`) and
+BC_CALLVAR with c=1 consumes it, which is exactly how the one-level case `f(g(x))` is compiled today.
+
+Attempted fix: a recursive `compile_args(s, call, base, &expand)` replacing the refusal, dedented from
+the existing one-level block. It compiled (t7/t10 went from refusal to compile=1) but
+`f(g(h()))` returned 1 value where PUC returns 4, and t7/t10 then failed at RUNTIME -- the inner
+CALLALL's count did not chain through two levels of CALLVAR. Reverted; suite 25/25 both executors.
+Next attempt must propagate the inner result count explicitly (fixed args + the inner CALLALL's `last_n`
+must both reach the outer CALLVAR), not rely on a single `last_n` slot.
+
