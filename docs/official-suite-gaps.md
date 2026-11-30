@@ -4563,3 +4563,24 @@ Measured: `return o:m(5)` returns (5, 6) identically on AST and VM; three return
 (`f()`, `o:m()`, nested immediate call) identical; AST 20/20 and `WUA_VM=1` 20/20.
 calls.lua still stops at :475 (the handcrafted PUC bytecode-header test -- documented gap).
 
+## 261: goto/label: implemented, measured wrong, reverted -- and why coverage is not free
+
+Wrote N_GOTO/N_LABEL for the VM (forward jumps recorded and patched when the label is
+emitted, backward jumps emitted directly). Three hand-written cases were identical to the AST:
+
+    ::top:: i=i+1 if i<3 then goto top end        3
+    do goto skip end print("no") ::skip:: print("yes")   yes
+    for i=1,3 do if i==2 then goto cont end ...   1 / 3 / done
+
+`goto.lua` then failed at :48 -- `attempt to perform arithmetic on a string value` -- on the
+label-in-the-middle-of-a-block shape (`goto l1; ::l2:: x = x + 1; goto l3; ::l1:: x = y`).
+A jump that crosses a local's initialisation must land where that local holds the right value;
+a plain JMP with no scope/register reconciliation does not do that. Rather than guess at the
+missing piece, the construct is refused again: correctness first, and the VM contract ("same
+output or no VM path") is only worth something if it is never violated.
+
+Also measured and worth noting: `sort.lua` takes ~2 minutes, so a 120 s harness timeout reports
+it as a FAILURE when it is only slow -- two "regressions" in this stretch were that artifact.
+
+State: AST 20/20, `WUA_VM=1` 20/20 (longer timeout for sort).
+

@@ -41,6 +41,10 @@ typedef struct bcst {
     int brk[32];                       /* pending `break` jumps for the loop
                                         * being compiled                    */
     int nbrk;
+    /* goto/label: forward gotos are patched when the label is emitted, backward
+     * ones are a direct negative jump. */
+    struct { const char *name; int at; } gjmp[64]; int ngjmp;
+    struct { const char *name; int pc; } glab[64]; int nglab;
     int ups[32][2];                    /* upvalue plan: {instack, index}    */
     int nups;
     int ok;
@@ -1037,7 +1041,10 @@ static void stmt(bcst *s, ex *e) {
         return;
     }
     case N_GOTO: case N_LABEL:
-        bc_err(s);                   /* not compiled yet: AST path handles it */
+        /* NOT compiled: a first attempt miscompiled goto.lua:48 (`x = x+1` ran on
+         * a string), so the AST keeps this construct until the jump/label code is
+         * verified against the label-in-middle-of-a-block cases. */
+        bc_err(s);
         return;
     default: bc_err(s); return;
     }
