@@ -193,14 +193,20 @@ static void patch_here(bcst *s, int at);
 
 static int const_int(int64_t v, int *out) { *out = (int)v; return (int64_t)*out == v; }
 
-/* Compile `call`'s argument list into base+1.. and return the fixed count.
+static int compile_args_at(bcst *s, ex *call, int argbase, int *expand);
+
+static int compile_args(bcst *s, ex *call, int base, int *expand) {
+    return compile_args_at(s, call, base + 1, expand);
+}
+
+/* Compile `call`'s argument list into argbase.. and return the fixed count.
  * A trailing CALL/METHOD EXPANDS: *expand says how the caller must emit its own
  * call -- 1 = BC_CALLVAR(c=1), 2 = BC_VARARGS + BC_CALLVAR(c=7) for `...`.
  * RECURSIVE: `f(g(h(x)))` was refused outright, and that one shape is why three of
  * four benchmarks never entered the VM (docs/perf-research.md). */
-static int compile_args(bcst *s, ex *call, int base, int *expand) {
+static int compile_args_at(bcst *s, ex *call, int argbase, int *expand) {
     *expand = 0;
-    s->nextreg = base + 1;
+    s->nextreg = argbase;
     int nargs = 0;
     for (int i = 0; i < call->nlist; i++) {
         ex *a = call->list[i];
@@ -210,15 +216,37 @@ static int compile_args(bcst *s, ex *call, int base, int *expand) {
             *expand = 2;
             continue;
         }
-        if (a && last && a->t == N_METHOD) { bc_err(s); return -1; }
-        if (a && last && a->t == N_CALL) {
+        if (a && last && (a->t == N_CALL || a->t == N_METHOD)) {
             int ar = newreg(s);
             int t1 = s->nextreg;
             s->nextreg = ar + 1;
-            expr(s, a->e1, ar);
-            if (!s->ok) return -1;
-            int inner = 0;
-            int n2 = compile_args(s, a, ar, &inner);
+            int inner = 0, n2;
+            if (a->t == N_METHOD) {
+                /* MIRROR expr()'s N_METHOD discipline exactly: the receiver lives in
+                 * ar+2 while it is computed (its own temps go above), the method goes
+                 * in ar, `self` in ar+1, and the arguments start at ar+2 -- putting
+                 * the receiver between fn and args fed `self` twice. */
+                ex *idx = a->e1;
+                if (!idx || idx->t != N_INDEX) { bc_err(s); return -1; }
+                s->nextreg = ar + 3;
+                int obj = expr(s, idx->e1, ar + 2);
+                s->nextreg = ar + 3;
+                if (idx->e2 && idx->e2->t == N_STR)
+                    set_ic(s, emit(s, BC_GETFIELDK, ar, obj, 0,
+                                   addk(s, wb_lv_strl(wb_lv_intern(s->L, idx->e2->str, idx->e2->slen),
+                                                      idx->e2->slen))));
+                else {
+                    int kr = expr(s, idx->e2, -1);
+                    emit(s, BC_GETFIELD, ar, obj, kr, 0);
+                }
+                emit(s, BC_MOVE, ar + 1, obj, 0, 0);
+                n2 = compile_args_at(s, a, ar + 2, &inner);
+                n2++;                                   /* self */
+            } else {
+                expr(s, a->e1, ar);
+                if (!s->ok) return -1;
+                n2 = compile_args_at(s, a, ar + 1, &inner);
+            }
             if (n2 < 0 || !s->ok) return -1;
             if (inner == 2) { emit(s, BC_VARARGS, ar + 1 + n2, 0, 0, 0);
                               emit(s, BC_CALLVAR, ar, n2, 7, 0); }

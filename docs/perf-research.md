@@ -521,3 +521,27 @@ For whoever retries: compare against the working N_METHOD code in `expr()` (whic
 into `base`/`base+1` and then sets `nextreg = base + 2`); the difference is that the expanding variant must
 let the LAST argument's own call occupy the registers above `base+2` and publish its count.
 
+## SHIPPED: trailing METHOD calls expand (binarytrees 1.65 s -> 0.33 s, PUC 0.35 s)
+
+The last refusal in the benchmark set was `io.popen(s:format(...))`: a call whose final argument is a
+METHOD call that expands. `compile_args` handled a trailing N_CALL and bailed on N_METHOD.
+
+Fixed by mirroring `expr()`'s N_METHOD register discipline exactly rather than inventing one: the receiver
+is computed INTO `ar+2` (its own temporaries live above), the method lands in `ar`, `self` in `ar+1`, and
+the arguments start at `ar+2` (the receiver's slot is recycled after the MOVE). The first attempt put the
+receiver in `ar+1` and segfaulted -- putting the object between fn and the argument vector feeds `self`
+twice.
+
+`compile_args_at(s, call, argbase, &expand)` now takes the argument base explicitly, so a method call can
+compile its args from `ar+2` while `compile_args()` keeps the old `base+1` behaviour for plain calls.
+
+All four benchmarks now compile and run on the VM, outputs identical to PUC:
+
+    binarytrees 12      0.33 s   (PUC 0.35 s)   was 1.65 s, refused at compile time
+    fannkuchredux 9     0.94 s   (PUC 0.10 s)   was 18.76 s
+    spectralnorm 300    0.69 s   (PUC 0.10 s)   was 26.19 s
+    nbody 10000         0.13 s   (PUC 0.02 s)
+
+Suite 25/25 on BOTH executors. binarytrees matching PUC is the first benchmark where we are at parity or
+better; the remaining gap is per-call cost (fannkuchredux/spectralnorm ~7-9x, nbody ~6x).
+
