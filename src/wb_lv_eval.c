@@ -92,7 +92,7 @@ void wb_lv_format_err(char *out, size_t cap, const char *chunk, int line, const 
 }
 
 void wb_lv_error(wb_lv *L, const char *fmt, ...) {
-    if (getenv("WUA_TRACE") && !L->has_err) {
+    if (wb_lv_env_cached("WUA_TRACE") && !L->has_err) {
         va_list ap0; va_start(ap0, fmt);
         char raw0[400]; vsnprintf(raw0, sizeof raw0, fmt, ap0); va_end(ap0);
         fprintf(stderr, "ERRV [%s] at %s:%d\n", raw0, L->chunkname ? L->chunkname : "?", L->curline);
@@ -129,7 +129,7 @@ void wb_lv_error(wb_lv *L, const char *fmt, ...) {
 /* Raise a VALUE, as error(obj) does: Lua returns the original object, not a
  * stringified copy. */
 static void wua_dbg_dump(wb_lv *L, const char *msg) {
-    if (!getenv("WUA_TRACE")) return;
+    if (!wb_lv_env_cached("WUA_TRACE")) return;
     fprintf(stderr, "ERROR [%s] at %s:%d\n", msg ? msg : "?", L->chunkname ? L->chunkname : "?", L->curline);
     for (int i = L->nframes - 1; i >= 0 && i >= L->nframes - 14; i--)
         fprintf(stderr, "  [%d] %s%s:%u\n", i, L->cframes[i] ? "C " : "Lua ",
@@ -232,7 +232,7 @@ static wb_lv_value *env_box_new(wb_lv *L, env *e, const char *name) {
     wb_lv_table_set(L, e->cellmap, wb_lv_str(name), wb_lv_integer(e->nbox));
     e->nbox++;
     wb_lv_table_set(L, e->t, wb_lv_str(name), env_nil_marker(L));
-    if (getenv("WUA_PINDBG")) fprintf(stderr, "BOXN env=%p name=%s idx=%d box=%p\n", (void*)e, name, e->nbox-1, (void*)b);
+    if (wb_lv_env_cached("WUA_PINDBG")) fprintf(stderr, "BOXN env=%p name=%s idx=%d box=%p\n", (void*)e, name, e->nbox-1, (void*)b);
     return b;
 }
 
@@ -1079,7 +1079,7 @@ static void fire_hook(wb_lv *L, int mask_bit, const char *name) {
     if (L->in_hook || L->hook_fn.t == WB_LV_NIL || !(L->hook_mask & mask_bit)) return;
     if (L->has_err) return;
     L->in_hook = 1;
-    if (getenv("WUA_HOOKDBG")) fprintf(stderr, "EV %s name=%s line=%d nf=%d\n",
+    if (wb_lv_env_cached("WUA_HOOKDBG")) fprintf(stderr, "EV %s name=%s line=%d nf=%d\n",
         mask_bit == 1 ? "call" : "return", name ? name : "?",
         L->curline, L->nframes);
     wb_lv_value ev = wb_lv_strl(mask_bit == 1 ? "call" : "return", mask_bit == 1 ? 4 : 6);
@@ -1092,7 +1092,7 @@ static void fire_hook(wb_lv *L, int mask_bit, const char *name) {
 /* A line hook fires once per line CHANGE, before the statement runs, with the
  * line as the second argument (PUC's luaD_hook "line"). */
 static void fire_line_hook(wb_lv *L, int line) {
-    if (getenv("WUA_HOOKDBG")) fprintf(stderr, "HC line=%d last=%d cur=%d\n", line, L->hook_lastline, L->curline);
+    if (wb_lv_env_cached("WUA_HOOKDBG")) fprintf(stderr, "HC line=%d last=%d cur=%d\n", line, L->hook_lastline, L->curline);
     if (L->in_hook || L->hook_fn.t == WB_LV_NIL || !(L->hook_mask & 4)) return;
     if (line <= 0 || line == L->hook_lastline) return;
     if (L->has_err) return;
@@ -1183,7 +1183,7 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
             return r;
         }
     }
-    if (getenv("WUA_TRACE")) fprintf(stderr, "CALLNIL fn type=%d at %s:%d\n", (int)fn.t, L->chunkname ? L->chunkname : "?", L->curline);
+    if (wb_lv_env_cached("WUA_TRACE")) fprintf(stderr, "CALLNIL fn type=%d at %s:%d\n", (int)fn.t, L->chunkname ? L->chunkname : "?", L->curline);
     /* PUC names the variable when it can: "attempt to call a number value
      * (global 'bbbb')" -- errors.lua checks for the name */
     {
@@ -1255,7 +1255,7 @@ wb_lv_value wb_lv_eval_multi(wb_lv *L, ex *e, env *en, wb_lv_value **out, int *n
         }
         /* Record the callee's syntactic name so the frame can report it as
          * debug.getinfo(level).name ("namewhat" = how it was called). */
-        if (callee.t == WB_LV_NIL && getenv("WUA_TRACE")) {
+        if (callee.t == WB_LV_NIL && wb_lv_env_cached("WUA_TRACE")) {
             fprintf(stderr, "NILCALLEE at %s:%d nframes=%d kind=%d name=%s line=%d\n", L->chunkname?L->chunkname:"?", L->curline, L->nframes,
                     e->e1 ? (int)e->e1->t : -1, (e->e1 && e->e1->t == N_NAME && e->e1->name) ? e->e1->name : "?",
                     e->e1 ? e->e1->line : -1);
@@ -1403,7 +1403,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
      * (measured: db.lua's `local function foo()\nend` chunk traced 3,2,4,3,5,6,7 where
      * the reference gives 3,4,3,5,6,7). */
     if ((L->hook_mask & 4) && e && e->line > 0 && !L->in_hook && e->t != N_FUNC) {
-        if (getenv("WUA_HOOKDBG")) fprintf(stderr, "EVNODE t=%d line=%d last=%d\n", (int)e->t, e->line, L->hook_lastline);
+        if (wb_lv_env_cached("WUA_HOOKDBG")) fprintf(stderr, "EVNODE t=%d line=%d last=%d\n", (int)e->t, e->line, L->hook_lastline);
         fire_line_hook(L, e->line);
     }
     if (!e) return wb_lv_nil();
@@ -1425,7 +1425,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
         wb_lv_func *cf = L->cur_fn;
         if (cf && cf->upbox && e->i >= 0) {
             int ui = fn_upval_index(cf, (int)e->i);
-            if (getenv("WUA_PINDBG") && ui >= 0) fprintf(stderr, "READN %s decl=%d ui=%d pin=%p valt=%d\n", e->name, (int)e->i, ui, (void*)(cf->upbox?cf->upbox[ui]:NULL), (cf->upbox&&cf->upbox[ui])?cf->upbox[ui]->t:-1);
+            if (wb_lv_env_cached("WUA_PINDBG") && ui >= 0) fprintf(stderr, "READN %s decl=%d ui=%d pin=%p valt=%d\n", e->name, (int)e->i, ui, (void*)(cf->upbox?cf->upbox[ui]:NULL), (cf->upbox&&cf->upbox[ui])?cf->upbox[ui]->t:-1);
             if (ui >= 0 && cf->upbox[ui]) return *cf->upbox[ui];
         }
         return env_get(L, en, e->name);
@@ -1643,7 +1643,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
                      * fallback tested the presence marker and matched almost any
                      * nil-valued table, so the pin landed on the wrong ev. */
                     int bidx2 = env_boxidx(L, c2, un);
-                    if (getenv("WUA_PINDBG")) {
+                    if (wb_lv_env_cached("WUA_PINDBG")) {
                         wb_lv_value d3 = c2->decls ? wb_lv_table_get(L, c2->decls, wb_lv_str(un)) : wb_lv_nil();
                         fprintf(stderr, "PIN up=%s decl=%d env=%p declsGot=%d hit=%d bidx=%d cm=%p\n",
                                 un, decl, (void*)c2, (d3.t==WB_LV_INT)?(int)d3.as.i:-99, hit, bidx2, (void*)c2->cellmap);
@@ -1668,7 +1668,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
         /* WUA_VM_FUNCS, not WUA_VM: measured 1.98x on sort.lua but constructs.lua
          * went from 122 s to >280 s, so per-function compilation is opt-in until
          * that regression is explained (docs/official-suite-gaps.md item 230). */
-        if (getenv("WUA_VM_FUNCS") && e->nup == 0 && !e->op) {
+        if (wb_lv_env_cached("WUA_VM_FUNCS") && e->nup == 0 && !e->op) {
             /* Compile ONCE per function body, not once per closure: constructs.lua
              * creates closures in loops, and compiling on every creation turned a
              * 122 s file into one that did not finish in 290 s. */
@@ -1822,7 +1822,7 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
         /* Frame stack for debug.getinfo(level): a tail call reuses the frame, so
          * drop the previous entry before pushing this one. */
         int was_tail = L->tail_push;                 /* the elided row stays */
-        if (getenv("WUA_P2")) fprintf(stderr, "LOOPTOP fn=%s was_tail=%d nf=%d base=%d curline=%d\n", fn->name?fn->name:"?", was_tail, L->nframes, frame_base, L->curline);
+        if (wb_lv_env_cached("WUA_P2")) fprintf(stderr, "LOOPTOP fn=%s was_tail=%d nf=%d base=%d curline=%d\n", fn->name?fn->name:"?", was_tail, L->nframes, frame_base, L->curline);
         L->tail_push = 0;
         if (!was_tail && L->nframes > frame_base) L->nframes--;
         if (L->nframes < 512) {
@@ -1845,7 +1845,7 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
              * empty): its row prints the definition form, not a name. */
             if (was_tail) { pn = NULL; pk = NULL; }
             /* the caller's row must show the line it is CALLING from */
-            if (getenv("WUA_P2")) fprintf(stderr, "  push fn=%s nf-1=%d curline=%d fl_prev=%d was_tail=%d\n", fn->name?fn->name:"?", L->nframes-1, L->curline, L->nframes>0?(int)L->flines[L->nframes-1]:-1, was_tail);
+            if (wb_lv_env_cached("WUA_P2")) fprintf(stderr, "  push fn=%s nf-1=%d curline=%d fl_prev=%d was_tail=%d\n", fn->name?fn->name:"?", L->nframes-1, L->curline, L->nframes>0?(int)L->flines[L->nframes-1]:-1, was_tail);
             /* an elided (tail-call) row keeps its 0: the marker depends on it */
             /* The caller's row shows the line it is CALLING from (coroutine.lua:361:
              * `debug.getinfo(2).currentline == debug.getinfo(goo).linedefined`).
@@ -2832,13 +2832,13 @@ wb_lv_value wb_lv_exec_root(wb_lv *L, ex *root) {
     /* The bytecode path runs first when asked for and when the whole chunk
      * compiles; anything it refuses falls through to the AST evaluator, which
      * stays the oracle (docs/perf-research.md). */
-    if (getenv("WUA_VM")) {
+    if (wb_lv_env_cached("WUA_VM")) {
         bc_proto *p = NULL;
         int okc = wb_lv_bc_compile(L, root, NULL, 0, "main", &p);
-        if (getenv("WUA_BCDBG")) fprintf(stderr, "BC: compile=%d ncode=%d\n", okc, p ? p->ncode : -1);
+        if (wb_lv_env_cached("WUA_BCDBG")) fprintf(stderr, "BC: compile=%d ncode=%d\n", okc, p ? p->ncode : -1);
         if (okc && p) {
             wb_lv_value r = wb_lv_bc_run(L, p, NULL, 0);
-            if (getenv("WUA_BCDBG")) fprintf(stderr, "BC: ran, unsupported=%d\n", L->bc_unsupported);
+            if (wb_lv_env_cached("WUA_BCDBG")) fprintf(stderr, "BC: ran, unsupported=%d\n", L->bc_unsupported);
             if (!L->bc_unsupported) return r;
             L->bc_unsupported = 0;      /* the VM bailed: redo it on the AST */
         }

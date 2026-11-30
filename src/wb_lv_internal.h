@@ -232,7 +232,8 @@ struct wb_lv {
      * it is marking; without this a 4 MB weak-key string was freed by the very
      * next allocation and gc.lua's "count after the assignment" read 4 MB short). */
     size_t gc_birth_epoch;
-    int    gc_explicit;                   /* 1 = this cycle came from collectgarbage(),
+    int    gc_explicit;
+                   /* 1 = this cycle came from collectgarbage(),
                                            * so nothing is "toonew" to reclaim          */
     /* The register VM's live frames: a register file holds Lua values across
      * instruction boundaries and across calls, so the collector must see them or
@@ -527,6 +528,13 @@ void wb_lv_register_utf8(wb_lv *L);
 void wb_lv_register_coro(wb_lv *L);
 void wb_lv_setmetatable(wb_lv *L, wb_lv_table *t, wb_lv_table *meta);
 void wb_lv_gc_collect(wb_lv *L);
+
+/* getenv() for DIAGNOSTIC switches, cached. getenv is a linear scan of the
+ * environment block and these are checked per CALL and per INSTRUCTION: measured on
+ * this toolchain a single getenv costs ~0.5 us, which is the same order as an entire
+ * Lua->Lua call in the VM (1.28 us). The environment does not change during a run. */
+int wb_lv_env_cached(const char *name);
+const char *wb_lv_env_str(const char *name);   /* cached VALUE, for switches that read it */
 void wb_lv_gc_maybe(wb_lv *L);
 size_t wb_lv_gc_count(wb_lv *L);
 size_t wb_lv_gc_pace_bytes(wb_lv *L);

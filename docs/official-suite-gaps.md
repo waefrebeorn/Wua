@@ -6934,3 +6934,28 @@ constructs.lua compiles 204000 of them.
 
 Suite 25/25 on both executors.
 
+## 364: getenv() in the hot path -- a Lua call cost 1.28 us, 20x of it was getenv
+
+The VM's Lua->Lua call was 1.28 us against the reference's 0.010 us. The frame setup itself is cheap (a
+register window, a memset of the LIVE registers only). The cost was the DIAGNOSTIC SWITCHES: each was
+`getenv("WUA_...")`, and getenv is a linear scan of the environment block -- measured ~0.5 us here --
+executed per CALL, per INSTRUCTION (the pc-runaway check), per CLOSURE and per NEWCELL.
+
+26 hot getenv sites in wb_lv_bc.c and wb_lv_eval.c now go through `wb_lv_env_cached(name)`, which
+resolves each name once per run (a 64-entry table) and then answers from memory; the two sites that use
+the VALUE rather than its presence use `wb_lv_env_str(name)`. The environment cannot change during a run,
+so caching is exact.
+
+Measured after (VM path, reference in brackets):
+
+    call empty()            1.280 us -> 0.065 us   [0.010]
+    call add(1,2)           1.280 us -> 0.055 us   [0.010]
+    call with a local       1.275 us -> 0.060 us   [0.015]
+    load+call chunk         5.200 us -> 2.800 us   [0.600]
+    function call, AST path 5.530 us -> 0.200 us   [0.010]
+    constructs.lua           14.9 s  -> 12.0 s, passes on BOTH paths (ref 1.0 s)
+
+A Lua call is now within 6x of the reference instead of 128x. Suite 25/25 on both executors.
+
+Remaining in that benchmark: `load()` at 1.8 us (reference 0.6) -- parsing/compiling, not execution.
+

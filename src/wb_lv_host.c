@@ -16,6 +16,28 @@
 
 const char *wb_lv_version(void) { return "Lua 5.4"; }
 
+const char *wb_lv_env_str(const char *name) {
+    enum { WB_ENVCACHE = 64 };
+    static struct { const char *n; const char *v; } cache[WB_ENVCACHE];
+    static int used = 0;
+    for (int i = 0; i < used; i++)
+        if (strcmp(cache[i].n, name) == 0) return cache[i].v;
+    const char *v = getenv(name);
+    if (used < WB_ENVCACHE) { cache[used].n = name; cache[used].v = v; used++; }
+    return v;
+}
+
+int wb_lv_env_cached(const char *name) {
+    enum { WB_ENVCACHE = 64 };
+    static struct { const char *n; int v; } cache[WB_ENVCACHE];
+    static int used = 0;
+    for (int i = 0; i < used; i++)
+        if (strcmp(cache[i].n, name) == 0) return cache[i].v;
+    int v = getenv(name) != NULL;
+    if (used < WB_ENVCACHE) { cache[used].n = name; cache[used].v = v; used++; }
+    return v;
+}
+
 wb_lv *wb_lv_alloc(void) {
     wb_lv *L = (wb_lv *)calloc(1, sizeof(*L));
     if (!L) return NULL;

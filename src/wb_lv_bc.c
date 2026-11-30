@@ -58,7 +58,7 @@ static void bc_err(bcst *s) {
     /* Only the FIRST refusal is the real cause: once ok is 0 every later expr
      * reports itself, so the debug trace named whatever node was touched last
      * (it blamed N_INT and N_TABLE for a failure three levels up). */
-    if (s->ok && getenv("WUA_BCDBG"))
+    if (s->ok && wb_lv_env_cached("WUA_BCDBG"))
         fprintf(stderr, "BC: FIRST refusal node type %d (line %d) nextreg=%d nloc=%d ncode=%d depth=%d\n",
                 s->last_t, s->last_line, s->nextreg, s->nloc, s->p->ncode, s->depth);
     s->ok = 0;
@@ -1208,7 +1208,7 @@ int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
     p->ncells = s.ncells;
     p->nup = s.nups;
     if (!s.ok) { wb_lv_bc_free(L, p); return 0; }
-    if (getenv("WUA_BCDUMP")) bc_dump(p, 0);
+    if (wb_lv_env_cached("WUA_BCDUMP")) bc_dump(p, 0);
     *out = p;
     return 1;
 }
@@ -1339,17 +1339,17 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
     memset(R, 0, (size_t)nregs_live * sizeof(wb_lv_value));
     if (ncells_live > 0) memset(cells, 0, (size_t)ncells_live * sizeof(wb_lv_value *));
     for (int i = 0; i < p->nparams; i++) R[i] = (i < nargs) ? args[i] : wb_lv_nil();
-    if (getenv("WUA_BCDBG") && p->nparams > 0)
+    if (wb_lv_env_cached("WUA_BCDBG") && p->nparams > 0)
         fprintf(stderr, "ENTER %s nargs=%d p0.i=%lld p0.t=%d\n", p->name ? p->name : "?",
                 nargs, (long long)R[0].as.i, (int)R[0].t);
     bc_ins *code = p->code;
     bc_ins *I = NULL;
     int pc = 0;
     if (bc_prof < 0) {
-        const char *e = getenv("WUA_BCPROF");
+        const char *e = wb_lv_env_str("WUA_BCPROF");
         bc_prof = (e && *e && *e != '0') ? 1 : 0;
         if (bc_prof) atexit(bc_prof_dump);
-        const char *pr = getenv("WUA_VMPROBE");
+        const char *pr = wb_lv_env_str("WUA_VMPROBE");
         bc_probe = pr ? (long)atol(pr) : 0;
     }
     if (bc_probe > 0) bc_probe_proto = p->name ? p->name : "?";
@@ -1377,7 +1377,7 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
             /* Ran off the end of the code: reading past it made the dispatch read \
              * tbl[garbage opcode] and jump into nothing (heavy.lua 0xC0000005 at \
              * L_SETLOCAL with op=96). Bail to the AST instead of dying. */ \
-            if (getenv("WUA_BCDBG")) fprintf(stderr, "BC: pc runaway at %d/%d (line %d)\n", pc, p->ncode, L->curline); \
+            if (wb_lv_env_cached("WUA_BCDBG")) fprintf(stderr, "BC: pc runaway at %d/%d (line %d)\n", pc, p->ncode, L->curline); \
             L->bc_unsupported = 1; goto L_ERR; } \
         I = &code[pc++]; \
         if (I->line > 0 && I->line != L->curline) { \
@@ -1700,7 +1700,7 @@ L_CLOSURE: {
             if (instack) {
                 if (idx >= 256 || !cells[idx]) { L->bc_unsupported = 1; goto L_ERR; }
                 uv[u] = cells[idx];
-                if (getenv("WUA_BCDBG")) fprintf(stderr, "CLOSURE %s up%d <- box=%p\n", kid->name ? kid->name : "?", u, (void *)uv[u]);
+                if (wb_lv_env_cached("WUA_BCDBG")) fprintf(stderr, "CLOSURE %s up%d <- box=%p\n", kid->name ? kid->name : "?", u, (void *)uv[u]);
             } else {
                 /* the parent holds it as its OWN upvalue: share that cell */
                 if (!L->cur_fn || idx >= L->cur_fn->nupvals || !L->cur_fn->upvals ||
@@ -1764,7 +1764,7 @@ L_CALLVAR: {
     int a = BC_A(I), nfixed = BC_B(I);
     int nres3 = (BC_C(I) == 3) ? BC_BX(I) : 0;
     int n2 = nfixed + (BC_C(I) == 1 ? last_n : va_n);
-    if (getenv("WUA_BCDBG")) fprintf(stderr, "CV a=%d fixed=%d c=%d last_n=%d n2=%d R[a].t=%d\n",
+    if (wb_lv_env_cached("WUA_BCDBG")) fprintf(stderr, "CV a=%d fixed=%d c=%d last_n=%d n2=%d R[a].t=%d\n",
                                      a, nfixed, BC_C(I), last_n, n2, (int)R[a].t);
     if (nres3 > 0) {
         /* `local a, b = f(x, ...)`: several results AND a vararg tail */
@@ -1839,7 +1839,7 @@ L_NEWCELL: {
     if (!cl) { wb_lv_error(L, "out of memory"); goto L_ERR; }
     *cl = R[BC_A(I)];
     cells[idx] = cl;
-    if (getenv("WUA_BCDBG")) fprintf(stderr, "NEWCELL idx=%d box=%p t=%d\n", idx, (void *)cl, (int)cl->t);
+    if (wb_lv_env_cached("WUA_BCDBG")) fprintf(stderr, "NEWCELL idx=%d box=%p t=%d\n", idx, (void *)cl, (int)cl->t);
     NEXT();
 }
 L_GETCELL: {
@@ -1868,7 +1868,7 @@ L_SETUPVAL: {
 }
 
 L_ERR:
-    if (L->bc_unsupported && getenv("WUA_BCDBG"))
+    if (L->bc_unsupported && wb_lv_env_cached("WUA_BCDBG"))
         fprintf(stderr, "BC: BAIL at pc=%d/%d line=%d\n", pc, p->ncode, L->curline);
 L_RETURN_DONE:
     /* leaving the function closes whatever is still pending (return, fall-off-end,
