@@ -6453,3 +6453,36 @@ Next instrumented step: print `L->nframes`, `L->cframes[]`, `L->fnames[]` at eac
 inside the copy of files.lua, and diff against the section boundaries the file itself prints -- the
 first place the `files.lua` Lua frame disappears is the bug.
 
+## 343: MINIMAL REPRODUCER -- a coroutine call destroys the resumer's frame stack
+
+Item 342's "the chunk frame disappears" is now a three-line bug. files.lua:201-204 runs
+`f = coroutine.wrap(dofile)` and calls it; by :220 the chunk's frame is gone. Reduced to:
+
+    print("before wrap:", cnt())          -- cnt() counts debug.getlocal(2, i) names
+    local w = coroutine.wrap(dofile)
+    print("wrap ->", w("probes/zz_sub.lua"))
+    print("after wrap:", cnt())
+    local co = coroutine.create(dofile)
+    print(select(1, coroutine.resume(co, "probes/zz_sub.lua")))
+    print("after resume:", cnt())
+
+    Wua:  before 1  ->  after wrap 0  ->  after resume 0
+    ref:  before 3  ->  after wrap 4  ->  after resume 5
+
+`WUA_GLDBG` says what "0" is: `nframes=3 frameno=0 fenv=0x...` before the wrap, and
+`nframes=2 frameno=-1 fenv=(nil)` after it. Two frames remain and BOTH are flagged as C
+(`d_getlocal` skips those, hence frameno=-1); the main chunk's Lua frame is not restored at all.
+In files.lua the same thing happens between :200 and :220, and every later `debug.getlocal`
+in the file then answers from a stack with no Lua chunk in it -- which is why the helper at
+428-438 finds no "(for state)" and :443 asserts.
+
+NEGATIVE RESULT (reverted): saving the frame DESCRIPTOR arrays in co_save/co_restore
+(frames/cframes/fnames/flines/fnamed/fenvs for the live prefix) did NOT change the reproducer --
+it stayed 0 after the wrap. So the arrays are not what is missing; the RESUMER's saved state is
+not being restored after the coroutine finishes or after `dofile` inside it returns. The next
+step is in the resume/completion path: the dead-coroutine and returned-value branches must call
+co_restore(prev) exactly once, and `nframes`/`cframes` must be printed at each of those returns
+(`WUA_GLDBG` already prints them at every getlocal).
+
+Reverted cleanly (git checkout); suite 24/24 both paths.
+
