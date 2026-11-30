@@ -2945,3 +2945,27 @@ variables, so this is the next feature -- not an i/o bug.
 
 green 18/18 after all of it.
 
+## 201: io.lines returns FOUR values (iterator, nil, nil, handle)
+
+PUC's io.lines is a generic-for statement: iterator, state, control, and the open handle
+as the to-be-closed value, so leaving the loop closes the file. Wua returned one. Now it
+returns four, with the handle built through the same path as io.open.
+
+Two things that only showed up because of it, both measured:
+
+  - io.lines on an unopenable file must RAISE (files.lua:247), while io.open returns
+    nil, msg, errno. Returning the triple made :247 fail -- the regression appeared
+    immediately and was fixed by raising with the open message.
+  - a default-input iterator (io.lines() with no name) must NOT be closed: it is not a
+    __std stream at all after the rewrite, so the loop's close value closed the default
+    input and files.lua:409 died with "attempt to use a closed file". Default-input
+    iterators are marked __std again and return NIL as the fourth value.
+
+files.lua is back at :441-:446, which needs more than io: the test walks the loop's state
+variables with debug.getlocal and expects "(for state)" names, then asserts the handle is
+"closed file" after the loop. debug.getlocal is a stub returning nil and our generic-for
+has no named state slots, so this is the same structural gap as the closure work (item
+122): variables have no identity a debug API can name. It belongs there, not in i/o.
+
+green 18/18.
+

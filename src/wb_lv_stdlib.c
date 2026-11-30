@@ -1463,34 +1463,53 @@ static wb_lv_value i_lines(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         return wb_lv_nil();
     }
     FILE *f = NULL;
-    int is_std = 1;
-    if (n < 1 || a[0].t == WB_LV_NIL) {
-        /* io.lines() with no name reads the CURRENT DEFAULT INPUT, not stdin:
-         * files.lua:277 does io.input(file) then counts 6 lines from io.lines(). */
+    int is_std = (n < 1 || a[0].t == WB_LV_NIL);
+    wb_lv_value handle = wb_lv_nil();
+    if (n >= 1 && a[0].t == WB_LV_STR) {
+        wb_lv_value oa[2]; oa[0] = a[0]; oa[1] = wb_lv_str("r");
+        handle = i_open(L, oa, 2, NULL);
+        if (L->has_err) return wb_lv_nil();
+        if (handle.t != WB_LV_TABLE) {
+            /* io.lines on a file it cannot open RAISES (files.lua:247), unlike
+             * io.open which returns nil, msg, errno */
+            if (handle.t == WB_LV_MULTI && handle.as.multi && handle.as.multi->n >= 2)
+                wb_lv_error(L, "%s", wb_lv_tostring_intern(L, handle.as.multi->v[1]));
+            wb_lv_error(L, "cannot open file");
+            return wb_lv_nil();
+        }
+        wb_lv_value fv = wb_lv_table_get(L, handle.as.tab, wb_lv_str("f"));
+        if (fv.t == WB_LV_INT && fv.as.i) f = (FILE *)(intptr_t)fv.as.i;
+    } else {
+        /* io.lines() with no name reads the CURRENT DEFAULT INPUT */
         wb_lv_value h = wb_lv_get_global(L, "__wua_stdin");
         if (h.t == WB_LV_TABLE) {
             wb_lv_value fv = wb_lv_table_get(L, h.as.tab, wb_lv_str("f"));
-            if (fv.t == WB_LV_INT && fv.as.i) f = (FILE *)(intptr_t)fv.as.i;
+            if (fv.t == WB_LV_INT && fv.as.i) { f = (FILE *)(intptr_t)fv.as.i; handle = h; }
         }
         if (!f) f = stdin;
-    } else if (n >= 1 && a[0].t == WB_LV_STR) {
-        f = fopen(a[0].as.s, "r");
-        if (f) filereg_add(L, f);
-        if (!f) { wb_lv_error(L, "cannot open file"); return wb_lv_nil(); }
-        is_std = 0;
     }
     wb_lv_table *t = wb_lv_table_new(L, 0, 4);
     wb_lv_table_set(L, t, wb_lv_str("f"), wb_lv_integer((int64_t)(intptr_t)f));
+    wb_lv_table_set(L, t, wb_lv_str("h"), handle);      /* so the loop can close it */
+    /* a default-input iterator neither owns nor closes the stream */
     if (is_std) wb_lv_table_set(L, t, wb_lv_str("__std"), wb_lv_bool(1));
-    if (n >= 2) {   /* io.lines(file, fmt, ...): the formats drive the read */
-        wb_lv_table *fm = wb_lv_table_new(L, 0, (int)n);
-        for (int i = 1; i < n; i++) wb_lv_table_set(L, fm, wb_lv_integer(i), a[i]);
+    if (n >= 2) {
+        wb_lv_table *fm = wb_lv_table_new(L, 0, n);
+        for (int i2 = 1; i2 < n; i2++) wb_lv_table_set(L, fm, wb_lv_integer(i2), a[i2]);
         wb_lv_value fv; fv.t = WB_LV_TABLE; fv.as.tab = fm;
         wb_lv_table_set(L, t, wb_lv_str("fmts"), fv);
     }
     wb_lv_value it; it.t = WB_LV_TABLE; it.as.tab = t;
     wb_lv_setmetatable(L, t, line_methods(L));
-    return it;
+    /* PUC returns FOUR values: iterator, state, control, and the handle as the
+     * to-be-closed value, so `for l in io.lines(f) do break end` closes the file
+     * (files.lua:441-446 reaches that handle with debug.getlocal). */
+    {
+        wb_lv_value out[4];
+        out[0] = it; out[1] = wb_lv_nil(); out[2] = wb_lv_nil();
+        out[3] = is_std ? wb_lv_nil() : handle;
+        return wb_lv_multi_value(L, out, 4);
+    }
 }
 
 /* io.write goes to the CURRENT default output (io.output(f) redirects it), and
