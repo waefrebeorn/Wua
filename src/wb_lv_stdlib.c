@@ -4,6 +4,7 @@
  */
 #include <errno.h>
 #include "wb_lv_internal.h"
+#include "wb_lv_bc.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -2187,6 +2188,14 @@ static wb_lv_value d_setupvalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_func *fn = a[0].as.fn;
     int idx = (int)wb_lv_tointeger(a[1], NULL);
     if (idx < 1 || idx > fn->nup) return wb_lv_nil();
+    /* a bytecode closure's upvalues are real cells: write through the box, so a
+     * sibling closure sharing the cell sees the new value (Lua's semantics). */
+    if (fn->bc && idx <= fn->nupvals && fn->upvals && fn->upvals[idx - 1]) {
+        *fn->upvals[idx - 1] = a[2];
+        const char *un = (fn->upname && idx - 1 < fn->nup) ? fn->upname[idx - 1] : "?";
+        wb_lv_value out[2]; out[0] = wb_lv_str(un); out[1] = a[2];
+        return wb_lv_multi_value(L, out, 2);
+    }
     const char *nm = fn->upname[idx - 1];
     if (!strcmp(nm, "_ENV")) {
         if (fn->defining) wb_lv_table_set(L, fn->defining->t, wb_lv_str("_ENV"), a[2]);
@@ -2256,6 +2265,13 @@ static wb_lv_value d_upvalueid(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (n < 2 || a[0].t != WB_LV_FUNCTION || !a[0].as.fn) return wb_lv_nil();
     wb_lv_func *fn = a[0].as.fn;
     int idx = (int)wb_lv_tointeger(a[1], NULL);
+    if (fn->bc) {
+        /* a compiled closure's upvalue IS a box: the box address is the identity,
+         * and two closures that captured the same declaration share it. */
+        if (idx < 1 || idx > fn->bc->nup || idx > fn->nupvals) return wb_lv_nil();
+        if (!fn->upvals || !fn->upvals[idx - 1]) return wb_lv_nil();
+        return light_udata(L, (void *)fn->upvals[idx - 1]);
+    }
     if (idx < 1 || idx > fn->nup) return wb_lv_nil();
     const char *nm = fn->upname[idx - 1];
     /* A cell is a DECLARATION INSTANCE: every closure that resolves the same
@@ -2288,7 +2304,26 @@ static wb_lv_value d_upvalueid(wb_lv *L, wb_lv_value *a, int n, void *ud) {
  * when both sides name the same variable; anything else would need real
  * upvalue cells, and silently pretending otherwise would be a lie. */
 static wb_lv_value d_upvaluejoin(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)a; (void)n; (void)ud;
+    (void)ud;
+    if (n < 4 || a[0].t != WB_LV_FUNCTION || a[2].t != WB_LV_FUNCTION ||
+        !a[0].as.fn || !a[2].as.fn) {
+        wb_lv_error(L, "bad argument to 'upvaluejoin' (function expected)");
+        return wb_lv_nil();
+    }
+    wb_lv_func *f1 = a[0].as.fn, *f2 = a[2].as.fn;
+    int i1 = (int)wb_lv_tointeger(a[1], NULL), i2 = (int)wb_lv_tointeger(a[3], NULL);
+    /* Two compiled closures: rebind the box. A real upvalue join -- the first
+     * closure's variable becomes the second's, so writes are shared. */
+    if (f1->bc && f2->bc && f1->upvals && f2->upvals &&
+        i1 >= 1 && i1 <= f1->bc->nup && i2 >= 1 && i2 <= f2->bc->nup &&
+        i1 <= f1->nupvals && i2 <= f2->nupvals) {
+        f1->upvals[i1 - 1] = f2->upvals[i2 - 1];
+        return wb_lv_nil();
+    }
+    if (i1 < 1 || i1 > f1->nup) { wb_lv_error(L, "invalid upvalue index"); return wb_lv_nil(); }
+    if (i2 < 1 || i2 > f2->nup) { wb_lv_error(L, "invalid upvalue index"); return wb_lv_nil(); }
+    /* The AST model has no boxes: joining two variables would need real cells
+     * (docs/plan-variable-cells.md); pretending to succeed would be a lie. */
     return wb_lv_nil();
 }
 

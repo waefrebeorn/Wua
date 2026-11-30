@@ -3753,3 +3753,30 @@ Suite state after the fix: green 18/18 with WUA_VM=1; the six long-standing fail
 same lines under WUA_VM_FUNCS=1, so the hybrid path introduces no new divergence -- those are
 the AST-level item-122/cells gaps, not VM bugs.
 
+## 232: debug.upvalue* now real for VM closures; the three identity failures are cell-bound
+
+`debug.upvalueid` returned a synthesised (scope, name, decl) identity and
+`debug.upvaluejoin` was a documented no-op, so closure.lua:266, goto.lua:203 and calls.lua:405
+failed on upvalue IDENTITY. Bytecode closures have real boxes, so those two now use them:
+
+  * `upvalueid` on a compiled closure returns the box address -- two closures that captured
+    the same declaration share it, and a block that runs twice gets two;
+  * `upvaluejoin` on two compiled closures REBINDS the box (f1->upvals[i] = f2->upvals[j]),
+    which is genuine sharing, and raises "invalid upvalue index" for bad indices so
+    `assert(not pcall(...))` holds;
+  * `setupvalue` on a compiled closure writes through the box.
+
+Measured: no change at those three lines. The reason is the useful part -- those tests'
+closures capture upvalues, and a function whose nested function captures an enclosing local
+is REFUSED by the compiler (that refusal is what keeps semantics honest), so the closures are
+AST closures and never see a box. The probe `local function mk() local n=1 return function()
+n=n+1 ... end, function() return n end end` prints identical results on AST, VM, WUA_VM_FUNCS
+and PUC, so the box model itself is right where it is used.
+
+Conclusion, recorded so it is not re-litigated: closure.lua:266, goto.lua:203 and
+calls.lua:405 are blocked on item 122 -- cells in the AST -- not on debug plumbing and not on
+the VM. That is the next piece of structural work, and the VM has already proven the design
+(box per declaration, created where the declaration executes, captured per iteration).
+
+Green 18/18 with WUA_VM=1 after the change.
+
