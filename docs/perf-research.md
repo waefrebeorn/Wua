@@ -378,3 +378,35 @@ opcode-semantics change plus a compiler change, which is why it is not being rus
 removes is worth 200x on three benchmarks, and shipping it half-right would silently truncate results in
 programs that nobody would think to test.
 
+### Third attempt: correct values, but a 6x perf trap and one suite regression
+
+Implemented the whole chain (CALLVAR expand mode that keeps all results and republishes `last_n`, a
+c=7 mode for "args = varargs, results expand", the recursive compiler, and `return f()` /
+`return a, f()` compiled through it). Multi-value behaviour then matched PUC exactly:
+
+    f(g(h()))                     1        (PUC 1)
+    (function(...) ...)(h())      3        (PUC 3)
+    return select('#', ...)       3, 0, 3  (PUC 3, 0, 3)   <- was 1, 1, 3 on the clean tree
+    format("%s%s%s", three())     abc      (PUC abc)
+    t7 io.write(format(... sqrt()))   1.732050808 (PUC same)
+
+Two reasons it is NOT shipped:
+
+  * PERF: the expand path went through wb_lv_call_value (the general call path) because only it reports
+    how many values came back. spectralnorm then COMPILED (ncode=103) and ran in 158 s -- 4.6x SLOWER than
+    falling back to the AST (34.65 s), and nbody went 0.13 s -> 0.88 s. Any expand mode MUST use the VM
+    fast path (bc_run + expand of the returned MULTI) or the "fix" makes the benchmarks worse.
+  * CORRECTNESS: errors.lua:528 fails under WUA_VM=1 with the change (25/25 -> 24/25). Unresolved.
+
+Reverted; suite 25/25 both executors at the pre-attempt commit.
+
+SEPARATE, PRE-EXISTING BUG confirmed on the clean tree, worth fixing on its own: `return f()` truncates
+to one value in the VM.
+
+    local function f(...) return select('#',...) end
+    print(f(1,2,3))   -- PUC 3   clean tree 1
+    print(f())        -- PUC 0   clean tree 1
+
+`return f()` and `return a, f()` must compile as CALLALL + RETVAR(c=2); today the single-value case falls
+through the generic path and reads one register.
+
