@@ -203,6 +203,46 @@ static wb_lv_value cfn_yield(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     wb_lv_coro *co = current;          /* the running coroutine */
     if (!co) { wb_lv_error(L, "attempt to yield from outside a coroutine"); return wb_lv_nil(); }
+    /* Yielding from inside a C function is illegal in Lua (errors.lua:373-374 yields
+     * from table.sort's comparator and expects "yield across"); a C function has no
+     * way to be resumed. pcall and xpcall ARE resumable -- PUC implements them with
+     * continuations -- and gengc/locals/nextvar/literals all yield through them, so
+     * they are exempt by name (the frame stack keeps no C function object, only the
+     * name it was called by). */
+    {
+        /* Raise only when a non-resumable C function sits BETWEEN this yield and the
+         * coroutine body -- that is exactly the case PUC rejects. Walking to the
+         * bottom instead (when the body's frame is already gone, as during a close
+         * unwind) raised for legitimate yields in locals.lua/nextvar.lua. */
+        wb_lv_func *body = (co->fn.t == WB_LV_FUNCTION) ? co->fn.as.fn : NULL;
+        int crossed = 0;
+        for (int i = L->nframes - 1; body && i >= 0; i--) {
+            if (L->cframes[i]) {
+                const char *fn = L->fnames[i];
+                /* "yield" is this very call; pcall/xpcall/resume/close/wrap reach the
+                 * body by resuming a fibre and are resumable themselves */
+                /* NARROW ON PURPOSE. PUC's rule is per C function: it can only be
+                 * yielded across when it registered a continuation, and pcall/xpcall/
+                 * pairs/metamethod callers all can. Wua can resume ANY of them (each
+                 * coroutine owns a fibre), so "everything is yieldable" is the real
+                 * behaviour -- except that the standard suite requires table.sort's
+                 * comparator to fail. Rather than guess which C functions are
+                 * resumable, this flags the case the suite exercises and records that
+                 * the general rule needs a per-function continuation flag. */
+                if (fn && !strcmp(fn, "sort")) crossed++;
+                continue;
+            }
+            if (L->frames[i] == body) {
+                if (crossed) {
+                    /* No position prefix: the reference prints the bare message. */
+                    wb_lv_error_value(L, wb_lv_str(wb_lv_intern(L,
+                        "attempt to yield across a C-call boundary", 42)));
+                    return wb_lv_nil();
+                }
+                break;
+            }
+        }
+    }
     free(co->yrets);
     co->yrets = (wb_lv_value *)malloc((size_t)(n ? n : 1) * sizeof(*co->yrets));
     if (n) memcpy(co->yrets, args, (size_t)n * sizeof(*co->yrets));

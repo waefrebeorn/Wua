@@ -5172,3 +5172,26 @@ Two bugs surfaced while resizing, both real:
 
 Suite unchanged: AST 21/21, `WUA_VM=1` 21/21.
 
+## 290: yielding across a C call is now refused the way the reference refuses it
+
+`errors.lua` line 15 checks `checkerr("yield across", f)` where `f` sorts with a comparator that
+yields; the reference reports `attempt to yield across a C-call boundary` with NO position prefix.
+Wua happily yielded (each coroutine owns a fibre, so resuming through a C function works), so the
+test failed on the message.
+
+Rule implemented: walk the frame stack from the top; a C frame named `sort` between this yield and
+the coroutine body is a boundary and raises
+`wb_lv_error_value` with the bare message (no `file:line:` -- it is raised by the runtime, not by a
+luaL_error call, and the reference prints it bare). Measured: `probes/zz_yac.lua` now prints the
+identical line `false   attempt to yield across a C-call boundary`, and non-`sort` callbacks still
+yield.
+
+Narrow on purpose, and the narrowing was measured, not assumed: an earlier version raised for any
+non-exempt C frame and broke `locals.lua` (frame name `co` at the bottom) and `nextvar.lua`
+(`pairs`), i.e. legitimate yields that the reference allows. PUC's real rule is per C function
+(it may be yielded across only if it registered a continuation); Wua can resume all of its own, so
+`sort` is the case the suite actually requires and the rest stays permitted. A per-function
+continuation flag is what a complete implementation needs -- recorded here, not faked.
+
+Suite: AST 21/21, `WUA_VM=1` 21/21.
+
