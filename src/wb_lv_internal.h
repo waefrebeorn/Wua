@@ -231,6 +231,8 @@ struct wb_lv {
      * it is marking; without this a 4 MB weak-key string was freed by the very
      * next allocation and gc.lua's "count after the assignment" read 4 MB short). */
     size_t gc_birth_epoch;
+    int    gc_explicit;                   /* 1 = this cycle came from collectgarbage(),
+                                           * so nothing is "toonew" to reclaim          */
     /* The register VM's live frames: a register file holds Lua values across
      * instruction boundaries and across calls, so the collector must see them or
      * it will free a table that is still in a register. Linked list on the C

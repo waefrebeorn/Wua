@@ -3272,7 +3272,12 @@ void wb_lv_gc_collect(wb_lv *L) {
             char *p = L->lstr[i];
             if (!p) continue;
             lstrhdr *hd = WB_LV_LSTRHDR(p);
-            if (hd->gen == L->gc_birth_epoch) { L->lstr[keep++] = p; continue; }  /* born since the last completed cycle */
+            /* "Born during this cycle" protects a string from the collection that its own
+             * ALLOCATION triggered -- but an explicit collectgarbage() must reclaim what
+             * the script already dropped (gc.lua:464 frees a 2^22-byte key with ONE call;
+             * with the epoch rule applied there too it took a second one and the count
+             * window at :465 failed). */
+            if (!L->gc_explicit && hd->gen == L->gc_birth_epoch) { L->lstr[keep++] = p; continue; }
             if (strset_has(&g, p)) { L->lstr[keep++] = p; }
             else {
                 if (L->str_bytes >= hd->len + 1) L->str_bytes -= hd->len + 1;

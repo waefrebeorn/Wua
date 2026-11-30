@@ -550,7 +550,10 @@ static wb_lv_value cfn_collectgarbage(wb_lv *L, wb_lv_value *args, int n, void *
         if (ispause) L->gc_pause = want; else L->gc_stepmul = want;
         return wb_lv_integer(was);
     }
-    if (!strcmp(opt, "collect")) { wb_lv_gc_collect(L); return wb_lv_integer(0); }
+    if (!strcmp(opt, "collect")) {
+        L->gc_explicit = 1; wb_lv_gc_collect(L); L->gc_explicit = 0;
+        return wb_lv_integer(0);
+    }
     if (strcmp(opt, "step") && strcmp(opt, "count") && strcmp(opt, "isrunning") &&
         strcmp(opt, "stop") && strcmp(opt, "restart") && strcmp(opt, "collect") &&
         strcmp(opt, "incremental") && strcmp(opt, "generational") &&

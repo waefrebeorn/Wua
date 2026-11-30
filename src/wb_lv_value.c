@@ -210,7 +210,14 @@ static unsigned strhash(const char *s, size_t n) {
  * reuses slots freed in the previous sweep, so a program that allocates and
  * drops strings forever does not grow it without bound. */
 void wb_lv_lstr_register(wb_lv *L, char *p) {
-    if (L->nlstr_dead > 0) { L->lstr_dead[--L->nlstr_dead] = NULL; return; }
+    /* The old code RETURNED here, so once the first sweep recorded a dead slot
+     * every later long string was never registered -- invisible to the sweep, its
+     * bytes never released. Measured: gc.lua's two 2^22-byte keys were the only
+     * long strings in the registry and collectgarbage("count") stayed 8 MB high
+     * forever, while 46420 dead 64-byte strings piled up in the list. The dead
+     * record is dropped (its arena block stays allocated until the reuse pass
+     * below exists) and the new string is ALWAYS registered. */
+    if (L->nlstr_dead > 0) L->lstr_dead[--L->nlstr_dead] = NULL;
     if (L->nlstr >= L->clstr) {
         int nc = L->clstr ? L->clstr * 2 : 32;
         char **nl = (char **)wb_lv_arena_alloc(L, (size_t)nc * sizeof(char *));

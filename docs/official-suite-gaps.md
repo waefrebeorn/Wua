@@ -6792,3 +6792,31 @@ in the other state. That one-cycle slack is the remaining difference.
 
 (The GB diagnostic now prints str= as well: `WUA_GB=1`.)
 
+## 359: long strings stopped being registered after the first sweep
+
+`wb_lv_lstr_register` began with
+
+    if (L->nlstr_dead > 0) { L->lstr_dead[--L->nlstr_dead] = NULL; return; }
+
+so once ONE sweep had recorded a dead long string, EVERY later long string was never registered: the
+sweep could not see it, its bytes were never released, and `collectgarbage("count")` stayed high forever.
+Measured in gc.lua's context: the registry held 46420 dead 64-byte strings and NOT ONE of the 2^22-byte
+keys the test creates (they were invisible), which is why the count never fell and :465 failed.
+
+It now always registers the new string and only trims the dead list (the dead blocks' arena memory is
+still not reused -- a free-list of long-string blocks is the follow-up that would make that reclaimable).
+
+With this plus item 358 (marking strings held by weak tables) and the explicit-cycle epoch rule:
+
+    gc.lua           :465 -> :477
+    gc_dbg.lua       :478 (the same assert)
+    gc_dbg2.lua      :480 (the same assert)
+    gengc, gc6, tracegc: green
+    25-file suite    : 25/25 on both executors
+
+What remains is the `count() <= m + 1` assertion at the end of the block. It is now a SCALE question, not
+a collection one: after erasing everything ours reads 1547.000 KB against a baseline m of 1543.000
+(delta 4 KB) where the reference reads 61.690 against 61.116 (delta 0.635). Our absolute figure is an
+arena/table estimate, 25x the reference's allocator figure, and the 4 KB delta is the granularity of that
+estimate -- matching `m + 1` needs finer accounting, not a different collector.
+
