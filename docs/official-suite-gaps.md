@@ -4417,3 +4417,29 @@ those four are the next work item on that path.
 Meanwhile the default path's one open suite bug is unchanged: locals.lua :576 under
 `WUA_VM=1`, proven GC-timing (item 245).
 
+## 255: upvalues now CHAIN through nested functions (PUC's singlevaraux)
+
+`resolve_upval` only looked at the immediate parent frame, so a closure nested two functions
+deep could not reach a chunk local at all: the lookup failed and the WHOLE chunk was refused.
+Implemented the recursive form -- if the parent does not hold the name as a local cell, the
+parent resolves it as ITS upvalue and the child shares that cell (`instack = 0`), and
+`BC_CLOSURE` now builds such an upvalue from `L->cur_fn->upvals[idx]` instead of requiring a
+frame cell.
+
+Measured: AST 20/20, `WUA_VM=1` 19/20 (locals.lua :576 only) -- no regressions.
+
+And the measurement that matters for coverage: on the suite, **varargs are the blocker**, not
+nesting. Refusal causes right now:
+
+    sort.lua     N_VARARG at :15  (N_LOCALFUNC at :14 is the cascade)
+    strings.lua  N_VARARG at :14
+    closure.lua  N_NAME at :20 -> now resolved, next refusal is further in
+    calls.lua    N_RETURN at :19
+    db.lua       N_RETURN at :8
+    goto.lua     N_GOTO at :47
+
+Almost every official file defines at least one `function f(...)`, so VM coverage of the suite
+needs VARARGS before anything else: a per-frame vararg region, a single-value `BC_VARARG`, and
+a variable-arity call/return (`BC_VARARGS` + `BC_CALL` with nargs = -1) for `f(...)` / `return ...`.
+That is the next work item, and it is the one that unlocks running the suite on the VM at all.
+

@@ -150,13 +150,24 @@ static void declare(bcst *s, const char *nm, int slot) {
  * chunk is refused and runs on the AST, so no closure can get wrong semantics. */
 static int resolve_upval(bcst *s, const char *nm) {
     if (!s->parent) return -1;
+    int instack = 1, cellidx = -1;
     int e = find_loce(s->parent, nm);
-    if (e < 0 || !s->parent->loc[e].is_cell) return -1;
-    int cellidx = s->parent->loc[e].slot;
+    if (e >= 0) {
+        if (!s->parent->loc[e].is_cell) return -1;
+        cellidx = s->parent->loc[e].slot;
+    } else {
+        /* The parent sees this name only as ITS upvalue: chain it, exactly as
+         * PUC's singlevaraux does. Without this a closure nested two functions
+         * deep could not reach a chunk local at all and the whole chunk was
+         * refused (closure.lua:20, the a[i] = function() ... B.g ... end case). */
+        int pu = resolve_upval(s->parent, nm);
+        if (pu < 0) return -1;
+        instack = 0; cellidx = pu;
+    }
     for (int i = 0; i < s->nups; i++)
-        if (s->ups[i][0] == 1 && s->ups[i][1] == cellidx) return i;
+        if (s->ups[i][0] == instack && s->ups[i][1] == cellidx) return i;
     if (s->nups >= 32) return -1;
-    s->ups[s->nups][0] = 1;               /* instack: a cell of the parent frame */
+    s->ups[s->nups][0] = instack;
     s->ups[s->nups][1] = cellidx;
     return s->nups++;
 }
@@ -1182,8 +1193,16 @@ L_CLOSURE: {
         if (!uv) { wb_lv_error(L, "out of memory"); goto L_ERR; }
         for (int u = 0; u < kid->nup; u++) {
             int instack = kid->updesc[2 * u], idx = kid->updesc[2 * u + 1];
-            if (!instack || idx < 0 || idx >= 256 || !cells[idx]) { L->bc_unsupported = 1; goto L_ERR; }
-            uv[u] = cells[idx];
+            if (idx < 0) { L->bc_unsupported = 1; goto L_ERR; }
+            if (instack) {
+                if (idx >= 256 || !cells[idx]) { L->bc_unsupported = 1; goto L_ERR; }
+                uv[u] = cells[idx];
+            } else {
+                /* the parent holds it as its OWN upvalue: share that cell */
+                if (!L->cur_fn || idx >= L->cur_fn->nupvals || !L->cur_fn->upvals ||
+                    !L->cur_fn->upvals[idx]) { L->bc_unsupported = 1; goto L_ERR; }
+                uv[u] = L->cur_fn->upvals[idx];
+            }
         }
         fn->upvals = uv;
         fn->nupvals = kid->nup;
