@@ -102,6 +102,7 @@ struct wb_lv {
      * marker itself keeps propagating through the same error slot. */
     int has_close_err; wb_lv_value close_errv;
     int curline;                     /* line of the node being executed      */
+    wb_lv_value cur_cf;              /* the C function currently running  */
     const char *chunkname;
     wb_lv_func *cur_fn;
     /* Lightweight call stack for debug.getinfo(level) / __close's "name of the

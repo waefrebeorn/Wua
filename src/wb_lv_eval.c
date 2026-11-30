@@ -74,7 +74,12 @@ void wb_lv_error(wb_lv *L, const char *fmt, ...) {
         va_list ap; va_start(ap, fmt);
         vsnprintf(raw, sizeof raw, fmt, ap);
         va_end(ap);
-        wb_lv_format_err(L->err, sizeof L->err, L->chunkname, L->curline, raw);
+        /* PUC's luaL_error adds luaL_where(L,1); for a C function that is the
+         * empty string, so "bad argument #1 to 'math.sin'" carries NO position. */
+        if (L->cur_cf.t == WB_LV_CFUNCTION && !strncmp(raw, "bad argument ", 13))
+            snprintf(L->err, sizeof L->err, "%s", raw);
+        else
+            wb_lv_format_err(L->err, sizeof L->err, L->chunkname, L->curline, raw);
         L->has_err = 1;
     }
     if (L->njmp > 0) longjmp(L->jmp[L->njmp - 1], 1);
@@ -906,6 +911,8 @@ static void fire_line_hook(wb_lv *L, int line) {
 int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_lv_value **out) {
     *out = NULL;
     if (fn.t == WB_LV_CFUNCTION) {
+        wb_lv_value save_cf = L->cur_cf;   /* error messages name the C function */
+        L->cur_cf = fn;
         /* C functions occupy a frame too: debug.getinfo(2) inside a __close
          * handler must report the caller as "pcall" (locals.lua:444). */
         int fi = L->nframes;
@@ -925,11 +932,11 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
             if (n <= 0) return 0;
             wb_lv_value *res = WB_LV_ALLOCN(wb_lv_value, n, L);
             memcpy(res, r.as.multi->v, (size_t)n * sizeof(*res));
-            *out = res; return n;
+            *out = res; L->cur_cf = save_cf; return n;
         }
         wb_lv_value *res = WB_LV_ALLOCN(wb_lv_value, 1, L);
         res[0] = r;
-        *out = res; return 1;
+        *out = res; L->cur_cf = save_cf; return 1;
     }
     if (fn.t == WB_LV_FUNCTION) {
         int base = L->sp;

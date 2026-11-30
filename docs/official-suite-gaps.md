@@ -2209,3 +2209,27 @@ Green set 18/18. errors.lua still stops at :30 with the remaining message cases
 (light userdata, "FILE* expected, got My Type", the C-function name in "bad argument
 #1 to '?'" -- we do not carry a name for a C function passed as a value).
 
+## 170: C functions now have names, so argument errors name them
+
+"bad argument #1 to '?' (number expected, got FILE*)" was our worst message: our
+C function value is a (fn, ud) pair with no name, so a function passed as a VALUE
+-- pcall(math.sin, x) -- could not be named at all.
+
+Registration now records name -> function in one table keyed by "fn:ud" (the ud
+matters: m_trig1 serves sin, cos, tan, ... through its ud), each library's
+registration block supplies its prefix, and `wb_lv_call_value` tracks the running
+C function so an error inside it can look the name up. The function's own
+registered name wins over the call site, which for pcall(f) has no name at all.
+
+    pcall(math.sin, io.stdin)   -> bad argument #1 to 'math.sin' (number expected, got FILE*)
+    pcall(math.floor, "x")      -> bad argument #1 to 'math.floor' (number expected, got string)
+    pcall(string.rep, "x", "y") -> bad argument #2 to 'string.rep' (...)
+
+Also: PUC's luaL_error adds luaL_where(L,1), which for a C function is the empty
+string, so an argument error carries NO position prefix. Ours printed
+"cn4.lua:1: bad argument ..."; now "bad argument ...".
+
+Green 19/19 (constructs included). errors.lua still stops at :30; the remaining
+cases I have measured are the light-userdata messages and "(FILE* expected, got My
+Type)" (a typecheck that should fail and does not).
+

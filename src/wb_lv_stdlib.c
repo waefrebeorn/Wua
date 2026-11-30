@@ -22,13 +22,47 @@ static int64_t check_int(wb_lv *L, wb_lv_value v, const char *who, int n) {
     return i;
 }
 
+/* C functions have no name of their own, so "bad argument #1 to 'math.sin'" printed
+ * "bad argument #1 to '?'" when the function was passed as a VALUE. Registration
+ * records name -> function in one table, and the library prefix is supplied by the
+ * registering block. */
+static const char *cfname_prefix = "";
+static void cfname_set2(wb_lv *L, void *f, void *ud, const char *name) {
+    wb_lv_value reg = wb_lv_get_global(L, "__wua_cfnname");
+    if (reg.t != WB_LV_TABLE) {
+        reg.t = WB_LV_TABLE; reg.as.tab = wb_lv_table_new(L, 0, 64);
+        if (!reg.as.tab) return;
+        wb_lv_set_global(L, "__wua_cfnname", reg);
+    }
+    char full[128];
+    snprintf(full, sizeof full, "%s%s", cfname_prefix ? cfname_prefix : "", name);
+    char key[64];
+    snprintf(key, sizeof key, "%p:%p", f, ud);   /* m_trig1 serves sin/cos/tan */
+    wb_lv_table_set(L, reg.as.tab, wb_lv_str(wb_lv_intern(L, key, strlen(key))),
+                    wb_lv_str(wb_lv_intern(L, full, strlen(full))));
+}
+static const char *cfname_lookup(wb_lv *L, wb_lv_value v) {
+    wb_lv_value reg = wb_lv_get_global(L, "__wua_cfnname");
+    if (reg.t != WB_LV_TABLE || v.t != WB_LV_CFUNCTION || !v.as.cf.f) return NULL;
+    char key[64];
+    snprintf(key, sizeof key, "%p:%p", (void *)v.as.cf.f, v.as.cf.ud);
+    wb_lv_value n = wb_lv_table_get(L, reg.as.tab, wb_lv_str(wb_lv_intern(L, key, strlen(key))));
+    return (n.t == WB_LV_STR && n.as.s) ? n.as.s : NULL;
+}
+
 /* math functions take numbers and say so: math.floor({}) raises "number
  * expected" rather than returning nil (math.lua:701). */
 static double check_num(wb_lv *L, wb_lv_value v, const char *who, int n) {
     int ok;
     double d = wb_lv_tonumber(v, &ok);
-    if (!ok) wb_lv_error(L, "bad argument #%d to '%s' (number expected, got %s)",
-                         n, who, wb_lv_type_name(v.t));
+    if (!ok) {
+        /* the function's OWN registered name wins over the call site: pcall(f) has
+         * no call-site name, and a method call only knows the method */
+        const char *nm = cfname_lookup(L, L->cur_cf);
+        if (!nm && who && *who && strcmp(who, "?")) nm = who;
+        wb_lv_error(L, "bad argument #%d to '%s' (number expected, got %s)",
+                    n, nm ? nm : "?", wb_lv_type_name_of(v));
+    }
     return d;
 }
 
@@ -341,10 +375,10 @@ static wb_lv_value t_move(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     return a[di];
 }
 
-void wb_lv_register_table(wb_lv *L) {
+void wb_lv_register_table(wb_lv *L) { cfname_prefix = "table.";
     wb_lv_table *t = wb_lv_table_new(L, 0, 8);
 #define T(name, fn) { wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf.f = fn; v.as.cf.ud = NULL; \
-    wb_lv_table_set(L, t, wb_lv_str(name), v); }
+    wb_lv_table_set(L, t, wb_lv_str(name), v); cfname_set2(L, (void *)(fn), NULL, name); }
     T("insert", t_insert);
     T("remove", t_remove);
     T("concat", t_concat);
@@ -682,12 +716,25 @@ static wb_lv_value m_trig1(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     int ok = 0;
     double x = 0;
     if (n < 1)
-        wb_lv_error(L, "bad argument #1 to '%s' (number expected, got no value)",
-                    L->pending_name ? L->pending_name : "?");
+    {
+        const char *nm = cfname_lookup(L, L->cur_cf);     /* the function's own name
+            * wins: pending_name is the CALL SITE, which for pcall(f, ...) is nothing
+            * and for a method call is the method name without its library */
+        if (!nm && L->pending_name && *L->pending_name && strcmp(L->pending_name, "?"))
+            nm = L->pending_name;
+        wb_lv_error(L, "bad argument #1 to '%s' (number expected, got no value)", nm ? nm : "?");
+    }
     x = wb_lv_tonumber(a[0], &ok);
     if (!ok)
+    {
+        const char *nm = cfname_lookup(L, L->cur_cf);     /* the function's own name
+            * wins: pending_name is the CALL SITE, which for pcall(f, ...) is nothing
+            * and for a method call is the method name without its library */
+        if (!nm && L->pending_name && *L->pending_name && strcmp(L->pending_name, "?"))
+            nm = L->pending_name;
         wb_lv_error(L, "bad argument #1 to '%s' (number expected, got %s)",
-                    L->pending_name ? L->pending_name : "?", wb_lv_type_name_of(a[0]));
+                    nm ? nm : "?", wb_lv_type_name_of(a[0]));
+    }
     return wb_lv_number(((double (*)(double))ud)(x));
 }
 static wb_lv_value m_deg(wb_lv *L, wb_lv_value *a, int n, void *ud) {
@@ -726,10 +773,11 @@ static wb_lv_value m_log(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     return wb_lv_number(log(x));
 }
 
-void wb_lv_register_math(wb_lv *L) {
+void wb_lv_register_math(wb_lv *L) { cfname_prefix = "math.";
     wb_lv_table *t = wb_lv_table_new(L, 0, 24);
+
 #define M(name, fn) { wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf.f = fn; v.as.cf.ud = NULL; \
-    wb_lv_table_set(L, t, wb_lv_str(name), v); }
+    wb_lv_table_set(L, t, wb_lv_str(name), v); cfname_set2(L, (void *)(fn), NULL, name); }
     M("floor", m_floor); M("ceil", m_ceil); M("abs", m_abs); M("sqrt", m_sqrt);
     M("max", m_max); M("min", m_min); M("fmod", m_fmod); M("modf", m_modf);
     M("tointeger", m_tointeger); M("type", m_type); M("ult", m_ult);
@@ -745,7 +793,7 @@ void wb_lv_register_math(wb_lv *L) {
 #undef M
     /* trig handlers dispatch the libc function through ud */
 #define TU(name, libfn) { wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf.f = m_trig1; v.as.cf.ud = (void *)(libfn); \
-    wb_lv_table_set(L, t, wb_lv_str(name), v); }
+    wb_lv_table_set(L, t, wb_lv_str(name), v); cfname_set2(L, v.as.cf.f, v.as.cf.ud, name); }
     TU("sin", sin); TU("cos", cos); TU("tan", tan);
     TU("asin", asin); TU("acos", acos); TU("atan", atan);
     TU("sinh", sinh); TU("cosh", cosh); TU("tanh", tanh);
@@ -760,7 +808,7 @@ void wb_lv_register_math(wb_lv *L) {
       v.as.i = INT64_MIN;
       wb_lv_table_set(L, t, wb_lv_str("mininteger"), v); }
 #define T(name, fn) { wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf.f = m_trig1; v.as.cf.ud = (void *)(fn); \
-    wb_lv_table_set(L, t, wb_lv_str(name), v); }
+    wb_lv_table_set(L, t, wb_lv_str(name), v); cfname_set2(L, v.as.cf.f, v.as.cf.ud, name); }
     T("sin", sin); T("cos", cos); T("tan", tan);
     T("asin", asin); T("acos", acos); T("exp", exp);
 #undef T
@@ -892,10 +940,10 @@ static wb_lv_value o_setlocale(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     return wb_lv_str(wb_lv_intern(L, r, strlen(r)));
 }
 
-void wb_lv_register_os(wb_lv *L) {
+void wb_lv_register_os(wb_lv *L) { cfname_prefix = "os.";
     wb_lv_table *t = wb_lv_table_new(L, 0, 8);
 #define O(name, fn) { wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf.f = fn; v.as.cf.ud = NULL; \
-    wb_lv_table_set(L, t, wb_lv_str(name), v); }
+    wb_lv_table_set(L, t, wb_lv_str(name), v); cfname_set2(L, (void *)(fn), NULL, name); }
     O("time", o_time); O("clock", o_clock); O("date", o_date);
     O("getenv", o_getenv); O("exit", o_exit);
     O("remove", o_remove); O("rename", o_rename); O("tmpname", o_tmpname);
@@ -1819,10 +1867,10 @@ static wb_lv_value d_traceback_noop(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     return wb_lv_nil();
 }
 
-void wb_lv_register_debug(wb_lv *L) {
+void wb_lv_register_debug(wb_lv *L) { cfname_prefix = "debug.";
     wb_lv_table *t = wb_lv_table_new(L, 0, 8);
 #define D(name, fn) { wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf.f = fn; v.as.cf.ud = NULL; \
-    wb_lv_table_set(L, t, wb_lv_str(name), v); }
+    wb_lv_table_set(L, t, wb_lv_str(name), v); cfname_set2(L, (void *)(fn), NULL, name); }
     D("traceback", d_traceback); D("getinfo", d_getinfo); D("getlocal", d_getlocal);
     D("sethook", d_sethook); D("gethook", d_gethook);
     D("getmetatable", d_getmetatable); D("setmetatable", d_setmetatable);
@@ -2093,10 +2141,10 @@ static wb_lv_value u_codes(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     return wb_lv_multi_value(L, (wb_lv_value[]){ it, a[0], wb_lv_integer(0) }, 3);
 }
 
-void wb_lv_register_utf8(wb_lv *L) {
+void wb_lv_register_utf8(wb_lv *L) { cfname_prefix = "utf8.";
     wb_lv_table *t = wb_lv_table_new(L, 0, 8);
 #define U(name, fn) { wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf.f = fn; v.as.cf.ud = NULL; \
-    wb_lv_table_set(L, t, wb_lv_str(name), v); }
+    wb_lv_table_set(L, t, wb_lv_str(name), v); cfname_set2(L, (void *)(fn), NULL, name); }
     U("len", u_len); U("char", u_char); U("codepoint", u_codepoint);
     U("offset", u_offset); U("codes", u_codes);
 #undef U
@@ -2109,10 +2157,10 @@ void wb_lv_register_utf8(wb_lv *L) {
     wb_lv_set_global(L, "utf8", tv);
 }
 
-void wb_lv_register_io(wb_lv *L) {
+void wb_lv_register_io(wb_lv *L) { cfname_prefix = "io.";
     wb_lv_table *t = wb_lv_table_new(L, 0, 8);
 #define I(name, fn) { wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf.f = fn; v.as.cf.ud = NULL; \
-    wb_lv_table_set(L, t, wb_lv_str(name), v); }
+    wb_lv_table_set(L, t, wb_lv_str(name), v); cfname_set2(L, (void *)(fn), NULL, name); }
     I("write", i_write); I("read", i_read); I("open", i_open); I("lines", i_lines);
     I("input", i_input); I("output", i_output); I("close", i_close);
     I("flush", i_flush);
