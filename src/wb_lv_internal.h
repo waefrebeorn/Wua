@@ -388,6 +388,8 @@ struct wb_lv_func {
     ex *body;                  /* N_BLOCK                                    */
     struct bc_proto *bc;       /* non-NULL: this closure is bytecode, run it on
                                 * the register VM instead of the AST           */
+    wb_lv_value **upvals;      /* cells captured by a bytecode closure        */
+    int nupvals;
     const char *name;
     int defline, endline;      /* debug.getinfo linedefined/lastlinedefined  */
     int *activelines; int nactivelines;   /* lines of code inside the function */

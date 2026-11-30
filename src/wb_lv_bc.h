@@ -59,6 +59,11 @@ typedef enum {
     BC_SETFIELD,   /* R[B][R[C]] = R[A]            */
     BC_SETFIELDK,  /* R[B][K[Bx]] = R[A]           */
     BC_CLOSURE,    /* A = closure(bx-th nested proto) */
+    BC_NEWCELL,    /* cells[Bx] = new cell = R[A]         */
+    BC_GETCELL,    /* A = *cells[Bx]                      */
+    BC_SETCELL,    /* *cells[Bx] = R[A]                   */
+    BC_GETUPVAL,   /* A = *upvals[Bx]                     */
+    BC_SETUPVAL,   /* *upvals[Bx] = R[A]                  */
     BC__COUNT
 } wb_lv_op;
 
@@ -76,6 +81,10 @@ typedef struct bc_proto {
     int       maxregs;
     struct bc_proto **kids;       /* nested protos, in BC_CLOSURE order  */
     int       nkids, ckids;
+    /* upvalue capture plan: desc[i] is instack ? the parent frame's cell index
+     * : the parent's upvalue index (PUC's encoding, negated). */
+    int      *updesc; int nup;
+    int       ncells;
     const char *src;
     char     *name;
 } bc_proto;

@@ -1449,7 +1449,11 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
     /* a closure compiled to bytecode runs on the register VM; everything else
      * runs on the AST, which is the oracle (docs/perf-research.md) */
     if (fn->bc) {
+        /* the VM needs to know WHICH closure is running: upvalues live on it */
+        wb_lv_func *save_self = L->cur_fn;
+        L->cur_fn = fn;
         wb_lv_value r = wb_lv_bc_run(L, fn->bc, args, nargs);
+        L->cur_fn = save_self;
         if (L->has_err) return 0;
         stk_push(L, r);
         return 1;

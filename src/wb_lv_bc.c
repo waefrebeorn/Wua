@@ -21,9 +21,9 @@
 
 /* ------------------------------------------------------------------ compile */
 
-typedef struct { const char *name; int slot; } bc_local;
+typedef struct { const char *name; int slot; int is_cell; } bc_local;
 
-typedef struct {
+typedef struct bcst {
     wb_lv *L;
     bc_proto *p;
     int last_t;                        /* node type being compiled (debug)  */
@@ -32,6 +32,14 @@ typedef struct {
     int maxreg;
     bc_local loc[256];
     int nloc;
+    int ncells;                        /* captured locals live in cells     */
+    const char **nested;               /* names used inside a nested function
+                                        * body: those locals must be cells   */
+    int nnested;
+    struct bcst *parent;
+    int depth;
+    int ups[32][2];                    /* upvalue plan: {instack, index}    */
+    int nups;
     int ok;
 } bcst;
 
@@ -76,17 +84,60 @@ static int newreg(bcst *s) {
     return r;
 }
 
-static int find_local(bcst *s, const char *nm) {
+static int find_loce(bcst *s, const char *nm) {
     for (int i = s->nloc - 1; i >= 0; i--)
-        if (s->loc[i].name == nm || !strcmp(s->loc[i].name, nm)) return s->loc[i].slot;
+        if (s->loc[i].name == nm || !strcmp(s->loc[i].name, nm)) return i;
     return -1;
 }
 
+static int find_local(bcst *s, const char *nm) {
+    int i = find_loce(s, nm);
+    return (i >= 0 && !s->loc[i].is_cell) ? s->loc[i].slot : -1;
+}
+
+static int name_is_nested(bcst *s, const char *nm) {
+    for (int i = 0; i < s->nnested; i++)
+        if (s->nested[i] == nm || !strcmp(s->nested[i], nm)) return 1;
+    return 0;
+}
+
+/* Declare a local. One whose name is used inside a nested function becomes a
+ * CELL: the value is copied into a fresh box and both the parent and the child
+ * reach it through that box. Declared inside a loop body, the box is therefore
+ * created per iteration -- exactly Lua's per-iteration upvalue. */
 static void declare(bcst *s, const char *nm, int slot) {
     if (s->nloc >= 256) { bc_err(s); return; }
+    int is_cell = (slot >= 0) && name_is_nested(s, nm);
+    if (is_cell) {
+        int idx = s->ncells++;
+        if (idx > 32767) { bc_err(s); return; }
+        emit(s, BC_NEWCELL, slot, 0, 0, idx);
+        s->loc[s->nloc].name = nm;
+        s->loc[s->nloc].slot = idx;
+        s->loc[s->nloc].is_cell = 1;
+        s->nloc++;
+        return;
+    }
     s->loc[s->nloc].name = nm;
     s->loc[s->nloc].slot = slot;
+    s->loc[s->nloc].is_cell = 0;
     s->nloc++;
+}
+
+/* Resolve a name as an upvalue of the current function: the enclosing function
+ * must hold it in a cell. Returns the upvalue index, or -1 -- in which case the
+ * chunk is refused and runs on the AST, so no closure can get wrong semantics. */
+static int resolve_upval(bcst *s, const char *nm) {
+    if (!s->parent) return -1;
+    int e = find_loce(s->parent, nm);
+    if (e < 0 || !s->parent->loc[e].is_cell) return -1;
+    int cellidx = s->parent->loc[e].slot;
+    for (int i = 0; i < s->nups; i++)
+        if (s->ups[i][0] == 1 && s->ups[i][1] == cellidx) return i;
+    if (s->nups >= 32) return -1;
+    s->ups[s->nups][0] = 1;               /* instack: a cell of the parent frame */
+    s->ups[s->nups][1] = cellidx;
+    return s->nups++;
 }
 
 static int expr(bcst *s, ex *e, int dest);
@@ -126,9 +177,18 @@ static int expr(bcst *s, ex *e, int dest) {
     }
     case N_STR: emit(s, BC_LOADK, r, 0, 0, addk(s, wb_lv_strl(wb_lv_intern(s->L, e->str, e->slen), e->slen))); return r;
     case N_NAME: {
-        int slot = find_local(s, e->name);
-        if (slot >= 0) { emit(s, BC_GETLOCAL, r, slot, 0, 0); return r; }
-        if (e->i >= 0) { bc_err(s); return r; }   /* a local we lost track of */
+        int le = find_loce(s, e->name);
+        if (le >= 0) {
+            if (s->loc[le].is_cell) emit(s, BC_GETCELL, r, 0, 0, s->loc[le].slot);
+            else emit(s, BC_GETLOCAL, r, s->loc[le].slot, 0, 0);
+            return r;
+        }
+        if (e->i >= 0) {                          /* a local of an enclosing function */
+            int u = resolve_upval(s, e->name);
+            if (u < 0) { bc_err(s); return r; }
+            emit(s, BC_GETUPVAL, r, 0, 0, u);
+            return r;
+        }
         emit(s, BC_GETGLOBAL, r, 0, 0, addk(s, wb_lv_strl(wb_lv_intern(s->L, e->name, strlen(e->name)), strlen(e->name))));
         return r;
     }
@@ -290,6 +350,81 @@ static int expr(bcst *s, ex *e, int dest) {
 
 static void stmt(bcst *s, ex *e);
 
+/* Collect every N_NAME inside the nested functions of `body` (recursively): a
+ * local with one of these names has to live in a cell so a child can capture it.
+ * Name-based and therefore conservative -- shadowing may box a local no closure
+ * reaches, which costs a copy and is never wrong. Only fields that really are
+ * expression pointers are walked: a blind e1/e2/e3 descent segfaulted with
+ * 0xC0000005 because N_LOCAL leaves them unset. */
+static void collect_nested(ex *e, bcst *s, int inside_fn) {
+    if (!e) return;
+    if (inside_fn && e->t == N_NAME && e->name) {
+        if (s->nnested < 4096) {
+            int seen = 0;
+            for (int i = 0; i < s->nnested; i++)
+                if (s->nested[i] == e->name) { seen = 1; break; }
+            if (!seen) s->nested[s->nnested++] = e->name;
+        }
+        return;
+    }
+    switch (e->t) {
+    case N_FUNC:      collect_nested(e->e1, s, 1); return;
+    case N_LOCALFUNC: collect_nested(e->e1, s, 1); return;
+    case N_FUNCSTAT:  collect_nested(e->e2, s, 1); return;
+    case N_BLOCK:
+        for (int i = 0; i < e->nlist; i++) collect_nested(e->list[i], s, inside_fn);
+        return;
+    case N_LOCAL: {
+        /* names are in names[], values in keys[] -- list[] is NOT set for a
+         * local, and walking it segfaulted */
+        int nv = (int)(intptr_t)e->e4;
+        ex **vals = (ex **)e->keys;
+        for (int i = 0; i < nv && vals; i++) collect_nested(vals[i], s, inside_fn);
+        return;
+    }
+    case N_ASSIGN: {
+        int nv = (int)(intptr_t)e->e4;
+        ex **vals = (ex **)e->keys;
+        for (int i = 0; i < e->nlist && e->list; i++) collect_nested(e->list[i], s, inside_fn);
+        for (int i = 0; i < nv && vals; i++) collect_nested(vals[i], s, inside_fn);
+        return;
+    }
+    case N_BINOP: case N_INDEX: case N_AND: case N_OR:
+        collect_nested(e->e1, s, inside_fn); collect_nested(e->e2, s, inside_fn); return;
+    case N_UNARY: case N_PAREN: case N_DO:
+        collect_nested(e->e1, s, inside_fn); return;
+    case N_CALL: case N_METHOD:
+        collect_nested(e->e1, s, inside_fn);
+        for (int i = 0; i < e->nlist; i++) collect_nested(e->list[i], s, inside_fn);
+        return;
+    case N_TABLE:
+        for (int i = 0; i < e->nlist; i++) {
+            if (e->keys && e->keys[i]) collect_nested(e->keys[i], s, inside_fn);
+            collect_nested(e->list[i], s, inside_fn);
+        }
+        return;
+    case N_IF:
+        collect_nested(e->e1, s, inside_fn);
+        collect_nested(e->e2, s, inside_fn);
+        collect_nested(e->e3, s, inside_fn);
+        return;
+    case N_WHILE:
+        collect_nested(e->e1, s, inside_fn); collect_nested(e->e2, s, inside_fn); return;
+    case N_REPEAT:
+        collect_nested(e->e1, s, inside_fn); collect_nested(e->e2, s, inside_fn); return;
+    case N_FORNUM:
+        collect_nested(e->e1, s, inside_fn); collect_nested(e->e2, s, inside_fn);
+        collect_nested(e->e3, s, inside_fn); collect_nested(e->e4, s, inside_fn); return;
+    case N_FORIN:
+        collect_nested(e->e1, s, inside_fn); collect_nested(e->e2, s, inside_fn); return;
+    case N_RETURN:
+        for (int i = 0; i < e->nlist; i++) collect_nested(e->list[i], s, inside_fn);
+        return;
+    default:
+        return;                        /* leaves and unknowns: nothing to walk */
+    }
+}
+
 /* Add a nested proto. The child compiler starts with an EMPTY local scope, so a
  * name that is a local of the enclosing function has a decl id but no slot here
  * -- which is exactly how an upvalue is detected and refused (upvalues need
@@ -311,6 +446,10 @@ static int addkid(bcst *s, ex *fnnode) {
     bcst cs;
     memset(&cs, 0, sizeof cs);
     cs.L = s->L; cs.p = kid; cs.ok = 1;
+    cs.parent = s;
+    cs.depth = s->depth + 1;
+    cs.nested = (const char **)wb_lv_arena_alloc(s->L, 4096 * sizeof(char *));
+    collect_nested(fnnode->e1, &cs, 0);
     kid->nparams = fnnode->nlist;
     for (int i = 0; i < fnnode->nlist; i++) {
         int slot = newreg(&cs);
@@ -319,6 +458,13 @@ static int addkid(bcst *s, ex *fnnode) {
     block(&cs, fnnode->e1);
     emit(&cs, BC_RETURN, 255, 0, 0, 0);
     kid->maxregs = cs.maxreg + 8;
+    kid->ncells = cs.ncells;
+    kid->nup = cs.nups;
+    if (cs.nups > 0) {
+        kid->updesc = (int *)wb_lv_arena_alloc(s->L, (size_t)cs.nups * 2 * sizeof(int));
+        if (kid->updesc) memcpy(kid->updesc, cs.ups, (size_t)cs.nups * 2 * sizeof(int));
+        else kid->nup = 0;
+    }
     if (!cs.ok) bc_err(s);
     int idx = p->nkids;
     p->kids[p->nkids++] = kid;
@@ -382,11 +528,17 @@ static void stmt(bcst *s, ex *e) {
             }
             if (t->t != N_NAME) { bc_err(s); return; }
             int rr = expr(s, vals[i], -1);
-            int slot = find_local(s, t->name);
-            if (slot >= 0) emit(s, BC_SETLOCAL, slot, rr, 0, 0);
-            else if (t->i < 0)
+            int le = find_loce(s, t->name);
+            if (le >= 0) {
+                if (s->loc[le].is_cell) emit(s, BC_SETCELL, rr, 0, 0, s->loc[le].slot);
+                else emit(s, BC_SETLOCAL, s->loc[le].slot, rr, 0, 0);
+            } else if (t->i < 0)
                 emit(s, BC_SETGLOBAL, rr, 0, 0, addk(s, wb_lv_strl(wb_lv_intern(s->L, t->name, strlen(t->name)), strlen(t->name))));
-            else { bc_err(s); return; }
+            else {
+                int u = resolve_upval(s, t->name);
+                if (u < 0) { bc_err(s); return; }
+                emit(s, BC_SETUPVAL, rr, 0, 0, u);
+            }
             s->nextreg = rr;
         }
         return;
@@ -396,13 +548,20 @@ static void stmt(bcst *s, ex *e) {
         int save_nloc = s->nloc, save_reg = s->nextreg;
         int a = newreg(s);
         newreg(s); newreg(s);                        /* limit, step */
+        /* The VISIBLE loop variable is a register of its own (a+3): FORLOOP owns
+         * a..a+2, so a body assignment to the variable must not disturb the
+         * counter -- `for i=1,3 do n=n+i i=i*10 end` adds 1,2,3 and still ends. */
+        int var = newreg(s);
         expr(s, e->e1, a);
         expr(s, e->e2, a + 1);
         if (e->e3) expr(s, e->e3, a + 2);
         else emit(s, BC_LOADINT, a + 2, 0, 0, 1);
         int prep = emit(s, BC_FORPREP, a, 0, 0, 0);
-        declare(s, e->names[0], a);
         int body_start = s->p->ncode;
+        /* Declared INSIDE the body: a captured control variable gets a box per
+         * iteration (Lua's per-iteration upvalue), filled from the counter. */
+        if (name_is_nested(s, e->names[0])) declare(s, e->names[0], a);
+        else { emit(s, BC_MOVE, var, a, 0, 0); declare(s, e->names[0], var); }
         block(s, e->e4);
         int loop = emit(s, BC_FORLOOP, a, 0, 0, 0);
         /* FORLOOP jumps BACK to the body while the loop continues */
@@ -523,6 +682,8 @@ int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
     bcst s;
     memset(&s, 0, sizeof s);
     s.L = L; s.p = p; s.ok = 1;
+    s.nested = (const char **)wb_lv_arena_alloc(L, 4096 * sizeof(char *));
+    collect_nested(body, &s, 0);
     p->nparams = nparams;
     for (int i = 0; i < nparams; i++) {
         int slot = newreg(&s);
@@ -531,6 +692,8 @@ int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
     block(&s, body);
     emit(&s, BC_RETURN, 255, 0, 0, 0);      /* fall-through return */
     p->maxregs = s.maxreg + 8;
+    p->ncells = s.ncells;
+    p->nup = s.nups;
     if (!s.ok) { wb_lv_bc_free(L, p); return 0; }
     *out = p;
     return 1;
@@ -540,7 +703,9 @@ int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
 
 wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
     wb_lv_value R[256];
+    wb_lv_value *cells[256];        /* captured locals: one box per declaration */
     memset(R, 0, sizeof R);
+    memset(cells, 0, sizeof cells);
     for (int i = 0; i < p->nparams; i++) R[i] = (i < nargs) ? args[i] : wb_lv_nil();
     bc_ins *code = p->code;
     bc_ins *I = NULL;
@@ -559,7 +724,8 @@ wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
         &&L_JMP, &&L_JMPIF, &&L_JMPIFNOT, &&L_FORPREP, &&L_FORLOOP,
         &&L_CALL, &&L_RETURN, &&L_CLOSE, &&L_SETTOP,
         &&L_NEWTABLE, &&L_GETFIELD, &&L_GETFIELDK, &&L_SETFIELD, &&L_SETFIELDK,
-        &&L_CLOSURE
+        &&L_CLOSURE, &&L_NEWCELL, &&L_GETCELL, &&L_SETCELL, &&L_GETUPVAL,
+        &&L_SETUPVAL
     };
 #define NEXT() do { I = &code[pc++]; goto *tbl[BC_OP(I)]; } while (0)
 #else
@@ -686,7 +852,52 @@ L_CLOSURE: {
     fn->nparams = kid->nparams;
     fn->defining = NULL;
     fn->varargs = NULL; fn->nvarargs = 0;
+    fn->nupvals = 0; fn->upvals = NULL;
+    if (kid->nup > 0) {
+        wb_lv_value **uv = (wb_lv_value **)wb_lv_arena_alloc(L, (size_t)kid->nup * sizeof(wb_lv_value *));
+        if (!uv) { wb_lv_error(L, "out of memory"); goto L_ERR; }
+        for (int u = 0; u < kid->nup; u++) {
+            int instack = kid->updesc[2 * u], idx = kid->updesc[2 * u + 1];
+            if (!instack || idx < 0 || idx >= 256 || !cells[idx]) { L->bc_unsupported = 1; goto L_ERR; }
+            uv[u] = cells[idx];
+        }
+        fn->upvals = uv;
+        fn->nupvals = kid->nup;
+    }
     { wb_lv_value fv; fv.t = WB_LV_FUNCTION; fv.as.fn = fn; R[BC_A(I)] = fv; }
+    NEXT();
+}
+L_NEWCELL: {
+    int idx = BC_BX(I);
+    if (idx < 0 || idx >= 256) { L->bc_unsupported = 1; goto L_ERR; }
+    wb_lv_value *cl = (wb_lv_value *)wb_lv_arena_alloc(L, sizeof(wb_lv_value));
+    if (!cl) { wb_lv_error(L, "out of memory"); goto L_ERR; }
+    *cl = R[BC_A(I)];
+    cells[idx] = cl;
+    NEXT();
+}
+L_GETCELL: {
+    int idx = BC_BX(I);
+    if (idx < 0 || idx >= 256 || !cells[idx]) { L->bc_unsupported = 1; goto L_ERR; }
+    R[BC_A(I)] = *cells[idx];
+    NEXT();
+}
+L_SETCELL: {
+    int idx = BC_BX(I);
+    if (idx < 0 || idx >= 256 || !cells[idx]) { L->bc_unsupported = 1; goto L_ERR; }
+    *cells[idx] = R[BC_A(I)];
+    NEXT();
+}
+L_GETUPVAL: {
+    int idx = BC_BX(I);
+    if (!L->cur_fn || idx < 0 || idx >= L->cur_fn->nupvals) { L->bc_unsupported = 1; goto L_ERR; }
+    R[BC_A(I)] = *L->cur_fn->upvals[idx];
+    NEXT();
+}
+L_SETUPVAL: {
+    int idx = BC_BX(I);
+    if (!L->cur_fn || idx < 0 || idx >= L->cur_fn->nupvals) { L->bc_unsupported = 1; goto L_ERR; }
+    *L->cur_fn->upvals[idx] = R[BC_A(I)];
     NEXT();
 }
 

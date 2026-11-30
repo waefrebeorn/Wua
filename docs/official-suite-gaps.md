@@ -3561,3 +3561,38 @@ whole, and the reason is worth recording: its closures capture `n` from the encl
 benchmark function, so the chunk needs UPVALUES -- which is the next step, and the one item
 122 / cells is about.
 
+## 225: upvalues on the VM -- boxes keyed by declaration, captured per iteration
+
+A local whose name appears inside a nested function becomes a CELL (a heap box):
+`NEWCELL` copies the register into a fresh box at the declaration site, and both the
+parent and the child reach it through `GETCELL`/`SETCELL` and `GETUPVAL`/`SETUPVAL`. The
+child's capture plan is recorded on the proto as `(instack, cell index)` pairs, filled from
+the creating frame's cell array.
+
+Because the box is created where the declaration executes, a local declared inside a loop
+body is boxed PER ITERATION -- which is Lua's per-iteration upvalue, not an approximation of
+it. `for i=1,5, fs[i]=function() return i end` yields 1,2,3,4,5.
+
+The numeric `for` needed its own correction for the same reason: FORLOOP owns registers
+a..a+2, so the VISIBLE loop variable is a separate register (a+3) refreshed each iteration.
+Without it `for i=1,3 do n=n+i i=i*10 end` added only 1 and then exited, because the body's
+assignment to `i` had written the loop counter.
+
+Measured:
+
+    upvalue  1M calls mutating an upvalue   4.606 s -> 0.129 s   35.7x   (PUC 0.020, 6.5x)
+    closure  100k closures + 100k calls     1.160 s -> 0.049 s   23.7x   (PUC 0.025, 2.0x)
+
+Sixteen checks identical on AST, VM and PUC 5.4.8 (upvalue mutation in a loop, a counter
+closure returning na/nb/nc, per-iteration capture, capture-then-reassign, capture a table,
+two calls sharing an upvalue, loop-variable mutation, nested arithmetic). Green set 12/12
+with WUA_VM=1.
+
+NOTE ON THE RECOVERY: this turn began by restoring `src/wb_lv_bc.c` from HEAD. A slice edit
+had deleted the definitions of `expr`, `addkid` and `block` while leaving their forward
+declarations, so the tree did not build. Restoring from HEAD and re-applying the upvalue
+patches in labelled steps (each asserting its anchor) rebuilt it; the second crash
+(`0xC0000005` in `collect_nested`) was a blind `e1/e2/e3` descent over N_LOCAL, whose
+`list[]` is never set. Both are recorded because both are the same lesson: an anchor that
+silently matches a superset deletes code without saying so.
+
