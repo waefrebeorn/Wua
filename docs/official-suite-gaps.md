@@ -3725,3 +3725,31 @@ Two things learned from it, both worth keeping:
     to explain. The constructs.lua regression is unexplained and recorded as such rather than
     waved through as "the suite is heavy".
 
+## 231: the constructs.lua "regression" was a silent miscompile -- every block-else was dropped
+
+Item 230 recorded constructs.lua going from 122 s to >280 s under WUA_VM_FUNCS and called it
+unexplained. It is explained, and it was not slowness: `if C then A else B end` was compiled
+WITHOUT the else branch whenever the else was a block (the guard tested
+`e->e3->t != N_BLOCK`), so `if i>0 then i=i-1 else return end` never returned and
+constructs.lua's `while 1 do ... end` looped forever.
+
+Found with a new tool rather than by reading: `WUA_VMPROBE=N` prints the enclosing proto and
+source line every N instructions. The last samples before the kill said `VMPROBE f:206`,
+`:207`, `:208` -- exactly the `while 1 do if i>0 then i=i-1; else return; end end` helper.
+Sampling turned "somewhere in a 900-line file" into one line of code in eight seconds.
+
+The else branch is now compiled whenever `e->e3` exists, with elseif chains
+(`e->list[2i]`, `e->list[2i+1]`) supported and every branch's exit jump patched at the end.
+Measured: constructs.lua 118.04 s on WUA_VM_FUNCS=1 vs 122.22 s on the AST -- the ">280 s
+regression" is gone entirely.
+
+That also means earlier evidence was luckier than it looked: `if x>5 then print('big') else
+print('small') end` printed "big" because the condition was TRUE; the else branch was never
+compiled and nothing noticed. Five new checks (else-only, elseif chains, else inside a loop,
+if/elseif/else returning strings, mixed parity loop) now pass on AST, VM and PUC.
+
+Suite state after the fix: green 18/18 with WUA_VM=1; the six long-standing failures
+(files 443, calls 405, closure 266, goto 203, coroutine 218, cstack 108) fail at exactly the
+same lines under WUA_VM_FUNCS=1, so the hybrid path introduces no new divergence -- those are
+the AST-level item-122/cells gaps, not VM bugs.
+

@@ -662,20 +662,32 @@ static void stmt(bcst *s, ex *e) {
         return;
     }
     case N_IF: {
+        /* if C then A elseif C2 then B ... else E end
+         *
+         * The else branch is compiled when e->e3 EXISTS, whatever its node type:
+         * the first version tested `e->e3->t != N_BLOCK` and therefore silently
+         * dropped every block-else, so `if i>0 then i=i-1 else return end`
+         * never returned and constructs.lua's f() looped forever. */
+        if (e->nlist > 16) { bc_err(s); return; }
+        int ends[17]; int ne = 0;
+        int t0 = s->nextreg;
         int c = expr(s, e->e1, -1);
         int jf = emit(s, BC_JMPIFNOT, c, 0, 0, 0);
-        s->nextreg = c;
+        s->nextreg = t0;
         block(s, e->e2);
-        if (e->nlist > 0 || (e->e3 && e->e3->t != N_BLOCK)) {
-            int jend = emit(s, BC_JMP, 0, 0, 0, 0);
+        ends[ne++] = emit(s, BC_JMP, 0, 0, 0, 0);
+        for (int i = 0; i < e->nlist; i++) {
             patch_here(s, jf);
-            /* elseif chain / else */
-            if (e->nlist > 0) { bc_err(s); return; }
-            block(s, e->e3);
-            patch_here(s, jend);
-        } else {
-            patch_here(s, jf);
+            t0 = s->nextreg;
+            int cc = expr(s, e->list[i * 2], -1);
+            jf = emit(s, BC_JMPIFNOT, cc, 0, 0, 0);
+            s->nextreg = t0;
+            block(s, e->list[i * 2 + 1]);
+            ends[ne++] = emit(s, BC_JMP, 0, 0, 0, 0);
         }
+        patch_here(s, jf);
+        if (e->e3) block(s, e->e3);
+        for (int i = 0; i < ne; i++) patch_here(s, ends[i]);
         return;
     }
     case N_WHILE: {
@@ -872,6 +884,11 @@ int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
  * honest way to rank the next optimisation: count what actually executes. */
 static unsigned long bc_count[64];
 static int bc_prof = -1;
+/* WUA_VMPROBE=N: every N instructions, report where the VM is. Sampling beats
+ * guessing when a script "hangs": the last line printed says which function is
+ * spinning. */
+static long bc_probe = -1, bc_probe_ctr = 0;
+static const char *bc_probe_proto = "?";
 static const char *bc_opname[] = { "NOP","LOADK","LOADINT","LOADNIL","LOADBOOL","MOVE",
     "GETLOCAL","SETLOCAL","GETGLOBAL","SETGLOBAL","ADD","SUB","MUL","DIV","MOD",
     "POW","IDIV","BAND","BOR","BXOR","SHL","SHR","CONCAT","LEN","UNM","NOT",
@@ -931,7 +948,10 @@ wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
         const char *e = getenv("WUA_BCPROF");
         bc_prof = (e && *e && *e != '0') ? 1 : 0;
         if (bc_prof) atexit(bc_prof_dump);
+        const char *pr = getenv("WUA_VMPROBE");
+        bc_probe = pr ? (long)atol(pr) : 0;
     }
+    if (bc_probe > 0) bc_probe_proto = p->name ? p->name : "?";
     wb_lv_value ret = wb_lv_nil();
 
 #define VM_DISPATCH
@@ -951,7 +971,10 @@ wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
     };
 #define NEXT() do { I = &code[pc++]; \
         if (I->line > 0 && I->line != L->curline) L->curline = I->line; \
-        if (bc_prof) bc_count[BC_OP(I) & 63]++; goto *tbl[BC_OP(I)]; } while (0)
+        if (bc_prof) bc_count[BC_OP(I) & 63]++; \
+        if (bc_probe > 0 && ++bc_probe_ctr >= bc_probe) { bc_probe_ctr = 0; \
+            fprintf(stderr, "VMPROBE %s:%d\n", bc_probe_proto, (int)I->line); } \
+        goto *tbl[BC_OP(I)]; } while (0)
 #else
 #define NEXT() do { I = &code[pc++]; switch (BC_OP(I)) { default: goto L_RETURN_DONE;
 #endif
