@@ -866,7 +866,28 @@ static void stmt(bcst *s, ex *e) {
             /* `return f()` / `return o:m()`: every result of the call. The call
              * keeps all of them at its base register and RETVAR appends that
              * count (C == 2). */
-            if (e->list[0]->t == N_METHOD) { bc_err(s); return; }   /* self insertion: refuse, never miscompile */
+            if (e->list[0]->t == N_METHOD) {
+                /* `return o:m(...)`: self goes in the argument vector right after
+                 * the method, so the call sees one contiguous block. */
+                ex *m = e->list[0];
+                ex *idx = m->e1;
+                if (!idx || idx->t != N_INDEX || !idx->e2 || idx->e2->t != N_STR) { bc_err(s); return; }
+                /* register layout: fnr = method, fnr+1 = self, fnr+2.. = args.
+                 * The object is computed INTO fnr+1 first (it is the only free
+                 * slot), then copied over itself as `self`. */
+                int fnr = newreg(s);
+                int obj = newreg(s);
+                expr(s, idx->e1, obj);
+                emit(s, BC_GETFIELDK, fnr, obj, 0,
+                     addk(s, wb_lv_strl(wb_lv_intern(s->L, idx->e2->str, idx->e2->slen), idx->e2->slen)));
+                /* fnr+1 already holds the object == self; nothing to move */
+                int n2b = 1;
+                for (int i = 0; i < m->nlist; i++) { int ar = newreg(s); expr(s, m->list[i], ar); n2b++; }
+                if (!s->ok) return;
+                emit(s, BC_CALLALL, fnr, n2b, 0, 0);
+                emit(s, BC_RETVAR, fnr, 0, 2, 0);
+                return;
+            }
             int base = s->nextreg;
             int fnr = newreg(s);
             expr(s, e->list[0]->e1, fnr);

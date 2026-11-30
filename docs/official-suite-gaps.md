@@ -4547,3 +4547,19 @@ Two more bugs this shook out:
 Measured: `as3.lua` (error-message probe) is byte-identical between AST and VM; AST 20/20 and
 `WUA_VM=1` 20/20.
 
+## 260: `return o:m(...)` compiles -- with self in the argument vector
+
+The return path refused method calls on purpose (item 257) because `self` insertion needs its
+own register layout. Layout used: `fnr` = method, `fnr+1` = self, `fnr+2..` = arguments. The
+object is evaluated into `fnr+1` (the only free slot at that moment) and stays there -- it IS
+`self`, so no MOVE is emitted; `GETFIELDK fnr, fnr+1` fills the method, then `CALLALL` with
+`1 + nargs` arguments and `RETVAR` appending the call's result count.
+
+First attempt put the object at `fnr+1` and then allocated `self` at `fnr+2`, so the callee saw
+`(obj, self)` as its arguments and `x+1` ran on nil -- caught by the method test, not by any
+suite file.
+
+Measured: `return o:m(5)` returns (5, 6) identically on AST and VM; three return shapes
+(`f()`, `o:m()`, nested immediate call) identical; AST 20/20 and `WUA_VM=1` 20/20.
+calls.lua still stops at :475 (the handcrafted PUC bytecode-header test -- documented gap).
+
