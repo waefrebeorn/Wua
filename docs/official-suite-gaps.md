@@ -5481,3 +5481,44 @@ is called from a plain statement, so the difference is the loop body. Not locali
 
 Suite: AST 22/22, `WUA_VM=1` 22/22.
 
+## 306: ROOT CAUSE of the coroutine sieve -- an upvalue reads the RUNNING activation's cell
+
+The sieve in coroutine.lua:99-126 has been open for several sessions. It is not a coroutine-state
+bug: `coroutine.create` + `coroutine.resume` reproduces the whole chain correctly. It is an UPVALUE
+BINDING bug, and this minimal case pins it:
+
+    local function src() ... coroutine.wrap(...) end
+    local function mk(inner)
+      return coroutine.wrap(function()
+        while true do
+          print("body inner=" .. tostring(inner))   -- which closure do we see?
+          local v = inner(); coroutine.yield(v * 10)
+        end
+      end)
+    end
+    local g = src(); local h = mk(g)
+    print(h(), h())        -- both activations print the SAME inner (g)   -- correct
+    local h2 = mk(h)
+    print(h2())            -- ours: DIES  reference: 300
+
+Measured traces:
+
+    ours  body inner=<g>   h1 10      body inner=<g>   h2 20
+          body inner=<h>   <- h2's activation, correct
+          body inner=<h>   <- resumed INSIDE h2: h's OWN closure now reads h2's `inner` (h)
+          error: cannot resume non-suspended coroutine (because it resumes itself)
+    ref   body inner=<g>   h1 10      body inner=<g>   h2 20
+          body inner=<h>   body inner=<g>            h2-1 300
+
+So when a closure created in activation A is entered while activation B (same function, different
+coroutine) is running, an upvalue read resolves to B's cell. Plain functions with two live
+activations are correct (`mk(i*10)` three times gives 3 distinct values), so this only shows up when
+both activations are alive at once -- which is exactly what nested `coroutine.wrap` chains do.
+
+`wb_lv_func` already carries `upbox`/`upboxenv` (the dump loader builds them), and `struct env` has
+`boxv/nbox`; the evaluator's upvalue READ path is evidently falling back to the running env's cell
+map instead of the box captured with the closure. That is the thing to fix: a closure's upvalue must
+be read through ITS box, never through whatever activation happens to be current.
+
+This also explains why the chain works at depth 2 (only one activation alive) and breaks at depth 3.
+
