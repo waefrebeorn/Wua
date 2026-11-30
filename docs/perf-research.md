@@ -245,3 +245,23 @@ Next probe, exact: print the FILE* `i_output` stores and the FILE* `default_out`
 `io.write` in that section, on the 4-slot build. Nothing else in this investigation is worth reopening
 until that is answered.
 
+## FAILED EXPERIMENT, recorded: recycling call-frame scopes
+
+Hypothesis: each call allocates an `env` (208 B) plus two tables (8 slots and 4 slots, ~1 KB together),
+so 10^6 calls is a gigabyte -- that arithmetic is the spectralnorm OOM, and recycling would make it zero.
+
+Tried: `env` gained `captured` + `fnext`, `wb_lv` gained a `free_env` list, `new_env` popped from it and
+`wb_lv_table_reset`-ed the tables in place (memset buckets, `count = 0`, `ver++` so inline caches miss),
+`env_pop` pushed back anything with no closure pointing into it, and closure creation marked the whole
+`fn->defining` chain captured.
+
+Result: locals.lua and calls.lua stayed GREEN, closure.lua TIMED OUT -- a recycled scope was still
+reachable, so a closure saw another frame's locals and a loop never terminated. Marking only the N_FUNC
+chain is not enough: closures also come from load/string.dump, coroutine.wrap, C-level natives, the
+bytecode VM's own frames, and any box (`boxv`) a captured name lives in -- and a table reset while a box
+pointer is still live is silent corruption, not a crash. Fully reverted; tree identical to the pre-attempt
+commit, suite 25/25 both executors.
+
+Whoever retries this: the invariant to prove is "no pointer into this env survives its scope", and it
+must be established for EVERY closure-creation path plus coroutine frames before a single env is reused.
+
