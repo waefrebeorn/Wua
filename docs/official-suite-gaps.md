@@ -6398,3 +6398,27 @@ either stale or never set. That is now the thing to instrument -- print `frameno
 
 Suite 24/24 both paths with the getlocal change in place.
 
+## 341: files.lua -- the only frame on the stack is marked as a C frame
+
+Item 340 left "the level-1 listing is empty" to be explained. `WUA_GLDBG` (the existing print in
+d_getlocal) answers it in one run:
+
+    files.lua copy, at :442      GL level=1 nframes=1 frameno=-1 fenv=(nil)
+    working replica, same query  GL level=2 nframes=3 frameno=0  fenv=0x...
+
+frameno is -1 because the level scan skips what it thinks are C frames:
+
+    for (int i = L->nframes - 1; i >= 0; i--) {
+        if (L->cframes[i]) continue;              /* <- the chunk is flagged here */
+        if (++seen_lua == (int)level) { frameno = i; break; }
+    }
+
+A top-level chunk SHOULD be one Lua frame, so `nframes=1` is right and `frameno=-1` means `cframes[0]`
+is true: the chunk's only frame is marked as a C frame in files.lua's context but not when the same
+construct runs from a plain script. `wb_lv_debug_local` then walks nothing, `getlocal` returns nothing,
+and the helper at 428-438 finds no "(for state)" -- which is the assert at :443.
+
+So the remaining question is precise: what sets `L->cframes[0]` for a main chunk in files.lua? Note
+files.lua drives its tests through the T library, i.e. through pcall'd calls, which is the only
+structural difference from the replicas.
+
