@@ -5096,3 +5096,29 @@ across a fiber boundary.
 
 Suite: AST 21/21, `WUA_VM=1` 21/21.
 
+## 286: three more head-truncating copies found; the cascade still clips past ~10 levels
+
+Added a `WUA_CODEPTH` test hook so the close-depth cap can be shrunk and the behaviour observed at
+small depths instead of guessing from a 200-long chain. Results:
+
+    lim=5   msg = "file:6: C stack overflow"                      (correct)
+    lim=10  msg = "file:6: file:6: ... C stack overflow"          (correct)
+    lim=20  msg = "... file:6: C stack ov"                        (clipped MID-WORD)
+    lim=40  msg = "file:6: file:6: ... file:6: "                  (cause gone)
+
+So the propagation is right and the chain survives about ten hops; past that a 512-byte copy still
+keeps the HEAD. Three of those copies are now tail-keeping:
+
+  * `wb_lv_format_err` (item 284) -- already done;
+  * the final `has_err` copy in `env_run_close`, which used `snprintf("%s")` on the multi-KB chain;
+  * `co->err` in `cfn_resume` and the resume epilogue, which `memcpy`d 512 bytes of the head through
+    every coroutine hop.
+
+Still clipping, so at least one more head-truncating copy exists on the path (the mid-word cut at
+lim=20 is the signature of fixed-size `snprintf`/`vsnprintf`, not of the tail-keeping helper).
+Next: instrument `L->err` length at each hop with `WUA_TRACE`, or grow the error buffers (a coroutine
+error buffer is 512 bytes because there can be thousands of coroutines, which is why copying the
+tail is the right shape rather than making them all bigger).
+
+Suite: AST 21/21, `WUA_VM=1` 21/21. cstack.lua still stops at :108.
+

@@ -111,6 +111,17 @@ static wb_lv_coro *co_from_value(wb_lv *L, wb_lv_value v) {
     return (wb_lv_coro *)(intptr_t)h.as.i;
 }
 
+/* Copy an error message into a fixed buffer KEEPING ITS TAIL. A close cascade
+ * re-prefixes the message once per level and hops through a coroutine each time,
+ * so a plain memcpy clipped the innermost cause ("C stack overflow") and left a run
+ * of bare "file:line:" prefixes -- cstack.lua:108 looks for the cause. */
+static void copy_err_tail(char *dst, size_t cap, const char *src) {
+    if (!src) { dst[0] = 0; return; }
+    size_t sl = strlen(src);
+    if (sl >= cap) { memcpy(dst, src + sl - (cap - 1), cap - 1); dst[cap - 1] = 0; }
+    else memcpy(dst, src, sl + 1);
+}
+
 static void co_save(wb_lv_coro *co, wb_lv *L) {
     co->sp = L->sp;
     co->curline = L->curline;
@@ -164,7 +175,7 @@ static void __stdcall coro_entry(void *param) {
                 co->has_err = 1;
                 co->has_err_obj = L->has_err_obj;
                 co->err_obj = L->err_obj;
-                memcpy(co->err, L->err, sizeof co->err);
+                copy_err_tail(co->err, sizeof co->err, L->err);
                 L->has_err = 0; L->has_err_obj = 0; L->err[0] = 0;
                 nr = 0; out = NULL;
             }
@@ -286,7 +297,7 @@ static wb_lv_value cfn_resume(wb_lv *L, wb_lv_value *args, int n, void *ud) {
      * it (coroutine.lua:184 expects (false, 100) after the resume already
      * returned it), and a second close is then true because close clears it. */
     co->has_err = co_err; co->has_err_obj = co_err_obj; co->err_obj = co_errv;
-    memcpy(co->err, co_errmsg, sizeof co_errmsg);
+    copy_err_tail(co->err, sizeof co->err, co_errmsg);
     current = prev;
     if (prev) co_restore(prev, L);
     else main_env_restore(L);
@@ -450,7 +461,9 @@ static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
      * so PUC runs out of C stack around 200 levels and reports it (cstack.lua:108
      * expects false + "C stack overflow"). Wua's closes are cheap, so without this
      * counter a 1000-long chain just succeeds -- correct for us, wrong for parity. */
-    if (L->co_depth >= 200) {
+    { const char *dv = getenv("WUA_CODEPTH");   /* test hook: shrink the cap to observe it */
+      int lim = (dv && *dv) ? atoi(dv) : 200;
+    if (L->co_depth >= lim) {
         /* RAISE, do not return (false, msg): PUC runs out of C stack inside the nested
          * close and the error unwinds through every __close, each adding its position,
          * so the final message CONTAINS "C stack overflow" (cstack.lua:107-108 checks
@@ -464,7 +477,7 @@ static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         L->has_err = 0; L->has_err_obj = 0;
         wb_lv_error(L, "C stack overflow");
         return wb_lv_nil();
-    }
+    } }
     co->closing = 1;
     L->has_close_err = 0; L->close_errv = wb_lv_nil();
     co->args = NULL; co->nargs = 0;

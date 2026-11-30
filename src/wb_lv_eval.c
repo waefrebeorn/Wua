@@ -2021,12 +2021,23 @@ static void env_run_close(wb_lv *L, env *e, int has_err, wb_lv_value errv) {
     free(e->closev); e->closev = NULL; e->nclose = e->ccap = 0;
     if (has_err) {
         L->has_err = 1;
+        const char *srcs;
         if (errv.t != WB_LV_STR) {
             L->err_obj = errv; L->has_err_obj = 1;
-            snprintf(L->err, sizeof L->err, "%s", wb_lv_tostring_intern(L, errv));
+            srcs = wb_lv_tostring_intern(L, errv);
         } else {
             L->has_err_obj = 0;
-            snprintf(L->err, sizeof L->err, "%s", errv.as.s ? errv.as.s : "");
+            srcs = errv.as.s ? errv.as.s : "";
+        }
+        /* A deep cascade already holds a multi-KB "file:line: ..." chain; copying it
+         * with snprintf kept the HEAD and threw away the cause at the end, so the
+         * outer close reported a run of bare prefixes. Keep the TAIL instead. */
+        {
+            size_t sl = strlen(srcs);
+            if (sl >= sizeof L->err) {
+                memcpy(L->err, srcs + sl - (sizeof L->err - 1), sizeof L->err - 1);
+                L->err[sizeof L->err - 1] = 0;
+            } else memcpy(L->err, srcs, sl + 1);
         }
     }
 }
