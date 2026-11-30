@@ -2677,3 +2677,32 @@ files.lua still stops at :215, so a LIVE handle table is still being finalized -
 registry only makes the damage conditional, it does not fix the missed root. The
 remaining work is the mark phase, not the finalizer.
 
+## 190: files.lua:215 is the collector, proved -- and it is not a missed _G root
+
+Two measurements, both instrumented:
+
+1. Every finalization with a live stream was checked against the live roots (a scan of
+   _G's entries and of every active scope's table). 1804 finalizations, ZERO of them
+   in _G or in any scope: the objects being finalized really are unreferenced, so the
+   old "the mark phase misses the global" theory is WRONG.
+
+2. Holding one extra reference changes the failure:
+
+       f = assert(io.open(file, "w"))   REF = {f}
+       ... 250 lines later ...
+       io.type(f)     -> file     io.type(REF[1]) -> file      (write succeeds)
+
+   without REF, io.type(f) says "file" and the very next f:write on the same line
+   reports "attempt to use a closed file". So the handle becomes unreachable while
+   the code is still using it, i.e. the collector finalizes it -- but not because
+   _G["f"] is unmarked, since that is exactly the reference that fails.
+
+The remaining suspect is the finalizable-object separation: a table that carries a
+__gc is queued by scanning L->mtab for entries whose gcgen is not the current epoch,
+and marking is done in two propagate passes around it. Something there decides a
+reachable handle is finalizable while a second, ordinary reference to the SAME table
+keeps it alive -- worth instrumenting at the separation itself (which entry, which
+epoch) rather than at the finalizer.
+
+Registry work (item 189) is committed and green; no code change in this item.
+
