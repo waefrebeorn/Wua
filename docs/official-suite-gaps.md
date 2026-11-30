@@ -5246,3 +5246,19 @@ errors.lua:396-481 now match the reference on the AST and on `WUA_VM=1` (19/19 i
 
 Suite: AST 21/21, `WUA_VM=1` 21/21.
 
+## 294: debug.traceback showed only the innermost 20 frames
+
+`d_traceback` walked `lvl < 20` from the top and stopped, so on a deep stack the outer frames -- the
+call that started the recursion and the main chunk -- were never printed. errors.lua:527 walks the
+traceback looking for the caller that began a 188-deep recursion and compares every frame before it;
+with the outer frames missing the walk ran off the end (`stack[21] == nil`).
+
+Now PUC's `luaL_traceback` split: when there are more than LEVELS1+LEVELS2 (21) frames, print the
+innermost 10, a `...\t(skipping N levels)` marker, then the outermost 11. Measured on a recursion
+probe: our marker says `(skipping 171 levels)` where the reference says `(skipping 999966 levels)` --
+the FORMAT matches; the count differs because our stack limit is 190 frames against the reference's
+~1e6, which is a separate (documented) limit, not a traceback defect.
+
+errors.lua gets past :528 to :557.
+Suite: AST 21/21, `WUA_VM=1` 21/21.
+

@@ -1878,8 +1878,26 @@ static wb_lv_value d_traceback(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     }
     int start = (n >= 2 && a[1].t == WB_LV_INT) ? (int)a[1].as.i : 1;
     if (start < 1) start = 1;
-    for (int lvl = start; lvl < 20 && o < sizeof buf - 96; lvl++) {
-        int idx = L->nframes - 1 - lvl;
+    /* PUC's luaL_traceback prints the innermost LEVELS1 (10) frames, then a
+     * "(skipping N levels)" marker, then the outermost LEVELS2 (11) -- so the
+     * main chunk and the call that started the recursion are always shown.
+     * Printing only the innermost 20 lost those outer frames completely, and
+     * errors.lua:527 needs the caller that began a 188-deep recursion, which
+     * sits at the BOTTOM of the stack. */
+    const int LEVELS1 = 10, LEVELS2 = 11;
+    int last = L->nframes;
+    int total = last - start;
+    int stop_at = (total > LEVELS1 + LEVELS2) ? start + LEVELS1 : last;
+    for (int lvl = start; lvl < last && o < sizeof buf - 96; lvl++) {
+        if (lvl == stop_at && lvl < last) {
+            int skip = last - LEVELS2 - lvl;
+            if (skip > 0) {
+                o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t...\t(skipping %d levels)", skip);
+                lvl = last - LEVELS2 - 1;      /* the for's ++ lands on the tail */
+            }
+            stop_at = last;                    /* never skip twice */
+        }
+        int idx = last - 1 - lvl;
         if (idx < 0) break;
         const char *nm = L->fnames[idx] ? L->fnames[idx] : "?";
         /* each frame carries the chunk and line it is at: using the CURRENT
