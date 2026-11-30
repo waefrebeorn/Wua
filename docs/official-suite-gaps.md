@@ -5028,3 +5028,25 @@ not from a frame-stack heuristic.
 Also measured this session: `debug.getlocal(level, i)` inside the hook now works (the frame/env
 plumbing from item 278), which is what db.lua's `test()` helper needs next.
 
+## 283: files.lua's "(for state)" locals -- two attempts, both recorded
+
+files.lua's `gettoclose` (line 428) needs the generic-for's FOUR internal locals named exactly
+"(for state)", counting them BY NAME and returning the fourth (the to-be-closed value). Wua keeps
+the loop state in a scope with names "(for f)", "(for state)" and "(for control)", and those names
+are not registered in the scope's declaration order, so `debug.getlocal` cannot see them at all.
+
+Attempt 1: also store the closing value under "(for state)" and register it. files.lua stayed at
+:443 -- one entry cannot satisfy a test that counts four.
+
+Attempt 2: keep the four values in a fixed array on the scope (`forv[4]`) and have
+`wb_lv_debug_local` emit them as four "(for state)" entries before the scope's own bindings.
+Measured: files.lua moved to :277 -- an EARLIER assertion
+(`for l in io.lines() do assert(l == f())`) failed deterministically (3 runs), i.e. the change broke
+default-input line reading, not the debug view. Enlarging `struct env` should be inert (the arena
+zeroes and sizes every allocation from `sizeof`), so the cause is interaction with something that
+copies or pre-sizes environments -- worth chasing, but not worth leaving a regression in place.
+
+Both reverted (`git checkout src/wb_lv_eval.c src/wb_lv_internal.h`). files.lua is back at :443,
+suite 21/21 on both paths. Next attempt should extend the ORDER list (allow duplicate names with a
+value each) instead of adding a parallel array to `env`.
+
