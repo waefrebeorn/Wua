@@ -210,6 +210,15 @@ static wb_lv_value cfn_yield(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     wb_lv_coro *co = current;          /* the running coroutine */
     if (!co) { wb_lv_error(L, "attempt to yield from outside a coroutine"); return wb_lv_nil(); }
+    /* inside a C function PUC cannot resume (table.sort): refuse BEFORE anything
+     * is suspended, or the yield leaks to the coroutine's caller and the sort
+     * resumes with a caller-supplied value (measured: co() gave 3,1 then 2,3 where
+     * the reference gives 20 then 30). */
+    if (L->unyieldable) {
+        wb_lv_error_value(L, wb_lv_str(wb_lv_intern(L,
+            "attempt to yield across a C-call boundary", 42)));
+        return wb_lv_nil();
+    }
     /* Yielding from inside a C function is illegal in Lua (errors.lua:373-374 yields
      * from table.sort's comparator and expects "yield across"); a C function has no
      * way to be resumed. pcall and xpcall ARE resumable -- PUC implements them with

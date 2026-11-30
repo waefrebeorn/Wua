@@ -649,6 +649,7 @@ static wb_lv_value cfn_pcall(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     /* The frames that errored are gone before the handlers run, so a __close
      * sees 'pcall' (or the chunk) as its caller (locals.lua:429). */
     L->depth = sd; L->eval_depth = sed; L->nframes = snf; L->pending_name = NULL;
+            L->unyieldable = 0;   /* the C frame that refused the yield is unwound */
     L->chunkname = schn; L->curline = scl;   /* the caller's chunk, not the callee's */
     if (L->envtop > se)
         wb_lv_close_scopes(L, se, 1, L->has_err_obj ? L->err_obj : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err))));
@@ -719,6 +720,7 @@ static wb_lv_value cfn_xpcall(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     }
     L->err[0] = 0;
     L->depth = sd; L->eval_depth = sed; L->nframes = snf; L->pending_name = NULL;
+            L->unyieldable = 0;   /* the C frame that refused the yield is unwound */
     L->chunkname = schn; L->curline = scl;
     if (L->envtop > se) wb_lv_close_scopes(L, se, 1, msgv);
     if (L->has_err) {                 /* a __close raised on the way out: it wins */

@@ -5684,3 +5684,30 @@ Limits, stated rather than hidden: eight concurrent to-be-closed variables per f
 still does not emit `BC_CLOSE`, so those leave the variable to the function exit rather than closing
 it at the jump.
 
+## 313: yields through a sort comparator no longer leak (the coroutine.lua crash is gone)
+
+coroutine.lua:282-290 wraps a coroutine whose body runs `pcall(table.sort, {1,2,3},
+coroutine.yield)`. PUC has no continuation for ltablib's auxsort, so the yield is an ERROR and pcall
+returns false. Wua suspends natively (every coroutine owns a fibre), so the yield went through and
+leaked to the caller: measured `co()` -> `3, 1` then `2, 3` where the reference gives `20` then `30`.
+Downstream, the sort resumed with caller-supplied values and the file died with 0xC0000409.
+
+The frame-name walk in `cfn_yield` could not catch it: a `table.sort` reached through `pcall` is not
+named "sort" in the frame's name slot. So the refusal is now explicit -- `t_sort` sets
+`L->unyieldable` around `auxsort`, and `cfn_yield` raises `attempt to yield across a C-call boundary`
+before suspending anything. The counter is reset by the pcall catch restore, because once the unwind
+has passed that C frame there is no live `table.sort` to protect; without the reset one refused yield
+would poison every later yield in the thread (the same failure I measured in item 311's second defect).
+
+Measured after: `co()` -> `20` then `30`, matching the reference on both paths. coroutine.lua no longer
+crashes (0xC0000409 -> an ordinary assertion), and the green set stays 23/23 on both paths.
+
+Next failure in that file, now reachable: `debug.sethook(co, dotrace, "clr")` on a SUSPENDED
+coroutine fires nothing (0 events where the reference produces call,line,call,return,line,return).
+Per-thread hooks are not wired at all -- `sethook(thread, ...)` stores the hook but neither executor
+consults it.
+
+Two more segments isolated and measured as failing in the same file (both paths): the `debug.getinfo`
+line-number block at 358-380, and the weak-table "access to locals of collected coroutines" block at
+400-418. The 5^4 yield loop (383-397) passes on both.
+

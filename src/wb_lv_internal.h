@@ -144,6 +144,11 @@ struct wb_lv {
      * PUC reports "C stack overflow" at LUAI_MAXCCALLS, so this uses the same
      * wording and a comparable limit. */
     int co_depth;
+    /* >0 while a C function that PUC cannot yield across is running (table.sort's
+     * comparator). A yield there must raise "attempt to yield across a C-call
+     * boundary" instead of leaking the yield to the coroutine's caller. Reset by
+     * the catch restore, because after an unwind past it no such frame is live. */
+    int unyieldable;
     /* the scope each frame's locals live in: debug.getlocal(level) walks this */
     struct env *fenvs[512];
     /* the tail call in flight keeps its call-site name: the continuation runs in

@@ -334,7 +334,14 @@ static wb_lv_value t_sort(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_value *arr = WB_LV_ALLOCN(wb_lv_value, (size_t)len, L);
     for (int64_t i = 0; i < len; i++) arr[i] = tgeti(L, t, i + 1);
     wb_lv_value cmp = (n >= 2) ? a[1] : wb_lv_nil();
+    /* PUC has no continuation for ltablib's auxsort: a yield from the comparator is
+     * an error, and coroutine.lua:283 asserts exactly that (`assert(not pcall(
+     * table.sort, {1,2,3}, coroutine.yield))`). Marking the frame here is exact --
+     * the frame-name walk could not name a sort reached through pcall. */
+    int saved_uny = L->unyieldable;
+    L->unyieldable = saved_uny + 1;
     auxsort(L, arr, 0, len - 1, cmp);
+    L->unyieldable = saved_uny;
     for (int64_t i = 0; i < len; i++) tseti(L, t, i + 1, arr[i]);
     return wb_lv_nil();
 }
