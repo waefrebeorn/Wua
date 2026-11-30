@@ -3207,3 +3207,36 @@ Lua calls. files.lua is back at :443.
 errors.lua now exceeds 240 s: the arena pressure from item 207 is the cause, not a new
 defect, and it is recorded there.
 
+## 211: step 2b needs cells born at FIVE sites, not one -- measured list
+
+Cells keyed by declaration id were added (env stores (id, cell) pairs; a cell is created
+when a local declaration executes; reads cross-check). The check reported a missing cell
+for every kind of binding the parser creates outside N_LOCAL:
+
+    locals.lua   'setmetatable' decl=1  cell(none) table(function)   -- `local f = ...`? no:
+                                                                     a local function name
+    strings.lua  'f' decl=3             cell(none) table(function)
+    attrib.lua   'files' decl=22        cell(none) table(table)
+    events.lua   'x' decl=1             cell(none) table(table)
+
+so the list a complete step 2b must cover, all measured:
+
+  1. N_LOCAL with initialisers (done in the experiment)
+  2. N_LOCAL without initialisers (done)
+  3. N_LOCALFUNC names            -- the function name is a local too
+  4. function PARAMETERS          -- bound at call time, no N_LOCAL at all
+  5. generic-for / numeric-for control variables -- bound per iteration
+
+Two other findings from the same experiment, both worth keeping:
+
+  - `sc_decl` must filter by FUNCTION (P->scfn[i] == P->fnid), or a name inside one
+    function resolves to another function's local with the same name.
+  - pool nodes are RECYCLED: any N_NAME that does not set `decl` explicitly (the
+    synthesized base of a method/field chain, for instance) carries the previous
+    occupant's id. Every N_NAME site must set it, or the field must be cleared at
+    spawn time.
+
+Experiment reverted (the tree is back at step 2a, green 18/18): creating cells at only
+one of five sites yields a representation that is wrong for the other four, and item 209
+already showed what a wrong foundation costs.
+
