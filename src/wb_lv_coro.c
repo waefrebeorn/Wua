@@ -456,6 +456,12 @@ static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
          * so the final message CONTAINS "C stack overflow" (cstack.lua:107-108 checks
          * `not st and string.find(msg, "C stack overflow")`). Returning a status made
          * the chain end in a plain failed assert with no mention of the cause. */
+        /* Clear any error already in flight first: wb_lv_error only fills the
+         * message when has_err is 0, and during a close cascade one IS in flight --
+         * the raise then carried an EMPTY text, so the chain ended in a run of bare
+         * "file:line:" prefixes with the cause missing. The overflow replaces the
+         * error being handled, which is what PUC's C-stack failure does too. */
+        L->has_err = 0; L->has_err_obj = 0;
         wb_lv_error(L, "C stack overflow");
         return wb_lv_nil();
     }

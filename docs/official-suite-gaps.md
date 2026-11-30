@@ -5075,3 +5075,24 @@ cstack-only curiosity.
 
 Suite unchanged: AST 21/21, `WUA_VM=1` 21/21.
 
+## 285: the depth-200 close raise loses its message across fibers
+
+Two more measurements on the cstack cascade:
+
+  * a 3-level cascade of `__close` handlers that each `assert(coroutine.close(previous))` matches the
+    reference EXACTLY (`file:6: file:6: file:6: deep`), so the propagation machinery is right;
+  * at depth 200 the raise issued by the close guard arrives with an EMPTY message: the chain prints
+    as `file:8: file:8: ... ` with nothing at the end. `wb_lv_error` only fills the text when no
+    error is already in flight, and during a close cascade one IS -- clearing `has_err` first was
+    necessary but not sufficient, so the loss is in the cross-fiber hop: the guard fires inside the
+    200th coroutine's fiber, and the catch it jumps to belongs to an OUTER fiber's stack (each
+    coroutine keeps its own `jmp` array, which is saved and restored on every switch).
+
+That is where it stands: the cascade now STOPS at depth 200 like PUC (it used to complete
+successfully), the error unwinds and `st` is false, but the message text is empty instead of
+"C stack overflow". The next step is to carry the guard's error as a VALUE back through
+`cfn_close` (set `has_close_err`/`close_errv`, which the caller already honours) instead of raising
+across a fiber boundary.
+
+Suite: AST 21/21, `WUA_VM=1` 21/21.
+
