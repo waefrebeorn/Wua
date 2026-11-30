@@ -4162,3 +4162,29 @@ compile attempt that changes behaviour without running.
 
 Green: AST 18/18. WUA_VM=1: 17/18 (locals.lua only).
 
+## 245: the VM=1 divergence is GC-timing, and the frame stack is not the victim
+
+Decisive experiment: prepend `collectgarbage("stop")` to the failing probe. With the
+collector stopped, `WUA_VM=1` produces no mismatch at all -- the byte-level difference
+(13 bytes `return stderr` vs 12 `return close`, `rawequal` false) disappears. So the compile
+attempt changes the GC's LANDING POINT, and something live is being collected.
+
+Two things ruled out, each measured rather than assumed:
+
+  * the frame stack survives a collection: a nested-call probe with and without
+    `collectgarbage()` reports the same `getinfo(1)`/`getinfo(2)` names (and reports real
+    names where PUC reports nil);
+  * the running function, the frame stack and the installed hook were NOT in the root set.
+    They are now (gcmark marks L->cur_fn, L->frames[], L->hook_fn, L->cur_cf) -- a genuine
+    hole: they are reachable only through L, so a collection inside a call could reclaim the
+    closure that is executing. Marking them changed no measured result here, which means the
+    victim is something else.
+
+Next hypothesis, now the only one left standing: closure -> captured ENVIRONMENT is not
+traversed by the marker. The env a closure captured is kept alive only by that closure
+(`fn->defining`/`new_env`), and if gcmark does not walk it, a collection frees a scope whose
+table a later name lookup reads -- exactly the shape of a frame named after a string that
+exists nowhere in the script.
+
+Green unchanged: AST 18/18, WUA_VM=1 17/18 (locals.lua :576).
+

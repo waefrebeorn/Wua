@@ -2815,6 +2815,20 @@ void wb_lv_gc_collect(wb_lv *L) {
         for (int i = 0; i < vr->ncells; i++) if (vr->cells[i]) gcmark(&g, *vr->cells[i]);
     }
     for (int i = 0; i < L->nva && L->va; i++) gcmark(&g, L->va[i]);
+    /* The RUNNING function, the frame stack and the installed hook are roots.
+     * They are reachable only through L, so a collection during a call could
+     * reclaim the closure that is executing -- or the hook -- and the frame
+     * stack then reported a name read out of reused memory (a return event
+     * named "stderr" in a script that never mentions it). */
+    if (L->hook_fn.t != WB_LV_NIL) gcmark(&g, L->hook_fn);
+    if (L->cur_cf.t != WB_LV_NIL) gcmark(&g, L->cur_cf);
+    if (L->cur_fn) {
+        wb_lv_value fv; fv.t = WB_LV_FUNCTION; fv.as.fn = L->cur_fn; gcmark(&g, fv);
+    }
+    for (int i = 0; i < L->nframes && i < 512; i++)
+        if (L->frames[i]) {
+            wb_lv_value fv; fv.t = WB_LV_FUNCTION; fv.as.fn = L->frames[i]; gcmark(&g, fv);
+        }
 
     /* propagate through entries, metatables and function environments.
      * A table whose metatable carries __mode = "k"/"v"/"kv" is WEAK on that
