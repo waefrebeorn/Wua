@@ -6300,3 +6300,27 @@ expressions rather than following the AST.
 Suite unaffected: 24/24 on both paths. db.lua still stops in its `test()` helper, now at a later case
 than line 207.
 
+## 337: files.lua blockers -- getlocal sees "(for state)" for the CURRENT frame, not a CALLER's
+
+files.lua dies at its own `assert(io.type(f) == "file")` (files.lua:443) because the helper at 428-438
+finds no 4th `(for state)` entry. Measured directly, the same generic-for loop, asked two ways:
+
+    inside the loop body, debug.getlocal(1, i):
+        Wua  file;h;(for state);(for state);(for state);(for state);l;names
+        ref  file;h;(for state);(for state);(for state);(for state);l;names;(for state)x3;i
+    from a callee asking about the CALLER's frame (level 2):
+        Wua  file;h;gettoclose;f                     <- the loop's entries are missing
+        ref  file;h;gettoclose;f;(for state)x4
+
+So the loop's state slots ARE recorded (eval.c builds "(for f)"/"(for state)"/"(for control)" and
+"(for close)" as the 4th, exactly as files.lua:428 expects) and ARE visible for a frame looked at from
+inside itself. What fails is the level -> frame walk for a CALLER: the caller's scope chain stops before
+the loop's env, or the loop env's `fnid` does not match the owner the walk filters on.
+
+The other measured difference in that listing: the reference also exposes the CALLEE's own temporaries
+(`(for state)` entries of the enumerating for, and `i`) after the named locals, which we do not.
+
+Next: instrument the loc walk (`wb_lv_eval.c` around the `chain[]` collection) to print each env it
+considers with its `fnid`, its owner and its `nord`, for the level-2 query -- the env that gets dropped
+is the bug.
+
