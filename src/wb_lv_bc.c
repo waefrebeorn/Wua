@@ -1467,7 +1467,15 @@ L_FORLOOP: {
         double v = R[a].as.n + st;
         double lim = (R[a + 1].t == WB_LV_NUM) ? R[a + 1].as.n : (double)R[a + 1].as.i;
         R[a] = wb_lv_number(v);
-        if ((st > 0) ? (v <= lim) : (v >= lim)) pc += BC_BX(I);
+        if ((st > 0) ? (v <= lim) : (v >= lim)) {
+            /* A line hook sees the loop line once PER ITERATION: the back edge is not a
+             * new line, so the tracker alone would stay silent (PUC prints the `for`
+             * line for every iteration: 3 4 4 4 5, the VM printed 3 4 5). */
+            if (L->hook_mask & 4) { L->hook_lastline = -1;   /* a back edge reports the loop line again */
+                                    wb_lv_fire_line_hook(L, I->line);
+                                    if (L->has_err) goto L_ERR; }
+            pc += BC_BX(I);
+        }
         NEXT();
     }
     {
@@ -1475,7 +1483,12 @@ L_FORLOOP: {
         int64_t v = R[a].as.i + st;
         R[a] = wb_lv_integer(v);
         int64_t lim = R[a + 1].as.i;
-        if ((st > 0) ? (v <= lim) : (v >= lim)) pc += BC_BX(I);
+        if ((st > 0) ? (v <= lim) : (v >= lim)) {
+            if (L->hook_mask & 4) { L->hook_lastline = -1;   /* a back edge reports the loop line again */
+                                    wb_lv_fire_line_hook(L, I->line);
+                                    if (L->has_err) goto L_ERR; }
+            pc += BC_BX(I);
+        }
         NEXT();
     }
 }

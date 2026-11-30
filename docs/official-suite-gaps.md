@@ -4990,3 +4990,20 @@ per-frame "last reported line" like PUC's traceexec, which is also what db.lua's
 No cost when no hook is installed (the check sits inside the existing "line changed" branch) and no
 regression: 10M-loop benchmark unchanged (0.15 s), suite AST 21/21 and `WUA_VM=1` 21/21.
 
+## 281: VM line hooks now match PUC exactly, including per-iteration loop lines
+
+Two things were missing after the hook was wired in:
+
+  * the FORLOOP back edge is not a NEW line, so the tracker stayed silent and the trace read
+    `3 4 5` where PUC says `3 4 4 4 5`. FORLOOP now fires the loop line when the loop continues
+    (both the integer and float branches);
+  * `fire_line_hook` suppresses consecutive repeats through `hook_lastline`, so that explicit fire
+    was swallowed too. The FORLOOP path clears `hook_lastline` first, which is what makes the loop
+    line appear once per iteration.
+
+Measured: `zz_hook.lua` (sethook + `for i = 1, 3`) now prints `3 4 4 4 5 | 6` on the AST, on
+`WUA_VM=1` and on the reference -- identical. Suite: AST 21/21, `WUA_VM=1` 21/21.
+
+db.lua still stops at :25 ("wrong trace!!"), but it now fails on a real trace comparison instead of
+silently producing no events; that is the next debug-library item.
+
