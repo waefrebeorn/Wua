@@ -3304,3 +3304,35 @@ Final run:
 Not wired into the evaluator yet: env scopes are step 1 of docs/wua-hivememory.md, and
 that step is gated on the 18-file green set like every other change.
 
+## 215: interned-string bytes in the live set -- gc6.lua passes; gc.lua moves :463 -> :465
+
+`collectgarbage("count")` was reporting a live-set estimate that ignored every interned
+string, so 8 MB of strings showed as 2 KB (item 417). `wb_lv_intern` now accounts
+`str_bytes` on both paths (short strings plus the `istr` header, long strings as
+len + 1) and `count` includes it.
+
+Measured, `string.rep` of 1 MB then 4 MB:
+
+    ref   a 20.57   b 1044.88 (+1024.3)   c 5140.95 (+4096.1)
+    ours  a 92.0    b 1117.0  (+1025.0)   c 5213.0  (+4096.1)
+
+The deltas now match to the kilobyte (the absolute baseline is Wua's larger heap and is a
+separate, benign difference). **gc6.lua passes** and is green; gc.lua got past :463, the
+assertion that wanted the 8 MB to be visible.
+
+Also in this batch: `collectgarbage("setpause")` and `("setstepmul")` are accepted and
+return the PREVIOUS setting, which is what PUC returns and what gc.lua:31's save/restore
+idiom needs; they were rejected as invalid options.
+
+gc.lua now stops at :465:
+
+    collectgarbage()
+    assert(collectgarbage("count") >= m + 2^12 and
+           collectgarbage("count") < m + 2^13)   -- one key was collected
+
+A 2^22-byte string used as a weak-table KEY must be reclaimed when the entry dies, i.e.
+`count` must FALL by 4 MB. Wua interns every string and never reclaims one, so this cannot
+hold yet: long strings have to become mark-sweep objects (allocated from a hive arena and
+dropped in the sweep) before :465 is reachable. That is the next piece of work, and it is
+the same primitive the hive exists for.
+

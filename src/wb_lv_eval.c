@@ -2502,7 +2502,10 @@ size_t wb_lv_gc_count(wb_lv *L) {
      * 'count' does and what gc.lua's dosteps() asserts. */
     size_t since = (L->arena_bytes > L->gc_arena_at_collect)
                  ? L->arena_bytes - L->gc_arena_at_collect : 0;
-    return (L->gc_live_bytes + since) / 1024;
+    if (getenv("WUA_GB"))
+        fprintf(stderr, "GB live=%zu since=%zu arena=%zu used=%zu\n",
+                L->gc_live_bytes, since, L->arena_bytes, L->arena_used);
+    return (L->gc_live_bytes + L->str_bytes + since) / 1024;
 }
 
 /* Weak-table support for the collector. "Dead this cycle" means a collectable

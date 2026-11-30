@@ -189,6 +189,11 @@ struct wb_lv {
     int tail_n;
     anode *arena_slab;                     /* current active slab (bump target) */
     size_t arena_bytes;                    /* bytes paid to the allocator          */
+    size_t str_bytes;                      /* bytes held by interned strings: they
+                                            * are never reclaimed, so this belongs in
+                                            * the live set a count reports. Without
+                                            * it 8 MB of strings showed as 2 KB
+                                            * (gc6.lua, item 215). */
     size_t arena_used;                     /* bytes handed out (bumped)            */
     /* Automatic collection. Lua's collector runs by itself; Wua's used to run
      * only when a script called collectgarbage(), so a program waiting for a
@@ -196,6 +201,9 @@ struct wb_lv {
      * never finish. wb_lv_gc_maybe() is called at statement boundaries, where
      * no evaluator temporary is live. */
     size_t gc_threshold;                   /* arena_bytes at which to collect      */
+    int64_t gc_pause, gc_stepmul;          /* reported back by setpause/setstepmul;
+                                            * Wua's cycle has nothing to tune, but
+                                            * the save/restore idiom must work */
     int    gc_disabled;                    /* collectgarbage("stop")               */
     int    gc_running;                     /* a collection is in progress          */
     int    gc_mode;                        /* 0 = incremental, 1 = generational    */

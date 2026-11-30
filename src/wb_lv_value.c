@@ -209,11 +209,13 @@ const char *wb_lv_intern(wb_lv *L, const char *bytes, size_t len) {
         if (!p) return "";
         memcpy(p, bytes, len);
         p[len] = 0;
+        L->str_bytes += len + 1;
         return p;
     }
     unsigned h = strhash(bytes, len), b = h % L->nbuckets;
     for (istr *it = L->buckets[b]; it; it = it->next)
         if (it->len == len && memcmp(it->s, bytes, len) == 0) return it->s;
+    L->str_bytes += sizeof(istr) + len + 1;
     istr *n = (istr *)wb_lv_arena_alloc(L, sizeof(*n) + len + 1);
     if (!n) return "";
     n->len = len; n->hash = h; n->s = (char *)(n + 1);

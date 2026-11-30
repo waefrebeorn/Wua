@@ -487,10 +487,22 @@ static wb_lv_value cfn_collectgarbage(wb_lv *L, wb_lv_value *args, int n, void *
         return wb_lv_str(wb_lv_intern(L, was ? "generational" : "incremental",
                                      was ? 12 : 11));
     }
+    if (!strcmp(opt, "setpause") || !strcmp(opt, "setstepmul")) {
+        /* PUC returns the PREVIOUS value of the setting, so a script can save
+         * and restore it; gc.lua:31 round-trips both. Wua's cycle has no pause
+         * or step multiplier to tune, but reporting the previous number keeps
+         * the save/restore idiom working instead of failing on the option. */
+        int ispause = (opt[3] == 'p');
+        int64_t was = ispause ? L->gc_pause : L->gc_stepmul;
+        int64_t want = (n >= 2) ? wb_lv_tointeger(args[1], NULL) : 0;
+        if (ispause) L->gc_pause = want; else L->gc_stepmul = want;
+        return wb_lv_integer(was);
+    }
     if (!strcmp(opt, "collect")) { wb_lv_gc_collect(L); return wb_lv_integer(0); }
     if (strcmp(opt, "step") && strcmp(opt, "count") && strcmp(opt, "isrunning") &&
         strcmp(opt, "stop") && strcmp(opt, "restart") && strcmp(opt, "collect") &&
-        strcmp(opt, "incremental") && strcmp(opt, "generational")) {
+        strcmp(opt, "incremental") && strcmp(opt, "generational") &&
+        strcmp(opt, "setpause") && strcmp(opt, "setstepmul")) {
         /* an unknown option is an error, not a silent no-op: errors.lua's
          * checkmessage("collectgarbage(\"nooption\")") caught the no-op. */
         wb_lv_error(L, "bad argument #1 to 'collectgarbage' (invalid option '%s')", opt);
