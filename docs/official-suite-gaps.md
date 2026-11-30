@@ -2769,3 +2769,19 @@ clean in_close, so the C frame that closes the chain is not the one cfn_close se
 Also re-verified after the revert: the tree builds and files.lua/gc.lua are where they
 were (files.lua:215, gc.lua:463).
 
+## 194: why the close cascade is flat -- each close is at depth 1, not nested
+
+Item 193 said the cascade counter never incremented. The reason is that the chain is
+not nested AT ALL in our engine: closing the last coroutine closes the previous one,
+which is already dead or closes immediately, so the 1000 closes happen one after
+another at the same depth. PUC's 197 comes from real nesting: A's __close closes B
+while A is still suspended inside its own close, so the C stack grows to its limit.
+
+That difference is the same one the comment on cfn_close admits: `closing only marks
+the coroutine dead` because to-be-closed variables inside a closing coroutine are not
+unwound through the C stack. Until close() actually unwinds a suspended coroutine (and
+its <close> variables run inside that close), there is no depth to count and no
+"C stack overflow" to report -- the limit is a symptom, not the feature.
+
+Next step on this thread is therefore unwinding, not a counter.
+
