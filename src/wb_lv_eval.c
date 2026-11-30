@@ -2994,7 +2994,45 @@ int wb_lv_debug_local(wb_lv *L, int frameno, int idx, const char **name,
         if (c == fe) break;
     }
     if (nc == 0) { chain[0] = fe; nc = 1; }
-    if (nc == 0 || chain[nc - 1] != fe) { nc = 1; chain[0] = fe; }
+    else {
+        /* `fe` is the scope the frame's CALL created; the walk may not have reached it
+         * from the callee's defining chain (a loop scope the caller is inside is not an
+         * ancestor of the callee). Insert it at the FRONT so the reverse loop below
+         * still emits the outermost scope first and the loop's slots after it -- PUC's
+         * order. Collapsing the chain to `fe` alone (what this did) threw away the
+         * caller's own locals, so a callee asking about level 2 saw only the loop. */
+        int has = 0;
+        for (int k = 0; k < nc; k++) if (chain[k] == fe) { has = 1; break; }
+        if (!has && nc < 64) {
+            memmove(&chain[1], &chain[0], (size_t)nc * sizeof(chain[0]));
+            chain[0] = fe; nc++;
+        }
+    }
+    /* A closure's `parent` links lead to the scopes it was DEFINED in, so a query about
+     * a CALLER's frame from inside a callee cannot reach the caller's ACTIVE loop
+     * scopes: `debug.getlocal(2, i)` from a function called inside
+     * `for l in io.lines(f)` listed no "(for state)" slot, and files.lua:428-438 needs
+     * the 4th. The open-scope stack holds them. They go BEFORE `fe` in the array
+     * because the loop below emits from the END backwards, and the frame's own named
+     * locals must come out first (PUC: locals, then the loop's slots). */
+    if (L->envst && L->envtop > 0) {
+        env *out[64]; int no = 0;
+        for (int i = 0; i < L->envtop && no < 63; i++) {
+            env *c = L->envst[i];
+            if (!c || c->nord <= 0) continue;
+            if (!(chunkframe || c->fnid == owner)) continue;
+            if (c == fe) continue;
+            int dup = 0;
+            for (int k = 0; k < nc; k++) if (chain[k] == c) { dup = 1; break; }
+            for (int k = 0; k < no; k++) if (out[k] == c) { dup = 1; break; }
+            if (!dup) out[no++] = c;
+        }
+        if (no > 0) {
+            out[no++] = fe;                 /* emitted FIRST by the reverse loop below */
+            for (int k = 0; k < no; k++) chain[k] = out[k];
+            nc = no;
+        }
+    }
     int seen = 0;
     for (int k = nc - 1; k >= 0; k--) {              /* outermost (params) first */
         env *c = chain[k];

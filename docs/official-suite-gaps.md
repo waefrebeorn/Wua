@@ -6349,3 +6349,27 @@ Both variants were reverted; the tree is clean and the suite is 24/24 on both pa
 the next attempt should start from: change the ORDER (insert the loop scopes in front of `fe`), not the
 selection.
 
+## 339: a caller's OPEN LOOP SCOPE is now reachable from getlocal (4th "(for state)" found)
+
+Item 338's negative result pointed at the order, not the selection, and this is the version that works:
+the parent-chain walk is kept, and any OPEN scope belonging to the same function that the walk could not
+reach (a closure's `parent` links lead to the scopes it was DEFINED in, never to the caller's live loop)
+is inserted so that the outermost scope is still emitted first.
+
+Measured on files.lua's own helper:
+
+    debug.getlocal(2, i) from inside `for l in io.lines(file)`:
+        before: file;h;gettoclose;f                     (no loop slots)
+        now:    l;(for state)x4                         (the 4th one is the file)
+    io.type(4th slot) -> "file"      <- what files.lua:428-438 is looking for
+
+Two honest caveats:
+  * the listing no longer shows the frame's own named locals in the same query (the loop env is what
+    `L->fenvs` records for that frame, so the frame's outer scope has to come from the parent chain and
+    is still being dropped somewhere); PUC lists `file;h;gettoclose;f;(for state)x4`;
+  * files.lua still fails at :443 even though an isolated replica of that construct returns a file, so
+    what remains is context-dependent -- the loop's 4th slot in the real file is not a live file, or
+    the value differs from the replica for a reason that needs the preceding 400 lines.
+
+Suite unaffected: 24/24 on both paths.
+
