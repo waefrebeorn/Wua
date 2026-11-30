@@ -6070,3 +6070,24 @@ The next step is therefore to FIX THE REPORT before chasing the cause: an assert
 is suspended and resumed must carry the frame chain of the raising point. Item 322 established the
 same thing from the other direction (a bare "assertion failed!" with no position at all).
 
+## 328: CORRECTION -- the failure is inside the weak-table block, not at the closure
+
+Item 326 said the failure was at the capturing closure's creation. That was wrong, and the way it was
+wrong is worth keeping: `print` statements placed immediately BEFORE the closure never ran, which I
+read as "the closure statement failed". Adding prints one line earlier showed the last reachable
+statement is line 417/418 (`assert(C[1] == undef)` / `assert(f() == 43 and f() == 53)`) -- i.e. the
+failure is inside the weak-table block (coroutine.lua:400-418) that CONTAINS `local C`.
+
+Re-measured with prints around each statement of that block: with `local zz = function () return C end`
+appended after it, the block stops at `C[1] = x;` (its "C stored" print never runs); without the
+closure the same block runs to the end. So boxing `C` changes how the block that USES `C` executes --
+one statement earlier than item 326 claimed, and in the block that actually touches the boxed local,
+which is a much more plausible place for a cell bug to live.
+
+Also worth recording: my hand-written reconstruction of that block printed `type(C) == nil` for
+`local C = {}`, so reconstructions of this region are not trustworthy as probes; the real file has to
+be used with prints inserted, not retyped.
+
+Rule for the next attempt: insert prints INTO the real file (copy + patch a line), never retype a block
+from memory of the source listing.
+
