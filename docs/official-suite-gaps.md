@@ -5623,3 +5623,31 @@ separate fix.
 Other limits measured in the same probe and matching the reference for every n <= 190: count == n and
 `st == true` for chains of 1, 2, 3, 5, 10, 50, 100, 150, 190.
 
+## 311: the bytecode VM never runs a to-be-closed variable inline (measured, minimal repro)
+
+    local log={}
+    do local a <close> = setmetatable({},{__close=function() log[#log+1]="A" end}) end
+    print(table.concat(log))     -- reference "A", WUA_VM=1 ""
+
+`CLOSE` exists in the dispatcher (wb_lv_bc.c:1533) as `L_CLOSE: NEXT();` and NOTHING emits it: there
+is no OP_CLOSE in any compilation path. `local x <close>` compiles, the variable works, and the handler
+is never registered, so scope exit runs nothing. The AST path is correct (`A`).
+
+What still works on the VM path is the CLOSE-AT-COROUTINE-CLOSE route, which goes through `cfn_close`
+-> `co_restore` -> `env_run_close` without the opcode: a 1000-long `coroutine.close` chain reports
+`count 200 / false / "C stack overflow"` under `WUA_VM=1`, identical in shape to AST.
+
+Second, separate VM defect found while isolating the above: after ANY caught C-stack overflow,
+`coroutine.close` stops running handlers on that path. Minimal repro:
+
+    local function f(n) if n>0 then return f(n-1)+1 end end
+    pcall(f, 5000)                      -- or xpcall, or the wrap variant; all three identical
+    -- then a 20-long close chain: AST count 20, WUA_VM count 0
+
+No coroutine is involved in the overflowing part, and the chain's `resume`s all succeed, so the
+coroutine machinery is intact -- only the close unwind after the longjmp is lost. This is why
+cstack.lua fails on `WUA_VM=1` at `chain of 'coroutine.close'` while PASSING on AST.
+
+Correction to an earlier hypothesis in this file: the deep-calls section is NOT required to reproduce
+the second defect; a bare `pcall` overflow is enough.
+
