@@ -6042,3 +6042,31 @@ Next: instrument the upvalue-binding path for that one closure (name, decl id, r
 index) and compare with a closure that captures `x` in the same position -- the difference between
 those two runs is the bug.
 
+## 327: the error report itself is misleading -- traceback points into a __close metamethod
+
+Wrapping the minimal reproducer in `xpcall(dofile, debug.traceback)` gives:
+
+    assertion failed!
+    stack traceback:
+        [C]: in function 'yield'
+        [C]: in function 'assert'
+        @zz_iitb.lua:251: in metamethod 'close'
+
+The wrapper file is five lines long, so `:251` is not a real line: the frame chain being reported does
+not belong to the statement that failed. This is the same positionless-error symptom recorded in item
+322, and it means every traceback-based reading of this bug so far (including mine) has been pointing
+at the wrong place -- the failure is real, but the reported stack is assembled from stale frame slots.
+
+So the honest state of this investigation is:
+
+  * the trigger is precise: after coroutine.lua's line 419, ONE closure that captures the top-level
+    local `C` (decl id 142) breaks the chunk; capturing `x` or a fresh local does not;
+  * the cell plan is correct (only that one node gains the box bit);
+  * the box machinery is unbounded and bounds-checked;
+  * and the error's own stack cannot be trusted, which is why it keeps looking like a `__close`
+    problem in coroutine.lua's block 136-222 when that block passes on its own.
+
+The next step is therefore to FIX THE REPORT before chasing the cause: an assert raised while a fiber
+is suspended and resumed must carry the frame chain of the raising point. Item 322 established the
+same thing from the other direction (a bare "assertion failed!" with no position at all).
+
