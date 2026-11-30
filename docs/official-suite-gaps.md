@@ -4047,3 +4047,31 @@ path is untouched, so the interaction is on the hybrid boundary -- most likely a
 VM compiles calling a closure the AST evaluates, or the reverse, with two different notions
 of where a captured local lives. That is the next thing to isolate.
 
+## 241: the WUA_VM=1 locals.lua regression is a DANGLING NAME, not a VM disagreement
+
+Isolated with a same-line-count probe (`assert(t1[i] == t2[i])` replaced by a print, so no
+line shifts):
+
+    locals.lua, AST path      rc 0
+    locals.lua, WUA_VM=1      trace[2] = "return stderr"   expected "return close"
+
+There is no "stderr" anywhere in locals.lua. The hook at :807 records `"return "..varname`,
+so the engine reported the WRONG VARIABLE NAME: a name buffer that now contains a different
+interned string. And `WUA_BCDBG=1` shows the chunk is REFUSED (`compile=0 ncode=-1`), so the
+VM never executes a single instruction -- the only thing that changed is that
+`wb_lv_bc_compile` walked the AST and interned strings, which advanced the GC.
+
+Conclusion: local/parameter/upvalue names are held as raw `const char *` into the interned
+string table, and are not rooted. When a collection runs between the moment the name is read
+and the moment it is used, the slots are reused and a name silently becomes another string.
+The VM=1 path did not break anything -- it just moved the collection earlier and exposed a
+bug that leaks into the AST path whenever a GC lands in the wrong place.
+
+That is a one-mechanism fix (root the name strings, or stop storing them as bare pointers and
+copy from the declaration id at the point of use), and it is bigger than a patch: it touches
+every place that keeps `e->name`, `fn->params[]`, `fn->upname[]`, `env` decl keys and the hook
+name table.
+
+No code shipped this step beyond the probe; the recorded state is 6fd38ed (AST 18/18,
+closure.lua :193 passing, fails at :266).
+
