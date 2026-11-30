@@ -3909,3 +3909,34 @@ likely a second snapshot/copy site that still hands out a bare table. That is th
 concrete step, and it is a single mechanism rather than a redesign, because the boxes exist
 and the identity tests already pass.
 
+## 237: the last sharing path -- isolated, measured, and a rejected fix
+
+Item 236 left closure.lua at :193. Isolated the failure with a probe (closure.lua's own
+lines 1-192 plus prints, so the file's accumulated state is present):
+
+    i    ours 11   ref 11      agreed
+    a[1]() ours 11 ref 1       DIVERGES
+    a[3]() ours 11 ref 3       DIVERGES
+    i    ours 12   ref 4       DIVERGES
+
+So every closure in `a` reads the SAME `x` -- the last one. The same snippet standalone
+agrees with PUC, so the difference is the accumulated scope: by line 187 an earlier `x`
+exists at chunk level, `local a = {}` CLASHES and the shadow-env path is taken, and the
+repeat body then re-fills one env across iterations.
+
+The fix that follows from that is per-iteration boxes: a DECLARATION must allocate a NEW box
+every time it executes (`env_box_new`) instead of reusing the scope's previous box, and a
+closure must PIN the boxes that existed when it was created (copy the map and the pointer
+array into its snapshot) rather than sharing the live map.
+
+Implemented both. Measured: closure.lua went BACKWARDS to :191 (`arithmetic on a nil value
+(upvalue 'x')`) -- pinning the boxes and allocating fresh ones interact badly, because a
+parameter's box is created at install time in the frame env and the pin then captures a map
+that no longer matches the frame the code later writes through.
+
+Reverted to the committed state (:193). Recorded conclusion: the two halves cannot be fixed
+independently -- fresh boxes need closures to hold the box POINTERS themselves (a
+`fn->upbox[]`-style capture, as the VM's `upvals` array does), with reads inside the closure
+going through them, instead of relying on copying a scope's `cellmap`. That is the next
+attempt's shape, and the VM is again the reference implementation.
+
