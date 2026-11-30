@@ -5842,3 +5842,32 @@ the reference reports nil for the main chunk.
 
 Suite 23/23 both paths.
 
+## 320: why the hook trace has extra events -- WUA_HOOKDBG output, read directly
+
+`fire_hook` now prints `EV call|return name=.. line=.. nf=..` under `WUA_HOOKDBG`, next to the
+existing `HC` line-hook trace. On coroutine.lua's block (a coroutine that yields once and returns),
+the six reference events come out as:
+
+    EV call   name=?      line=0  nf=0     <- no frame, no name
+    EV call   name=?      line=2  nf=1     <- the body
+    EV return name=resume line=2
+    EV call   name=?      line=10 nf=1     <- coroutine.yield
+    EV return name=yield  line=2
+    EV return name=resume line=0  nf=0     <- duplicated below
+    EV return name=resume line=0  nf=0     <- the same return, twice
+    EV call   name=?      line=10 nf=0
+    EV return name=resume line=10
+
+Two concrete defects, both visible in that trace and neither a matter of counting:
+
+  * `name` comes from `L->pending_name`, which is the name of the LAST indexed call, so a plain
+    `coroutine.resume(co)` is reported as calling "resume" and an anonymous body as "?". The
+    reference reports no name fields for these events at all (the hook only receives the event string
+    and the line).
+  * events fire with `nf=0` (no frame at all) and the same `return` is emitted twice, because
+    call/return are raised around `wb_lv_call_value` while the resume path re-enters it.
+
+Making this exact means firing the events where the INTERPRETER performs a call (the eval N_CALL node
+and the VM's BC_CALL) rather than at the generic `wb_lv_call_value` entry -- the same site that would
+also give `debug.sethook` a correct frame for the hook itself.
+

@@ -1079,6 +1079,9 @@ static void fire_hook(wb_lv *L, int mask_bit, const char *name) {
     if (L->in_hook || L->hook_fn.t == WB_LV_NIL || !(L->hook_mask & mask_bit)) return;
     if (L->has_err) return;
     L->in_hook = 1;
+    if (getenv("WUA_HOOKDBG")) fprintf(stderr, "EV %s name=%s line=%d nf=%d\n",
+        mask_bit == 1 ? "call" : "return", name ? name : "?",
+        L->curline, L->nframes);
     wb_lv_value ev = wb_lv_strl(mask_bit == 1 ? "call" : "return", mask_bit == 1 ? 4 : 6);
     wb_lv_value *out = NULL;
     wb_lv_call_value(L, L->hook_fn, &ev, 1, &out);
