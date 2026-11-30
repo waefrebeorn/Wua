@@ -202,14 +202,35 @@ static unsigned strhash(const char *s, size_t n) {
  * cost is that long strings are no longer deduplicated. */
 #define WB_LV_MAXSHORTLEN 40
 
+/* Long strings the sweep has to look at. Registration is cheap and the array
+ * reuses slots freed in the previous sweep, so a program that allocates and
+ * drops strings forever does not grow it without bound. */
+void wb_lv_lstr_register(wb_lv *L, char *p) {
+    if (L->nlstr_dead > 0) { L->lstr_dead[--L->nlstr_dead] = NULL; return; }
+    if (L->nlstr >= L->clstr) {
+        int nc = L->clstr ? L->clstr * 2 : 32;
+        char **nl = (char **)wb_lv_arena_alloc(L, (size_t)nc * sizeof(char *));
+        if (!nl) return;
+        if (L->nlstr) memcpy(nl, L->lstr, (size_t)L->nlstr * sizeof(char *));
+        L->lstr = nl; L->clstr = nc;
+    }
+    L->lstr[L->nlstr++] = p;
+}
+
 const char *wb_lv_intern(wb_lv *L, const char *bytes, size_t len) {
     if (!L || !L->buckets) return "";
     if (len > WB_LV_MAXSHORTLEN) {
-        char *p = (char *)wb_lv_arena_alloc(L, len + 1);
-        if (!p) return "";
+        /* header + bytes, so the sweep can tell a live long string from a dead
+         * one without a side table keyed by pointer */
+        lstrhdr *hd = (lstrhdr *)wb_lv_arena_alloc(L, sizeof(*hd) + len + 1);
+        if (!hd) return "";
+        hd->len = len;
+        hd->mark = 0;
+        char *p = (char *)(hd + 1);
         memcpy(p, bytes, len);
         p[len] = 0;
         L->str_bytes += len + 1;
+        wb_lv_lstr_register(L, p);
         return p;
     }
     unsigned h = strhash(bytes, len), b = h % L->nbuckets;

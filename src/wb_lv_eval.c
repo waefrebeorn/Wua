@@ -2465,7 +2465,11 @@ wb_lv_value wb_lv_exec_root(wb_lv *L, ex *root) {
  * on a live object, so the root set must be complete.
  */
 
-typedef struct { wb_lv *L; wb_lv_table **wk; int wn, wcap; } gctx;
+typedef struct {
+    wb_lv *L; wb_lv_table **wk; int wn, wcap;
+    char **strs; int nstr, capstr;     /* long strings the mark reached: the
+                                        * sweep keeps the REST of the registry */
+} gctx;
 
 static void gcadd(gctx *g, wb_lv_table *t) {
     if (!t || t->gcgen == g->L->gc_epoch) return;
@@ -2481,6 +2485,22 @@ static void gcadd(gctx *g, wb_lv_table *t) {
 
 static void gcmark(gctx *g, wb_lv_value v) {
     if (v.t == WB_LV_TABLE) gcadd(g, v.as.tab);
+    else if (v.t == WB_LV_STR && v.as.s && v.slen > WB_LV_MAXSHORTLEN) {
+        /* A long string is a heap object, so it must be marked -- but NOT by
+         * writing through the pointer: not every long string value was made by
+         * the interning path (a chunk name, a host-supplied buffer), so a header
+         * there is not ours to write. Record it in the mark set instead and let
+         * the sweep compare. */
+        for (int i = 0; i < g->nstr; i++) if (g->strs[i] == v.as.s) return;
+        if (g->nstr >= g->capstr) {
+            int nc = g->capstr ? g->capstr * 2 : 64;
+            char **ns = (char **)wb_lv_arena_alloc(g->L, (size_t)nc * sizeof(char *));
+            if (!ns) return;
+            if (g->nstr) memcpy(ns, g->strs, (size_t)g->nstr * sizeof(char *));
+            g->strs = ns; g->capstr = nc;
+        }
+        g->strs[g->nstr++] = (char *)v.as.s;
+    }
     else if (v.t == WB_LV_FUNCTION) {
         if (v.as.fn) v.as.fn->gcgen = g->L->gc_epoch;   /* closures are not
                             * freed (arena), but a weak table must still be able
@@ -2540,6 +2560,7 @@ void wb_lv_gc_collect(wb_lv *L) {
     if (L->gc_epoch == 0) L->gc_epoch = 1;
 
     gctx g; g.L = L; g.wk = NULL; g.wn = 0; g.wcap = 0;
+    g.strs = NULL; g.nstr = 0; g.capstr = 0;   /* the mark set starts empty */
 
     if (getenv("WUA_GCDBG")) {
         fprintf(stderr, "GCEPOCH %u envtop=%d shadow=%p\n", L->gc_epoch, L->envtop, (void*)L->shadow_env);
@@ -2641,6 +2662,36 @@ void wb_lv_gc_collect(wb_lv *L) {
         L->gc_live_bytes = live;
         L->gc_arena_at_collect = L->arena_bytes;
         L->gc_live_valid = 1;
+    }
+
+    /* Sweep the long strings: an unmarked one is unreachable, so its bytes stop
+     * counting as live (gc.lua:465: a 2^22-byte weak key must release 4 MB). The
+     * arena cannot return the memory, so the accounting is what changes and the
+     * slot is reused by the next long string. */
+    {
+        int keep = 0;
+        for (int i = 0; i < L->nlstr; i++) {
+            char *p = L->lstr[i];
+            if (!p) continue;
+            lstrhdr *hd = WB_LV_LSTRHDR(p);
+            int live = 0;
+            for (int k = 0; k < g.nstr; k++) if (g.strs[k] == p) { live = 1; break; }
+            if (live) { L->lstr[keep++] = p; }
+            else {
+                if (L->str_bytes >= hd->len + 1) L->str_bytes -= hd->len + 1;
+                else L->str_bytes = 0;
+                if (L->nlstr_dead >= L->clstr_dead) {
+                    int nc = L->clstr_dead ? L->clstr_dead * 2 : 32;
+                    char **nd = (char **)wb_lv_arena_alloc(L, (size_t)nc * sizeof(char *));
+                    if (nd) {
+                        if (L->nlstr_dead) memcpy(nd, L->lstr_dead, (size_t)L->nlstr_dead * sizeof(char *));
+                        L->lstr_dead = nd; L->clstr_dead = nc;
+                    }
+                }
+                if (L->nlstr_dead < L->clstr_dead) L->lstr_dead[L->nlstr_dead++] = NULL;
+            }
+        }
+        L->nlstr = keep;
     }
 
     /* Weak VALUES are cleared before the finalizers, weak KEYS after them.

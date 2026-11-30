@@ -3336,3 +3336,31 @@ hold yet: long strings have to become mark-sweep objects (allocated from a hive 
 dropped in the sweep) before :465 is reachable. That is the next piece of work, and it is
 the same primitive the hive exists for.
 
+## 216: long strings are heap objects -- registered, marked, swept; gc.lua:465 not yet
+
+Long strings (> 40 bytes) now carry a header, are registered at intern time, are recorded
+by the mark phase, and are swept: an unmarked one has its bytes removed from `str_bytes`.
+Two failures on the way, both instructive:
+
+  * marking by writing through the pointer (`hdr->mark = 1`) crashed every test with
+    `0xC0000005` inside `gcmark` -- not every long string value comes from the interning
+    path (a chunk name, a host buffer), so a header there is not ours to write. The mark
+    phase now records pointers in a mark SET and the sweep compares against it.
+  * `gctx` fields were assigned one by one and the new ones were left uninitialised, so
+    the first `gcmark` read a garbage `g->strs` -- the same crash, different cause. Both
+    are now explicit.
+
+Measured on the shape gc.lua:456-470 uses (two 2^22-byte weak keys, one collect):
+
+    ref   m 20.6    mid 8213.3    end 4117.2      (want 4116.6 .. 8212.6)
+    ours  m 92.0    mid 4192.0    end 4192.0      (want 4188.0 .. 8284.0)
+
+`mid` is 4 MB short and `end` does not fall at all, because the mark phase marks weak KEYS
+in its first pass -- the string is recorded as reachable, so the sweep keeps it, and it
+shows as live even though the weak entry holding it is cleared later in the same cycle
+(`g9.lua` confirms the clearing itself works: `next(a) == nil` on both engines).
+
+So the remaining step is ordering, not new machinery: a long string held only by a weak
+key must not enter the mark set, or the long-string sweep must run AFTER weak clearing.
+gc.lua:465 is the gate. green 19/19 (gc6.lua included).
+

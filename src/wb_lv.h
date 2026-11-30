@@ -71,6 +71,15 @@ wb_lv *wb_lv_new(void);          /* state + base library                        
 wb_lv *wb_lv_alloc(void);        /* state only (tests / embedders)               */
 void   wb_lv_free(wb_lv *L);
 
+/* Header in front of every long string: the sweep marks reachable ones and
+ * accounts the rest as gone (gc.lua:465). */
+#ifndef WB_LV_MAXSHORTLEN
+#define WB_LV_MAXSHORTLEN 40u        /* LUAI_MAXSHORTLEN: strings longer than this
+                                      * are heap objects, not interned atoms */
+#endif
+typedef struct { size_t len; unsigned char mark; } lstrhdr;
+#define WB_LV_LSTRHDR(s) ((lstrhdr *)((char *)(s) - sizeof(lstrhdr)))
+void wb_lv_lstr_register(wb_lv *L, char *p);
 const char *wb_lv_intern(wb_lv *L, const char *bytes, size_t len);
 
 /* number / string coercion. `ok` (may be NULL) reports whether the value WAS

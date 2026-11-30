@@ -189,6 +189,13 @@ struct wb_lv {
     int tail_n;
     anode *arena_slab;                     /* current active slab (bump target) */
     size_t arena_bytes;                    /* bytes paid to the allocator          */
+    /* Long strings are heap objects a script can drop: they carry a mark byte
+     * and are registered so the sweep can account them as gone (gc.lua:465 --
+     * a 2^22-byte weak key must release its 4 MB). The bytes are not returned
+     * to the OS (the arena is bump-only); the live-set accounting is what the
+     * collector's contract needs. */
+    char **lstr; int nlstr, clstr;
+    char **lstr_dead; int nlstr_dead, clstr_dead;
     size_t str_bytes;                      /* bytes held by interned strings: they
                                             * are never reclaimed, so this belongs in
                                             * the live set a count reports. Without
