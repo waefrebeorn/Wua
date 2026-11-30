@@ -1501,7 +1501,9 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
             L->chunkname = fn->src;
         /* Frame stack for debug.getinfo(level): a tail call reuses the frame, so
          * drop the previous entry before pushing this one. */
-        if (L->nframes > frame_base) L->nframes--;
+        int was_tail = L->tail_push;                 /* the elided row stays */
+        L->tail_push = 0;
+        if (!was_tail && L->nframes > frame_base) L->nframes--;
         if (L->nframes < 512) {
             L->cframes[L->nframes] = 0;
             L->frames[L->nframes] = fn;
@@ -1518,9 +1520,12 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
             const char *pk = from_c ? NULL : L->pending_what;
             if (pk && pn && (!strcmp(pk, "local") || !strcmp(pk, "global")))
                 pk = wb_lv_name_kind(L, (env *)L->cur_env, pn);
-            if (!pn && L->tail_name) { pn = L->tail_name; pk = L->tail_what; }   /* tail call */
+            /* A tail callee has NO call-site name in PUC (getinfo's namewhat is
+             * empty): its row prints the definition form, not a name. */
+            if (was_tail) { pn = NULL; pk = NULL; }
             /* the caller's row must show the line it is CALLING from */
-            if (L->nframes > 0)
+            /* an elided (tail-call) row keeps its 0: the marker depends on it */
+            if (L->nframes > 0 && !was_tail && L->flines[L->nframes - 1] != 0)
                 L->flines[L->nframes - 1] = (unsigned short)(L->curline > 0 ? L->curline : 0);
             L->fnamed[L->nframes] = pn ? 1 : 0;
             L->fnames[L->nframes] = pn ? pn : fn->name;
@@ -1610,11 +1615,11 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
                 tfn = h;
             }
             if (tfn.t == WB_LV_FUNCTION) {
-                /* the row for this frame keeps the line it is CALLING from: the
-                 * tail callee runs here, but the traceback names the frame by the
-                 * call, as PUC does */
-                if (L->nframes > 0)
-                    L->flines[L->nframes - 1] = (unsigned short)(L->curline > 0 ? L->curline : 0);
+                /* PUC's tail call: the frame that made it keeps its position but
+                 * loses its current line (currentline == -1), and luaL_traceback
+                 * prints "(...tail calls...)" for it. The callee gets its own row. */
+                if (L->nframes > 0) L->flines[L->nframes - 1] = 0;
+                L->tail_push = 1;
                 fn = tfn.as.fn; args = ta; nargs = tn;
                 pending = ta;
                 continue;     /* run the callee in this same flat frame */

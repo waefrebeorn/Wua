@@ -2510,3 +2510,29 @@ runs the callee in the same row without marking the elision.
 db.lua back to its previous failure (db.lua:25 wrong trace!!), errors.lua unchanged,
 green 19/19.
 
+## 182: "(...tail calls...)" -- PUC prints a marker where it elided a frame
+
+PUC keeps ONE row per tail call but strips its current line (currentline == -1), and
+luaL_traceback prints "(...tail calls...)" for such a row. We reused the frame
+silently, so the elision was invisible. A tail continuation now leaves the calling
+row with line 0 and pushes the callee's own row; the printer emits the marker for a
+line-0 row. A tail callee also has no call-site name in PUC (getinfo reports an empty
+namewhat), so its row uses the definition form.
+
+Measured against lua54ref over three shapes -- a bare debug.traceback, a
+`return f()` tail chain, and a named callee inside xpcall -- 19 of 20 output lines
+are identical, marker and all:
+
+       [C]: in function 'error'
+       tb:1: in upvalue 'inner'
+       tb:2: in function <tb:2>
+       [C]: in function 'xpcall'
+       tb:3: in main chunk
+       [C]: in ?
+
+The one remaining difference is a LINE NUMBER on a caller's row (ours reports the
+callee's line, ref reports the line the call was made from) when the callee was
+reached through a tail call. Same shape, wrong number.
+
+Green 19/19; db.lua (db.lua:25 wrong trace!!), errors.lua and calls.lua unchanged.
+

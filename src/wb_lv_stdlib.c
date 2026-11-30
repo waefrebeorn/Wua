@@ -1542,6 +1542,11 @@ static wb_lv_value d_traceback(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         const char *fc = L->fchunks[idx] ? L->fchunks[idx] : chunk;
         if (fc[0] == '@') fc++;                    /* PUC prints the path, not '@path' */
         int fl = L->flines[idx] ? L->flines[idx] : L->curline;
+        if (L->flines[idx] == 0 && !L->cframes[idx]) {
+            /* a tail call elided this row: PUC prints the marker instead */
+            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t(...tail calls...)");
+            continue;
+        }
         const char *what = L->fwhats[idx];
         const char *kind = L->fnamek[idx];
         if (L->cframes[idx])
