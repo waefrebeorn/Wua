@@ -53,6 +53,11 @@ typedef enum {
     BC_RETURN,     /* return R[A] (or none if A == 255)   */
     BC_CLOSE,
     BC_SETTOP,
+    BC_NEWTABLE,   /* A = {}                       */
+    BC_GETFIELD,   /* A = R[B][R[C]]               */
+    BC_GETFIELDK,  /* A = R[B][K[Bx]]              */
+    BC_SETFIELD,   /* R[B][R[C]] = R[A]            */
+    BC_SETFIELDK,  /* R[B][K[Bx]] = R[A]           */
     BC__COUNT
 } wb_lv_op;
 

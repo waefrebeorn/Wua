@@ -130,6 +130,46 @@ static int expr(bcst *s, ex *e, int dest) {
         return r;
     }
     case N_PAREN: return expr(s, e->e1, r);
+    case N_INDEX: {
+        int tobj = expr(s, e->e1, -1);
+        int kk = (e->e2 && e->e2->t == N_STR)
+               ? addk(s, wb_lv_strl(wb_lv_intern(s->L, e->e2->str, e->e2->slen), e->e2->slen))
+               : -1;
+        int k = (kk >= 0) ? 0 : expr(s, e->e2, -1);
+        if (kk >= 0) emit(s, BC_GETFIELDK, r, tobj, 0, kk);
+        else         emit(s, BC_GETFIELD, r, tobj, k, 0);
+        if (tobj < s->nextreg) s->nextreg = tobj;
+        if (kk < 0 && k < s->nextreg) s->nextreg = k;
+        return r;
+    }
+    case N_TABLE: {
+        /* {v1, v2, k=v, ...}: positional items are numbered 1,2,3,... in the
+         * order they appear, keyed fields never shift them (the rule the AST
+         * evaluator documents at N_TABLE). */
+        emit(s, BC_NEWTABLE, r, 0, 0, 0);
+        int64_t pos = 0;
+        for (int i = 0; i < e->nlist; i++) {
+            if (!e->keys[i]) {
+                pos++;
+                int vr = expr(s, e->list[i], -1);
+                emit(s, BC_SETFIELDK, vr, r, 0, addk(s, wb_lv_integer(pos)));
+                s->nextreg = vr;
+            } else {
+                if (e->keys[i]->t == N_STR) {
+                    int vr = expr(s, e->list[i], -1);
+                    emit(s, BC_SETFIELDK, vr, r, 0,
+                         addk(s, wb_lv_strl(wb_lv_intern(s->L, e->keys[i]->str, e->keys[i]->slen), e->keys[i]->slen)));
+                    s->nextreg = vr;
+                } else {
+                    int kr = expr(s, e->keys[i], -1);
+                    int vr = expr(s, e->list[i], -1);
+                    emit(s, BC_SETFIELD, vr, r, kr, 0);
+                    s->nextreg = (kr < vr) ? kr : vr;
+                }
+            }
+        }
+        return r;
+    }
     case N_CALL: case N_METHOD: {
         /* callee in r, arguments in r+1.. */
         int base = r;
@@ -236,6 +276,18 @@ static void stmt(bcst *s, ex *e) {
         if (nt != nv) { bc_err(s); return; }         /* multiple assignment */
         for (int i = 0; i < nt; i++) {
             ex *t = e->list[i];
+            if (t->t == N_INDEX) {
+                int tobj = expr(s, t->e1, -1);
+                int kk = (t->e2 && t->e2->t == N_STR)
+                       ? addk(s, wb_lv_strl(wb_lv_intern(s->L, t->e2->str, t->e2->slen), t->e2->slen))
+                       : -1;
+                int k = (kk >= 0) ? 0 : expr(s, t->e2, -1);
+                int vr = expr(s, vals[i], -1);
+                if (kk >= 0) emit(s, BC_SETFIELDK, vr, tobj, 0, kk);
+                else         emit(s, BC_SETFIELD, vr, tobj, k, 0);
+                s->nextreg = tobj;
+                continue;
+            }
             if (t->t != N_NAME) { bc_err(s); return; }
             int rr = expr(s, vals[i], -1);
             int slot = find_local(s, t->name);
@@ -363,7 +415,8 @@ wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
         &&L_UNM, &&L_NOT,
         &&L_EQ, &&L_LT, &&L_LE, &&L_NE, &&L_GT, &&L_GE,
         &&L_JMP, &&L_JMPIF, &&L_JMPIFNOT, &&L_FORPREP, &&L_FORLOOP,
-        &&L_CALL, &&L_RETURN, &&L_CLOSE, &&L_SETTOP
+        &&L_CALL, &&L_RETURN, &&L_CLOSE, &&L_SETTOP,
+        &&L_NEWTABLE, &&L_GETFIELD, &&L_GETFIELDK, &&L_SETFIELD, &&L_SETFIELDK
     };
 #define NEXT() do { I = &code[pc++]; goto *tbl[BC_OP(I)]; } while (0)
 #else
@@ -462,6 +515,17 @@ L_CALL: {
 L_RETURN: if (BC_A(I) == 255) { ret = wb_lv_nil(); goto L_RETURN_DONE; } ret = R[BC_A(I)]; goto L_RETURN_DONE;
 L_CLOSE: NEXT();
 L_SETTOP: NEXT();
+L_NEWTABLE: {
+    wb_lv_table *nt = wb_lv_table_new(L, 0, 0);
+    wb_lv_value tv; tv.t = WB_LV_TABLE; tv.as.tab = nt;
+    R[BC_A(I)] = tv;
+    if (L->has_err) goto L_ERR;
+    NEXT();
+}
+L_GETFIELD:  R[BC_A(I)] = wb_lv_index(L, R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_GETFIELDK: R[BC_A(I)] = wb_lv_index(L, R[BC_B(I)], p->k[BC_BX(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_SETFIELD:  wb_lv_setindex(L, R[BC_B(I)], R[BC_C(I)], R[BC_A(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_SETFIELDK: wb_lv_setindex(L, R[BC_B(I)], p->k[BC_BX(I)], R[BC_A(I)]); if (L->has_err) goto L_ERR; NEXT();
 
 L_ERR:
 L_RETURN_DONE:

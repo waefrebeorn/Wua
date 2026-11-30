@@ -3486,3 +3486,25 @@ What is left before this is the default path: function compilation (so `call`, `
 and `closure` in tests/bench.lua get the same treatment), upvalues, table/field access
 (needed by nearly every real chunk), then inline caches for globals.
 
+## 222: tables and field access on the VM -- 200k-write/200k-read 0.513 s -> 0.044 s
+
+`newtable`, `getfield`/`getfieldk`, `setfield`/`setfieldk` added to the bytecode, so an
+indexed assignment and read no longer need the AST. Positional items in a constructor are
+numbered 1,2,3,... independently of keyed fields, the same rule the AST evaluator
+documents (a keyed field must not shift every later item).
+
+Measured, `t={} ; for i=1,200000 do t[i]=i end ; sum reads`:
+
+    AST      0.513 s
+    VM       0.044 s    11.7x
+    PUC      0.013 s    the VM is now 3.4x behind ref (was 39x)
+
+Five constructor/index checks (`t[i]` write+read, `{a=1,b=2,c='x'}`, a computed key,
+`{1,2,3}` with `#t`, a nested constructor reading `t.x`) are identical on all three of
+AST, VM and PUC 5.4.8.
+
+Next: compile function bodies. That needs a closure kind for VM protos (the AST's
+"function" value carries an `ex*` node, a VM proto does not), and upvalues still have to
+be refused until cells exist -- a nested function that touches an enclosing local must
+fall back.
+
