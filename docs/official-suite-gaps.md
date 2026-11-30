@@ -5392,3 +5392,14 @@ PUC limits ACTIVE locals. The count now only considers entries whose block is st
 locals.lua green again, the 302-local probe still fails).
 Suite: AST 21/21, `WUA_VM=1` 21/21.
 
+## 302: errors.lua passes
+
+`errors.lua` exits 0 and prints `OK`. It started this stretch failing at `:15` (the "yield across"
+check) and the path ran through items 290-301: yield-across wording, chunk-name truncation
+(LUA_IDSIZE), for-iterator line attribution, error(msg, level) frame selection, the traceback
+inner/outer split, ERRERR on a second overflow, assert's message/value rules, syntax-token quoting,
+parser limit wording, the 250-argument call limit, and the upvalue/local limits.
+
+Green set is now 22 files: gengc, strings, locals, math, nextvar, gc6, attrib, events, pm, sort,
+utf8, api, vararg, literals, bitwise, tpack, tracegc, code, closure, goto, calls, **errors**.
+
