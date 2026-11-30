@@ -559,12 +559,27 @@ static wb_lv_value cfn_error(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         if (n >= 2 && args[1].t == WB_LV_INT) level = args[1].as.i;
         else if (n >= 2 && args[1].t == WB_LV_NUM) level = (int64_t)args[1].as.n;
         if (level > 0) {
-            char buf[768];
-            /* '@' and '=' are source markers: Lua prints the name, not the marker */
-            const char *cn = (L->chunkname && L->chunkname[0]) ? L->chunkname : "?";
-            if (cn[0] == '@' || cn[0] == '=') cn++;
-            snprintf(buf, sizeof buf, "%s:%d: %s", cn, L->curline, args[0].as.s);
-            wb_lv_error_value(L, wb_lv_str(wb_lv_intern(L, buf, strlen(buf))));
+            /* The level selects the FRAME the position comes from, and C frames count:
+             * level 1 is the function that called error, level 2 is its caller, ...
+             * A level that lands on a C function (pcall, the host) contributes NO
+             * prefix -- the message stays bare. Using L->curline for every level made
+             * error("a", k) report the same line for every k (errors.lua:444-447). */
+            int idx = L->nframes - 1 - (int)level;
+            const char *cn = NULL;
+            int ln = 0;
+            if (idx >= 0 && !L->cframes[idx]) {
+                cn = L->fchunks[idx] ? L->fchunks[idx] : L->chunkname;
+                ln = L->flines[idx];
+            }
+            if (cn && cn[0] && ln > 0) {
+                char buf[768];
+                /* '@' and '=' are source markers: Lua prints the name, not the marker */
+                if (cn[0] == '@' || cn[0] == '=') cn++;
+                snprintf(buf, sizeof buf, "%s:%d: %s", cn, ln, args[0].as.s);
+                wb_lv_error_value(L, wb_lv_str(wb_lv_intern(L, buf, strlen(buf))));
+                return wb_lv_nil();
+            }
+            wb_lv_error_value(L, args[0]);
             return wb_lv_nil();
         }
     }

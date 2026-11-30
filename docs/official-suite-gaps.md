@@ -5227,3 +5227,22 @@ the same shape the existing name-reporting path already used for globals. Identi
 `errors.lua` now gets past :399; the next assertion is further down.
 Suite: AST 21/21, `WUA_VM=1` 21/21.
 
+## 293: error(msg, level) used one line for every level
+
+`error("a", k)` reported the same position for k = 1..4, because `cfn_error` prefixed with
+`L->curline` whatever `level` said. Measured against the reference:
+
+    level   reference                  Wua before   Wua now
+    0       (no prefix)                nil          nil
+    1       chunk:2: a                 2            2
+    2       (no prefix: pcall is C)   2            (no prefix)
+    3       chunk:3: a                 2            3
+    4       (no prefix)                2            (no prefix)
+
+The level now selects the FRAME the position comes from and C frames count: level 1 is the function
+that called `error`, level k is k-1 frames further out; a level that lands on a C function (pcall, the
+host) contributes NO prefix and the message is raised bare. All 19 `lineerror` cases in
+errors.lua:396-481 now match the reference on the AST and on `WUA_VM=1` (19/19 identical output).
+
+Suite: AST 21/21, `WUA_VM=1` 21/21.
+
