@@ -6016,3 +6016,29 @@ this is the one construct in that branch that changes the CHUNK's cell layout ra
 Next probe: print the box/cell plan (which decl ids become cells) for the chunk with and without that
 line and diff it.
 
+## 326: it is the CLOSURE that captures `C`, and it fails at the closure's own creation
+
+Prefix 1..419 fixed, one line appended at top level:
+
+    local zz = function () return C end          -> FAILS at that very statement
+    local zz = (function () return C end)()      -> FAILS
+    (function () return C end)                   -> FAILS
+    local zz = 0; zz = zz                        -> ok
+    local zz = function () return x end          -> ok   (x is a top-level local too)
+
+A line-number hook on the main thread shows the last executed line as 421 (the comment after the
+weak-table block), and `print` in the following code never runs, so the failure is inside the
+statement that CREATES the capturing closure -- not later, and not at any code the closure contains.
+
+The cell plan was diffed between the two variants (`WUA_PARSEDBG` now prints `CELL decl=.. line=..
+name=.. t=..` for every node marked as a box): the ONLY difference is `CELL decl=142 line=401 name=C`
+-- exactly one more boxed declaration, on the correct node type, with the same 206 other cells. So the
+plan is right; what breaks is the closure's upvalue binding against it.
+
+Box storage is not the limit either: `env_box_new` grows `e->boxv` geometrically and the lookup
+bounds-checks (`bi < chain[i]->nbox`, wb_lv_eval.c:1593).
+
+Next: instrument the upvalue-binding path for that one closure (name, decl id, resolved env, box
+index) and compare with a closure that captures `x` in the same position -- the difference between
+those two runs is the bug.
+

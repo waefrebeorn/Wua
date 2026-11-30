@@ -1263,7 +1263,12 @@ const char *wb_lv_parse_driver_n(wb_lv *L, const char *src, size_t len, pool *pl
                 if (nd->t == N_FUNC) {
                     for (int pi = 0; nd->pdecl && pi < nd->nlist; pi++)
                         if (nd->pdecl[pi] == d) nd->pmask |= (int64_t)1 << pi;
-                } else nd->op |= 2;
+                } else {
+                    nd->op |= 2;
+                    if (getenv("WUA_PARSEDBG"))
+                        fprintf(stderr, "CELL decl=%d line=%d name=%s t=%d\n", d, nd->line,
+                                nd->names && nd->nlist ? nd->names[0] : "?", (int)nd->t);
+                }
             }
         free(P.declnode);
     }
