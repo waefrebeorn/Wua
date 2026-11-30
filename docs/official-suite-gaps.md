@@ -2750,3 +2750,22 @@ Corpus tally, measured this run against the 33-file guard corpus plus the probe 
 left in the directory (38 total): 26 pass, 12 fail.
     fail: all big calls closure coroutine cstack db errors files gc goto main
 
+## 193: cstack.lua reaches its coroutine-close chain; our unwinding is flat, not nested
+
+cstack.lua now gets past every pattern/recursion case and stops at :108, the 1000-deep
+`coroutine.close` chain. Measured against lua54ref on the same chain:
+
+    ref:  count=197  (the cascade dies at PUC's C-call limit)
+    ours: count=1000 (every coroutine closes)
+
+Two attempts at emulating the limit, both measured and both reverted: a plain depth
+counter around the fiber switch never incremented (in_close was already 0 when the
+next close entered), and a cascade counter with save/restore had the same result --
+which means our __close handlers do not run inside the close() C frame that started
+the cascade; they are unwound somewhere else. Before adding another limit, find where
+that is: the closing coroutine's <close> runs and its nested coroutine.close() sees a
+clean in_close, so the C frame that closes the chain is not the one cfn_close set up.
+
+Also re-verified after the revert: the tree builds and files.lua/gc.lua are where they
+were (files.lua:215, gc.lua:463).
+
