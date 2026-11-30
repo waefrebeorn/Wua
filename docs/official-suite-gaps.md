@@ -6185,3 +6185,26 @@ dropping or doubling newlines.
 files.lua's first failure is unchanged and already recorded: a `debug.getlocal` called from inside a
 `__close` handler.
 
+## 332: the db.lua blocker is per-EXPRESSION line attribution, measured three ways
+
+Line traces for `load(src)()`, same chunk text in both engines, `debug.sethook(f, "l")` around the call
+(the leading and trailing numbers are the outer harness's own lines):
+
+    src = "a=1\nb=2\nc=3\nd=4"        ours 5,1,2,3,4,6     reference 5,1,2,3,4,6   identical
+    src = "a=1\nb=2+\n  3\nc=4"        ours 5,1,2,4,6       reference 5,1,3,4,6
+    src = "a=1\nb={\n 1,\n 2}\nc=4"    ours 5,1,2,5,6       reference 5,1,2,3,4,5,6
+
+So there is NO off-by-one and no lexer drift (item 331's "+1 for b=4" was an artifact of the chunk's
+substituted newlines, and the plain case proves the counter is right). The difference is that Wua fires
+ONE line event per STATEMENT -- at the statement's start line -- while PUC fires one per line that
+carries an instruction:
+
+  * the continuation operand `3` on its own line: PUC reports 3, Wua reports 2 (the statement's start);
+  * a table constructor's inner lines: PUC reports 2,3,4,5, Wua reports 2 then jumps to 5.
+
+The information needed is already in the AST (`ex->line` on every node); what is missing is firing the
+hook from the EVALUATOR when an expression node begins on a different line than the last event reported,
+instead of only at statement boundaries (wb_lv_eval.c's statement-level `fire_line_hook` calls). That
+is the change db.lua's `test()` compares against, and it is wide enough to need the full 24-file suite
+as the gate.
+
