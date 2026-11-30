@@ -2706,3 +2706,28 @@ epoch) rather than at the finalizer.
 
 Registry work (item 189) is committed and green; no code change in this item.
 
+## 191: exactly ONE of 1804 finalizations is reachable -- and it matches an ACTIVE SCOPE
+
+Narrowing files.lua:215. An explicit collectgarbage() right before the failing write
+proves the collector is the cause:
+
+    P1  file        collectgarbage("collect")     P2  closed file
+
+Scanning the live roots at the moment of each finalization (L->globals, every
+L->envst[i]->t and ->envtbl, the value stack, the vararg array):
+
+    1804 finalizations with a live stream ... 1 reachable, 1803 genuinely garbage
+    that one: reachable_via=scope envtop=7 nframes=2
+
+So the collector is finalizing a handle table that an ACTIVE SCOPE holds -- and the
+scan matched on identity (envst[q]->t == handle_table), which is itself the clue: the
+mark phase walks L->envst[i]->t as a root, so a table equal to a root cannot be
+unmarked unless the root list it walked was not the one present at finalization time,
+i.e. the scope was created after the mark phase began (a push during the collection)
+or the entry is stale.
+
+Tooling note: the instrumented edit that produced this number corrupted
+wb_lv_eval.c (4850 changed lines, wb_lv_error's definition lost) and had to be
+reverted from HEAD. Land instrumentation in small patches and check `git diff --stat`
+before building; the build catches it, but only after the file is ruined.
+
