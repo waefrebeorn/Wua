@@ -2573,3 +2573,27 @@ lines section -- which this fix addresses.
 
 Green 19/19.
 
+## 185: the line hook cannot fire on expression lines -- measured and reverted
+
+db.lua's remaining trace failures are all one class: a statement whose EXPRESSION
+spans several lines. PUC's line events follow the line table of its BYTECODE, so a
+multi-line expression reports each line:
+
+    source (X, Y are runs of newlines):
+        local b = {10}
+        a = b[1] X + Y b[1]
+        b = 4
+    ref:  1,3,4,3,4,5        ours: 1,2,5,6
+
+Firing a line event at every expression node (letting the line-change rule collapse
+repeats) is the obvious approximation and it is WRONG -- measured:
+
+    (X=1,Y=1)  want 1,3,4,3,4,5  produced 1,2,3,2,5,4,5,6
+
+It over-fires because AST nodes do not correspond one-for-one to bytecode
+instructions. Reverted, with the measurement in the comment so it is not retried
+blindly. Statement-granular events stay.
+
+This is a genuine limit of an AST interpreter without a line table: emulating PUC's
+hook exactly needs a per-instruction line table, not more hooks in the evaluator.
+

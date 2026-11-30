@@ -890,7 +890,10 @@ static wb_lv_value eval(wb_lv *L, ex *e, env *en) {
     }
     int save = L->curline;
     L->curline = e->line;
-    /* EXPERIMENT: no line hook from expression evaluation (statements only) */
+    /* EXPERIMENT (reverted, measured): firing a line event at every expression
+     * node over-fires -- db.lua's gap tests want {1,3,4,3,4,5} and we produced
+     * {1,2,3,2,5,4,5,6}. PUC's events follow the line table of its BYTECODE, which
+     * does not correspond to AST nodes one-for-one. Statements only. */
     if (L->nframes > 0 && L->nframes <= 512) L->flines[L->nframes - 1] = (unsigned short)(e->line > 65535 ? 0 : e->line);
     L->eval_depth++;
     wb_lv_value r = eval_impl(L, e, en);
