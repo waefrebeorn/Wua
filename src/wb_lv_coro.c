@@ -60,7 +60,8 @@ typedef struct wb_lv_coro {
     int has_err; int has_err_obj; wb_lv_value err_obj;
     int closing;                     /* close() is resuming this fiber to run
                                       * its to-be-closed variables            */
-    char err[512];
+    char err[4096];      /* one per coroutine: big enough for a de-prefixed chain, small
+                          * enough that a thousand coroutines stay sane */
 } wb_lv_coro;
 
 /* The value error(coroutine.close) raises INSIDE a fiber to unwind it. An
@@ -134,7 +135,10 @@ static void co_save(wb_lv_coro *co, wb_lv *L) {
     co->has_err = L->has_err;
     co->has_err_obj = L->has_err_obj;
     co->err_obj = L->err_obj;
-    memcpy(co->err, L->err, sizeof co->err);
+    /* The two buffers are sized independently (a coroutine keeps less), so copy the
+     * SMALLER: the old code used each side's own size, and once L->err grew to 8 KB a
+     * 4 KB coroutine buffer overflowed on the copy back (SIGSEGV in co_restore). */
+    copy_err_tail(co->err, sizeof co->err, L->err);
 }
 
 static void co_restore(wb_lv_coro *co, wb_lv *L) {
@@ -149,7 +153,7 @@ static void co_restore(wb_lv_coro *co, wb_lv *L) {
     L->has_err = co->has_err;
     L->has_err_obj = co->has_err_obj;
     L->err_obj = co->err_obj;
-    memcpy(L->err, co->err, sizeof L->err);
+    copy_err_tail(L->err, sizeof L->err, co->err);
 }
 
 /* the fiber entry: run the body, then hand control back for good */
@@ -290,7 +294,7 @@ static wb_lv_value cfn_resume(wb_lv *L, wb_lv_value *args, int n, void *ud) {
      * coroutine's saved flags with the resumer's, so take a copy first. */
     int co_err = co->has_err; int co_err_obj = co->has_err_obj;
     wb_lv_value co_errv = co->err_obj;
-    char co_errmsg[512]; memcpy(co_errmsg, co->err, sizeof co_errmsg);
+    char co_errmsg[4096]; memcpy(co_errmsg, co->err, sizeof co_errmsg);
     co_save(co, L);
     /* co_save copies the RESUMER's flags over the coroutine's, so the body's
      * error has to be put back: close() on a coroutine that died raising reports
@@ -441,7 +445,7 @@ static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     }
     if (co->state == CO_DEAD && co->has_err) {
         int eo = co->has_err_obj; wb_lv_value ev = co->err_obj;
-        char em[512]; memcpy(em, co->err, sizeof em);
+        char em[4096]; memcpy(em, co->err, sizeof em);
         co->has_err = 0; co->has_err_obj = 0; co->err[0] = 0;
         wb_lv_value msg = eo ? ev
                          : wb_lv_str(wb_lv_intern(L, em[0] ? em : "error", em[0] ? strlen(em) : 5));
@@ -498,7 +502,7 @@ static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (current) current->state = CO_RUNNING;
     int co_err = co->has_err; int co_err_obj = co->has_err_obj;
     wb_lv_value co_errv = co->err_obj;
-    char co_errmsg[512]; memcpy(co_errmsg, co->err, sizeof co_errmsg);
+    char co_errmsg[4096]; memcpy(co_errmsg, co->err, sizeof co_errmsg);
     co_save(co, L);
     current = prev;
     if (prev) co_restore(prev, L);

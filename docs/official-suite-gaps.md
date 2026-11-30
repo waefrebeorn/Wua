@@ -5151,3 +5151,24 @@ Both attempts reverted (`git checkout src/wb_lv_eval.c`). State: suite 21/21 on 
 one-byte overrun first (build with `-fsanitize=address` or `-fstack-protector-all` and run
 `probes/zz_cstack3.lua` with `WUA_CODEPTH=20`) instead of resizing buffers around it.
 
+## 289: error buffers were too small -- long messages now survive (and one overrun fixed)
+
+Measured with `error(string.rep("x", N))`: the reference keeps every byte (622 chars for a 600-char
+message, 5022 for 5000), Wua clipped everything to 511 -- the fixed `L->err[512]`.
+
+Sizes now: `L->err` 8192, `wb_lv_error`'s scratch 1024, a coroutine's own `err` 4096. Measured:
+the 600-char message is now 622 chars (identical to the reference) and `probes/zz_cstack3.lua` at
+`WUA_CODEPTH=20` and `=40` reports `C stack overflow` correctly -- it clipped mid-word before.
+
+Two bugs surfaced while resizing, both real:
+
+  * `co_save`/`co_restore` copied with EACH SIDE'S OWN size (`sizeof co->err` one way,
+    `sizeof L->err` the other). While both were 512 that was harmless; once `L->err` grew to 8192
+    the copy back wrote 8 KB into a 4 KB coroutine buffer -- SIGSEGV in `co_restore`, backtrace
+    confirmed. They now go through `copy_err_tail`, which copies the smaller size AND keeps the tail.
+  * with the sizes right, a 40-long cascade keeps the cause at the end of the message; a 200-long
+    one ends in a bare prefix, i.e. the innermost message is empty in that path -- the same
+    "prefix added to an empty message" shape as item 285, now only at greater depth.
+
+Suite unchanged: AST 21/21, `WUA_VM=1` 21/21.
+

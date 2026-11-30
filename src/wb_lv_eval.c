@@ -88,7 +88,7 @@ void wb_lv_error(wb_lv *L, const char *fmt, ...) {
                     L->fnames[k] ? L->fnames[k] : "?", (unsigned)L->flines[k]);
     }
     if (!L->has_err) {
-        char raw[512];
+        char raw[1024];      /* the message may already be a multi-KB chain */
         va_list ap; va_start(ap, fmt);
         vsnprintf(raw, sizeof raw, fmt, ap);
         va_end(ap);

@@ -109,7 +109,10 @@ struct wb_lv {
     struct wb_lv_upid { const char *key; wb_lv_table *t; } *upids;
     int nupids, cupids;       /* per-TYPE metatables (debug.setmetatable) */
     wb_lv_table *nil_local;          /* sentinel standing for a local whose value is nil */
-    char err[512]; int has_err;
+    /* Error text. Lua messages have no fixed limit -- a close cascade re-prefixes
+     * the message once per level and easily passes 5 KB, and `error(string.rep(...))`
+     * must keep every byte (probe: PUC keeps 5022 chars, Wua clipped at 511). */
+    char err[8192]; int has_err;
     int has_err_obj;                /* error() raised a value, not a string */
     wb_lv_value err_obj;
     /* A __close handler that raises while coroutine.close is unwinding must
