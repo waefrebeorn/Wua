@@ -7275,3 +7275,21 @@ values cannot be reproduced without inventing numbers. Recorded as a divergence,
 
 Suite 25/25 on both executors.
 
+## 380: io.popen was a stub; the benchmarks-game ports found it
+
+External corpus step: the Computer Language Benchmarks Game's Lua programs, run through both engines.
+nbody (Mike Pall's port) gives byte-identical output, 0.02 s against the reference's 0.01 s. binary-trees
+died on `handles[i+1]:read "*a"` -- it forks worker processes with io.popen, and io.popen returned nil.
+
+io.popen is now a real pipe: `_popen(cmd, mode)` (the mode is still validated first, as files.lua:727
+requires), the handle is built exactly like io.open's so every file method works, and every close site
+routes through `f_close_any`, which calls `_pclose` for a registered pipe and `fclose` otherwise (fclose
+on a pipe leaks the child and loses its status). Verified: io.type(file), read "l" returns the child's
+line, close returns true; suite 25/25 on both executors.
+
+Also measured, in the HARNESS (not the library): the lua stand-alone sets `arg[-1]` to the interpreter
+itself, and binary-trees rebuilds its own command line from `arg[-1] .. arg[n]`. Without it the child
+command began with the word "nil" -- `'nil' is not recognized as an internal or external command`. The
+scratch runner now sets arg[-1] = its own path, and binary-trees then produces output byte-identical to
+the reference (5 lines, all stages) at 0.63 s against 0.21 s for the reference when forking workers.
+

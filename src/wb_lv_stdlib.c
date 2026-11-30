@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <locale.h>
 
+static void f_close_any(FILE *f);   /* fclose, or _pclose for an io.popen pipe */
 /* open-stream registry (see filereg below) */
 static void filereg_add(wb_lv *L, FILE *f);
 static int filereg_take(wb_lv *L, FILE *f);
@@ -1052,7 +1053,7 @@ static wb_lv_value o_tmpname(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     for (int tries = 0; tries < 100; tries++) {
         snprintf(buf, sizeof buf, "wbtmp_%ld_%u", (long)time(NULL), ++counter);
         FILE *f = fopen(buf, "r");
-        if (f) { fclose(f); continue; }        /* already taken */
+        if (f) { f_close_any(f); continue; }        /* already taken */
         /* the name is NOT created here: on Windows rename() refuses to replace
          * an existing file, and files.lua renames one temporary onto another */
         return wb_lv_str(wb_lv_intern(L, buf, strlen(buf)));
@@ -1488,7 +1489,7 @@ do_close:
     if (cl.t == WB_LV_BOOL && cl.as.b) return wb_lv_nil();
     wb_lv_value fv = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("f"));
     if (fv.t == WB_LV_INT && fv.as.i && filereg_take(L, (FILE *)(intptr_t)fv.as.i))
-        fclose((FILE *)(intptr_t)fv.as.i);
+        f_close_any((FILE *)(intptr_t)fv.as.i);
     wb_lv_table_set(L, a[0].as.tab, wb_lv_str("closed"), wb_lv_bool(1));
     wb_lv_table_set(L, a[0].as.tab, wb_lv_str("f"), wb_lv_integer(0));
     return wb_lv_nil();
@@ -1537,7 +1538,7 @@ static wb_lv_value iter_lines(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     line_state *st = (line_state *)ud;
     if (!st || !st->f) return wb_lv_nil();
     char buf[4096];
-    if (!fgets(buf, sizeof buf, st->f)) { if (filereg_take(L, st->f)) fclose(st->f); st->f = NULL; return wb_lv_nil(); }
+    if (!fgets(buf, sizeof buf, st->f)) { if (filereg_take(L, st->f)) f_close_any(st->f); st->f = NULL; return wb_lv_nil(); }
     size_t l = strlen(buf);
     if (l && buf[l-1] == '\n') buf[--l] = 0;
     return wb_lv_strl(wb_lv_intern(L, buf, l), l);
@@ -1582,7 +1583,7 @@ static wb_lv_value iter_lines_call(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         }
         if (!got_any) {
             free(outv);
-            if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t == WB_LV_NIL) { if (filereg_take(L, f)) fclose(f); }
+            if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t == WB_LV_NIL) { if (filereg_take(L, f)) f_close_any(f); }
             wb_lv_table_set(L, a[0].as.tab, wb_lv_str("f"), wb_lv_nil());
             wb_lv_table_set(L, a[0].as.tab, wb_lv_str("closed"), wb_lv_bool(1));
             return wb_lv_nil();
@@ -1608,7 +1609,7 @@ static wb_lv_value iter_lines_call(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     }
     if (c == EOF && l == 0) {
         free(buf);
-        if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t == WB_LV_NIL) { if (filereg_take(L, f)) fclose(f); }
+        if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t == WB_LV_NIL) { if (filereg_take(L, f)) f_close_any(f); }
         wb_lv_table_set(L, a[0].as.tab, wb_lv_str("f"), wb_lv_nil());
         wb_lv_table_set(L, a[0].as.tab, wb_lv_str("closed"), wb_lv_bool(1));
         return wb_lv_nil();
@@ -1960,7 +1961,7 @@ static wb_lv_value i_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     }
     FILE *f = get_file(L, a[0], 1);
     if (!f) return wb_lv_nil();
-    fclose(f);
+    f_close_any(f);
     /* Forget the pointer: the C runtime reuses a freed FILE*, so a table that
      * kept it would close an unrelated handle when the collector finalizes it
      * (files.lua:208 opens a handle that an old table's __gc closed at :220). */
@@ -1996,18 +1997,51 @@ static wb_lv_value i_type(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     {   const char *s = wb_lv_truthy(closed) ? "closed file" : "file";
         return wb_lv_str(wb_lv_intern(L, s, strlen(s))); }
 }
-/* io.popen: the mode is checked first (files.lua:727 requires the "invalid
- * mode" error). Wua does not spawn processes, so a VALID mode reports that
- * plainly instead of handing back a dead handle. */
+/* A pipe from _popen must be closed with _pclose (fclose leaks the child and
+ * loses its status), so every close site goes through f_close_any. */
+static FILE *wua_pipes[64]; static int wua_npipes;
+static int pipe_close(FILE *f) {
+    for (int i = 0; i < wua_npipes; i++)
+        if (wua_pipes[i] == f) {
+            wua_pipes[i] = wua_pipes[--wua_npipes];
+            _pclose(f);
+            return 1;
+        }
+    return 0;
+}
+static void f_close_any(FILE *f) { if (f && !pipe_close(f)) fclose(f); }
+
+/* io.popen: a REAL pipe. It used to be a stub returning nil, so any program
+ * that shells out (the benchmarks-game binary-trees port among them) died on
+ * "attempt to index a nil value". The mode is checked first, as files.lua:727
+ * requires the "invalid mode" error. */
 static wb_lv_value i_popen(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     const char *mode = (n >= 2 && a[1].t == WB_LV_STR) ? a[1].as.s : "r";
     if (strcmp(mode, "r") && strcmp(mode, "w"))
         wb_lv_error(L, "bad argument #2 to 'popen' (invalid mode)");
-    wb_lv_value all[2];
-    all[0] = wb_lv_nil();
-    all[1] = wb_lv_str("io.popen is not supported by Wua");
-    return wb_lv_multi_value(L, all, 2);
+    const char *cmd = (n >= 1 && a[0].t == WB_LV_STR) ? a[0].as.s : NULL;
+    if (!cmd) { wb_lv_error(L, "bad argument #1 to 'popen' (string expected)"); return wb_lv_nil(); }
+    FILE *pf = _popen(cmd, mode);
+    if (!pf) {
+        int e = errno;
+        char msg[512];
+        snprintf(msg, sizeof msg, "cannot open pipe: %s", strerror(e));
+        wb_lv_value out[3];
+        out[0] = wb_lv_nil();
+        out[1] = wb_lv_str(wb_lv_intern(L, msg, strlen(msg)));
+        out[2] = wb_lv_integer(e);
+        return wb_lv_multi_value(L, out, 3);
+    }
+    if (wua_npipes < 64) wua_pipes[wua_npipes++] = pf;
+    filereg_add(L, pf);
+    wb_lv_table *t = wb_lv_table_new(L, 0, 4);
+    wb_lv_table_set(L, t, wb_lv_str("f"), wb_lv_integer((int64_t)(intptr_t)pf));
+    wb_lv_table_set(L, t, wb_lv_str("closed"), wb_lv_bool(0));
+    wb_lv_table_set(L, t, wb_lv_str("__pipe"), wb_lv_bool(1));
+    wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = t;
+    mark_file(L, r, 0);
+    return r;
 }
 static wb_lv_value i_tmpfile(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)a; (void)n; (void)ud;
