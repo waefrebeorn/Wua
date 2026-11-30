@@ -2441,3 +2441,37 @@ kind per push, which is a small rework rather than a formatting change.
 
 Green 19/19; db.lua and calls.lua unchanged.
 
+## 180: the chunk is a FRAME -- "in main chunk" and the trailing "[C]: in ?" exist now
+
+The top-level chunk was executed through wb_lv_exec_root with no call frame at all,
+so a top-level debug.traceback printed the header and NOTHING:
+
+    before:  here
+             stack traceback:
+    ref:     here
+             stack traceback:
+                     tb:1: in main chunk
+                     [C]: in ?
+
+wb_lv_run now pushes a frame for the chunk (a synthetic function named "=chunk"
+whose lifetime is exactly the frame's), and a call records the CALLER's line in the
+caller's row, so the chunk row shows the line it is calling from. Two measured
+shapes are now byte-identical to lua54ref:
+
+    print(debug.traceback("here"))
+    local function f() error("x") end
+    xpcall(f, debug.traceback)
+
+       here                                   tb:2: x
+       stack traceback:                       stack traceback:
+           tb:1: in main chunk                    [C]: in function 'error'
+           [C]: in ?                              tb:2: in function <tb:2>
+                                                  [C]: in function 'xpcall'
+                                                  tb:3: in main chunk
+                                                  [C]: in ?
+
+Still divergent, measured, all one class: a function reached by a TAIL call has no
+call-site name, so its row prints the unnamed "in function <chunk:line>" shape where
+PUC prints "in upvalue 'inner'" and, for an elided chain, "(...tail calls...)".
+Green 19/19 throughout.
+

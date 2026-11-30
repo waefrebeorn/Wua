@@ -951,9 +951,11 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
         /* C functions occupy a frame too: debug.getinfo(2) inside a __close
          * handler must report the caller as "pcall" (locals.lua:444). */
         int fi = L->nframes;
+        if (fi > 0) L->flines[fi - 1] = (unsigned short)(L->curline > 0 ? L->curline : 0);
         if (fi < 512) {
             L->frames[fi] = NULL;
             L->cframes[fi] = 1;
+            L->fnamed[fi] = L->pending_name ? 1 : 0;
             L->fnames[fi] = L->pending_name ? L->pending_name : "?";
             L->nframes = fi + 1;
         }
@@ -1193,6 +1195,7 @@ static int wb_lv_eval_multi_tail(wb_lv *L, ex *e, env *en) {
     L->curline = e->line;      /* the message must carry the CALL's line: a
                                 * tail call reported ":0" otherwise */
     L->tail_fn = callee; L->tail_args = args; L->tail_n = na;
+    L->tail_name = L->pending_name; L->tail_what = L->pending_what;
     L->tail = 1;
     return 1;
 }
@@ -1485,6 +1488,7 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
         /* Frame stack for debug.getinfo(level): a tail call reuses the frame, so
          * drop the previous entry before pushing this one. */
         if (L->nframes > frame_base) L->nframes--;
+        if (getenv("WUA_PUSHDBG")) fprintf(stderr, "PUSH base=%d nf=%d fn=%s depth=%d\n", frame_base, L->nframes, fn->name ? fn->name : "?", L->depth);
         if (L->nframes < 512) {
             L->cframes[L->nframes] = 0;
             L->frames[L->nframes] = fn;
@@ -1494,9 +1498,14 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
              * whatever expression called the C function. */
             int from_c = (L->cur_cf.t == WB_LV_CFUNCTION);
             const char *pn = from_c ? NULL : L->pending_name;
+            const char *pk = from_c ? NULL : L->pending_what;
+            if (!pn && L->tail_name) { pn = L->tail_name; pk = L->tail_what; }   /* tail call */
+            /* the caller's row must show the line it is CALLING from */
+            if (L->nframes > 0) L->flines[L->nframes - 1] = (unsigned short)(call_line > 0 ? call_line : 0);
+            L->fnamed[L->nframes] = pn ? 1 : 0;
             L->fnames[L->nframes] = pn ? pn : fn->name;
             L->fwhats[L->nframes] = pn ? L->pending_what : NULL;
-            L->fnamek[L->nframes] = pn ? L->pending_what : NULL;
+            L->fnamek[L->nframes] = pn ? pk : NULL;
             L->fchunks[L->nframes] = L->chunkname;
             L->flines[L->nframes] = (unsigned short)L->curline;
             L->nframes++;

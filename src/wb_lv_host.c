@@ -108,7 +108,27 @@ const char *wb_lv_run(wb_lv *L, const char *src, const char *chunkname) {
         free(shebang);
         return L->err[0] ? L->err : "parse error";
     }
+    /* The chunk itself is a frame. PUC's traceback starts at "in main chunk"
+     * and ends with "[C]: in ?" for the C entry that called it; without this
+     * row a top-level debug.traceback printed an empty traceback. The frame's
+     * function is synthetic (a chunk has no closure pointer here), so it is a
+     * stack local that lives exactly as long as the frame does. */
+    wb_lv_func chunk = {0};
+    chunk.name = "=chunk";
+    chunk.src = L->chunkname;
+    int fi = L->nframes;
+    if (fi < 512) {
+        L->frames[fi] = &chunk;
+        L->cframes[fi] = 0;
+        L->fnames[fi] = "=chunk";
+        L->fnamek[fi] = NULL;
+        L->fwhats[fi] = NULL;
+        L->fchunks[fi] = L->chunkname;
+        L->flines[fi] = (unsigned short)(L->curline > 0 ? L->curline : 1);
+        L->nframes = fi + 1;
+    }
     wb_lv_exec_root(L, root);
+    if (L->nframes > fi) L->nframes = fi;
     free(shebang);
     return L->has_err ? L->err : NULL;
 }

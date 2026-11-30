@@ -113,10 +113,17 @@ struct wb_lv {
     const char *fwhats[512];
     const char *fnamek[512];    /* how the callee was named at the call site:
                                  * "local"/"upvalue"/"global"/"field"/"method" */
+    unsigned char fnamed[512]; /* 1 = the name is the CALL SITE's; 0 = it came from
+                                * the function itself, so PUC prints the
+                                * definition "<chunk:line>" instead of a name */
     const char *fchunks[512];   /* the chunk each frame is running, for tracebacks */
                                 /* (flines below is the per-frame current line) */
     unsigned char cframes[512];     /* 1 = this level is a C function */
     unsigned short flines[512];     /* last line executed in that frame */
+    /* the tail call in flight keeps its call-site name: the continuation runs in
+     * this frame, but the traceback row for it is named like any other call */
+    const char *tail_name;
+    const char *tail_what;
     int nframes;
     const char *pending_name;
     const char *pending_what;      /* "local" / "global" / "field" / "method" */        /* callee name of the call in flight */

@@ -1558,7 +1558,7 @@ static wb_lv_value d_traceback(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         else if (kind && (strcmp(nm, "?") != 0))
             /* PUC names the rung, not the role: "in upvalue 'inner'" */
             o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in %s '%s'", fc, fl, kind, nm);
-        else if (strcmp(nm, "?") != 0)
+        else if (L->fnamed[idx] && strcmp(nm, "?") != 0)
             o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in function '%s'", fc, fl, nm);
         else
         {   /* an anonymous function: PUC points at where it was defined */
