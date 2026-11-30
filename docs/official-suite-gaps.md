@@ -5929,3 +5929,36 @@ Next step is inside wb_lv_parse.c/wb_lv_bc.c: compile 530-759 with the else bran
 disassemble (WUA_BCDUMP=1) looking for a jump that lands outside the if/else, then compare with the
 same chunk minus the dead branch.
 
+## 323: the dead-branch break is a PREFIX-LENGTH x SLICE interaction (matrix measured)
+
+Item 322 narrowed the poison to lines 600-759. Carrying on with a two-dimensional probe -- keep the
+real prefix 1..N, then append `if not T then print else <slice> end` -- gives:
+
+    slice 596..626  -> passes
+    slice 627..650  -> syntax error as a slice (block boundaries)
+    slice 662..690  -> passes
+    slice 690..703  -> FAILS      (contains a nested `return T.testC([[ ... ]])` closure)
+    slice 716..721  -> passes
+
+and the failing slice ALONE, or inside a small chunk, passes:
+
+    the same construct standalone in its own chunk            -> passes
+    `if not T then ... else <same construct> end` alone        -> passes
+
+so it is not the construct. Holding the slice fixed and varying the prefix:
+
+    prefix 1..222 + slice  -> passes
+    prefix 1..400 + slice  -> passes
+    prefix 1..529 + slice  -> FAILS with a bare "assertion failed!"
+    (1..150, 1..300, 1..470 are syntax errors -- the prefixes cut mid-block)
+
+A line hook installed just before the `if` never fires, so the chunk fails BEFORE reaching it, even
+though prefix 1..529 passes on its own. In other words adding ~14 dead lines at the end changes which
+statements RUN around line 139-529: the block structure the parser builds for the whole chunk is
+wrong, not the code inside the dead branch.
+
+That is the shape of a silently overflowing fixed-size array in the parser (statement lists, pending
+jumps or block stack), the same class as the 8-name local declaration that used to drop names past
+the eighth. The next step is to make the parser's per-block and pending-jump arrays grow (or assert
+on overflow) instead of truncating, and re-run this matrix.
+
