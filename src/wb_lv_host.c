@@ -470,10 +470,24 @@ static void raise_at_level(wb_lv *L, wb_lv_value v, int level) {
             ln = L->flines[idx];
         }
         if (cn && cn[0] && ln > 0) {
-            char buf[768];
+            /* The message can already be a multi-KB chain (a close cascade re-prefixes
+             * it once per level): a fixed 768-byte buffer clipped it from the FRONT and
+             * threw away the cause, which is why a 50-long coroutine.close chain
+             * reported a run of bare "file:line:" prefixes and no "C stack overflow"
+             * (measured: 447 chars WITH the cause at depth 20, 767 without at 50). */
             if (cn[0] == '@' || cn[0] == '=') cn++;
-            snprintf(buf, sizeof buf, "%s:%d: %s", cn, ln, v.as.s);
-            wb_lv_error_value(L, wb_lv_str(wb_lv_intern(L, buf, strlen(buf))));
+            char stackbuf[768];
+            size_t need = strlen(cn) + strlen(v.as.s) + 32;
+            char *buf = stackbuf;
+            if (need > sizeof stackbuf) {
+                buf = (char *)malloc(need);
+                if (!buf) buf = stackbuf;
+            }
+            snprintf(buf, (buf == stackbuf) ? sizeof stackbuf : need,
+                     "%s:%d: %s", cn, ln, v.as.s);
+            wb_lv_value outv = wb_lv_str(wb_lv_intern(L, buf, strlen(buf)));
+            if (buf != stackbuf) free(buf);
+            wb_lv_error_value(L, outv);
             return;
         }
     }

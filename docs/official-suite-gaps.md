@@ -5595,3 +5595,31 @@ Also measured this round:
     pattern matching", "recursive gsub" (with and without metatables) and "limits in coroutines
     inside deep calls" before failing -- far past the `:108` it used to stop at.
 
+## 310: cstack.lua PASSES (AST) -- the cause was raise_at_level's 768-byte buffer
+
+`raise_at_level` built `chunk:line: message` in `char buf[768]`. Every close-cascade level calls it,
+so once the accumulated chain passed 768 bytes the buffer kept the HEAD and dropped the cause. Measured
+with the `WUA_CODEPTH` knob on the 1000-chain from cstack.lua:87-109:
+
+    depth 10   len 237   contains "C stack"  yes
+    depth 20   len 447   contains "C stack"  yes
+    depth 50   len 767   contains "C stack"  NO     <- the 768-byte wall
+    depth 200  len 767   contains "C stack"  NO
+
+That single wall is why cstack.lua:108 (`assert(not st and string.find(msg, "C stack overflow"))`)
+failed: the chain closed correctly (count reached 200) but its message lost the reason.
+
+The buffer is now heap-sized when the message needs it. Measured after: depth 50 -> 1077 chars,
+depth 200 -> 4227 chars, both containing the cause (the reference gives 4153 at its own depth 197).
+
+`cstack.lua` now exits 0 and prints `OK`, having previously stopped at `:108` since the first session.
+Green set: 23 files on the AST path (adds cstack).
+
+Known remaining difference, measured: our chain nests 200 deep where the reference stops at 197 (its
+own C-stack limit), and the file only requires the message, not the count.
+`WUA_VM=1` still fails on this file at `chain of 'coroutine.close'` -- the bytecode path is a
+separate fix.
+
+Other limits measured in the same probe and matching the reference for every n <= 190: count == n and
+`st == true` for chains of 1, 2, 3, 5, 10, 50, 100, 150, 190.
+
