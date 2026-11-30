@@ -167,6 +167,13 @@ int wb_lv_pcall(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs,
      * between, which would otherwise LEAK +1 depth and a scope per caught
      * error (error-heavy scripts then hit a false 'nesting too deep'). */
     int sd = L->depth, sed = L->eval_depth, se = L->envtop, snf = L->nframes;
+    int ssp = L->sp;      /* the value stack is a GC root: a longjmp skipped the pops,
+                           * so stale slots above it were marked as live values */
+    /* The VM publishes its registers to the collector through a chain of
+     * wb_lv_vmroot frames. A longjmp skips the epilogue that unlinks them, so the
+     * collector walked into a dead stack frame (math.lua and bitwise.lua died with
+     * 0xC0000005 inside wb_lv_gc_collect once per-function compilation was on). */
+    int svr = L->nvmroots;
     /* a caught error must not leave the callee's chunk installed (big.lua) */
     const char *schn = L->chunkname;
     int scl = L->curline;
@@ -184,6 +191,8 @@ int wb_lv_pcall(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs,
      * gone, so a __close handler must see 'pcall' as its caller
      * (locals.lua:429 "after error, 'foo' was discarded"). */
     L->depth = sd; L->eval_depth = sed; L->nframes = snf;
+    if (L->sp > ssp) L->sp = ssp;
+    L->nvmroots = svr;
     L->chunkname = schn; L->curline = scl;
     L->pending_name = NULL;   /* the call that raised never returned to clear it */
     if (L->envtop > se)

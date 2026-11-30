@@ -1928,6 +1928,7 @@ static void env_run_close(wb_lv *L, env *e, int has_err, wb_lv_value errv) {
         } else {
             wb_lv_pop_catch(L);
             L->depth = sd; L->eval_depth = sed; L->nframes = sfr; L->pending_name = NULL;
+            L->nvmroots = 0;        /* a longjmp skipped the VM's root unlink */
             if (L->envtop > se) wb_lv_close_scopes(L, se, 1, L->has_err_obj ? L->err_obj : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err))));
         }
         if (L->has_err) {
@@ -2704,7 +2705,12 @@ static void strset_add(gctx *g, char *p) {
 }
 
 static void gcadd(gctx *g, wb_lv_table *t) {
-    if (!t || t->gcgen == g->L->gc_epoch) return;
+    /* A register or stack slot can hold a value whose type tag says TABLE while
+     * the pointer is an integer (the VM's opt-in per-function path writes such a
+     * slot before it is initialised). Dereferencing it killed math.lua and
+     * bitwise.lua inside the collector; skip implausible pointers instead. */
+    if (!t || (uintptr_t)t < 0x10000) return;
+    if (t->gcgen == g->L->gc_epoch) return;
     t->gcgen = g->L->gc_epoch;
     if (g->wn >= g->wcap) {
         int nc = g->wcap * 2 + 16;
@@ -2821,9 +2827,11 @@ void wb_lv_gc_collect(wb_lv *L) {
     /* Bytecode registers and closure boxes: values live there across
      * instruction boundaries, and a call can collect. Without this the VM could
      * hold a freed table in a register. */
-    for (wb_lv_vmroot *vr = L->vmroots; vr; vr = vr->prev) {
-        for (int i = 0; i < vr->n; i++) gcmark(&g, vr->r[i]);
-        for (int i = 0; i < vr->ncells; i++) if (vr->cells[i]) gcmark(&g, *vr->cells[i]);
+    for (int vri = 0; vri < L->nvmroots && vri < 64; vri++) {
+        wb_lv_vmroot *vr = &L->vmroots[vri];
+        if (vr->n < 0 || vr->n > 256 || vr->ncells < 0 || vr->ncells > 256) continue;
+        for (int i = 0; i < vr->n && vr->r; i++) gcmark(&g, vr->r[i]);
+        for (int i = 0; i < vr->ncells && vr->cells; i++) if (vr->cells[i]) gcmark(&g, *vr->cells[i]);
     }
     for (int i = 0; i < L->nva && L->va; i++) gcmark(&g, L->va[i]);
     /* The RUNNING function, the frame stack and the installed hook are roots.

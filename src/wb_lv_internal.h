@@ -216,7 +216,9 @@ struct wb_lv {
      * instruction boundaries and across calls, so the collector must see them or
      * it will free a table that is still in a register. Linked list on the C
      * stack, one node per active VM invocation. */
-    struct wb_lv_vmroot *vmroots;
+    wb_lv_vmroot vmroots[64];   /* VM frame roots, indexed by L->nvmroots: kept in L
+                                 * itself so a longjmp cannot leave a dangling link */
+    int nvmroots;
     int    bc_unsupported;                 /* the bytecode VM hit something the
                                             * first-cut compiler does not handle:
                                             * the caller falls back to the AST    */

@@ -4392,3 +4392,28 @@ failures, which are the next work item:
     nextvar.lua    :8   assertion failed
     literals.lua   :228 assertion failed
 
+## 254: unwinding state the longjmp skipped (roots, value stack) + collector guard
+
+Three real defects, each found by following the `WUA_VM_FUNCS=1` crashes with gdb:
+
+  1. `L->vmroots` was a chain of `wb_lv_vmroot` nodes living on the VM's OWN STACK FRAME.
+     `wb_lv_error` longjmps to a pcall catch, which skips the epilogue that unlinks the node,
+     so the collector later walked a dead frame (`vr->n = 40053048`, `vr->r = 0x4`). The roots
+     now live in `L` (`wb_lv_vmroot vmroots[64]`, `L->nvmroots`) and every catch saves/restores
+     the count: no stack address can dangle.
+  2. `wb_lv_pcall` restored `depth`, `eval_depth`, `nframes`, `envtop` and the chunk name after
+     a longjmp, but NOT `L->sp`. The value stack is a GC root, so slots above the real top were
+     still marked -- stale values from the abandoned frame passed to the marker.
+  3. `gcadd` dereferenced any pointer whose tag said TABLE. A slot holding an integer with a
+     TABLE tag (the VM's per-function path writes registers before initialising them) killed
+     math.lua and bitwise.lua inside the collector; implausible pointers are skipped now.
+
+Measured after all three: AST 20/20, `WUA_VM=1` 19/20 (locals.lua :576 only). `WUA_VM_FUNCS=1`
+is 16/20 -> math and bitwise still crash (a register reaches the marker as a table-tagged
+integer; the guard stops gcadd but the crash moved), nextvar.lua :8 and literals.lua :228 are
+MISCOMPILES (wrong output, not crashes). Per-function compilation therefore stays opt-in, and
+those four are the next work item on that path.
+
+Meanwhile the default path's one open suite bug is unchanged: locals.lua :576 under
+`WUA_VM=1`, proven GC-timing (item 245).
+

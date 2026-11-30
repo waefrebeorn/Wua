@@ -935,12 +935,15 @@ wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
     wb_lv_value R[256];
     wb_lv_value *cells[256];        /* captured locals: one box per declaration */
     wb_lv_vmroot root;              /* published to the collector for this frame */
+    int rootd = -1;
     int nregs_live = p->maxregs > 256 ? 256 : (p->maxregs > 0 ? p->maxregs : 8);
     int ncells_live = p->ncells > 256 ? 256 : (p->ncells > 0 ? p->ncells : 0);
     root.r = R; root.n = nregs_live;
     root.cells = cells; root.ncells = ncells_live;
-    root.prev = L->vmroots;
-    L->vmroots = &root;
+    /* The root lives in L, not on this stack frame: a longjmp (pcall) skips the
+     * epilogue, and a stack-resident root then left the collector walking a dead
+     * frame (math.lua / bitwise.lua 0xC0000005). */
+    if (L->nvmroots < 64) { rootd = L->nvmroots; L->vmroots[rootd] = root; L->nvmroots = rootd + 1; }
     /* Clear only what this proto can address. memset over the whole 256-register
      * frame is 4 KB + 2 KB of stores on EVERY call -- on a 1M-call benchmark that
      * is 6 GB of stores, and it showed up as most of the remaining gap. */
@@ -1224,7 +1227,7 @@ L_SETUPVAL: {
 
 L_ERR:
 L_RETURN_DONE:
-    L->vmroots = root.prev;         /* the frame is gone: stop rooting it */
+    if (rootd >= 0 && L->nvmroots > rootd) L->nvmroots = rootd;   /* the frame is gone */
     return ret;
 #undef NEXT
 }
