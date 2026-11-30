@@ -1330,6 +1330,10 @@ static wb_lv_value i_write(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         wb_lv_value v = a[i];
         if (v.t == WB_LV_STR) fwrite(v.as.s, 1, v.slen, out);
         else if (v.t == WB_LV_INT || v.t == WB_LV_NUM) fputs(wb_lv_tostring_intern(L, v), out);
+        else if (v.t != WB_LV_NIL)
+            /* io.write takes strings and numbers only; anything else is an
+             * argument error, not a silent skip (errors.lua:274) */
+            arg_type_err(L, i + 1, "write", "string", v);
     }
     /* io.write returns the file it wrote to, so `io.write(s):seek()` chains
      * (files.lua:88) */
@@ -1418,6 +1422,9 @@ static wb_lv_value i_input(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 1 || a[0].t == WB_LV_NIL) return io_default(L, "__wua_stdin", "stdin");
     wb_lv_value h = a[0];
+    if (h.t != WB_LV_STR &&
+        !(h.t == WB_LV_TABLE && h.as.tab && h.as.tab->is_userdata))
+        arg_type_err(L, 1, "input", "FILE*", h);
     if (h.t == WB_LV_STR) {                 /* open a file for reading */
         wb_lv_value oa[2]; oa[0] = h; oa[1] = wb_lv_str("r");
         h = i_open(L, oa, 2, NULL);

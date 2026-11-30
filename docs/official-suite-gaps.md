@@ -2318,3 +2318,20 @@ compares the type NAMES, which type_name_of supplies:
 
 All four identical to lua54ref. Green on the 19-file set.
 
+## 175: three argument checks that were silently skipping
+
+io.write, io.input and collectgarbage accepted any value and did nothing, where PUC
+raises. That is a correctness gap, not a message gap -- the call SUCCEEDED.
+
+    (io.write or print){}         -> bad argument #1 to 'io.write' (string expected, got table)
+    (collectgarbage or print){}   -> bad argument #1 to 'collectgarbage' (string expected, got table)
+    io.input(setmetatable({}, {__name="My Type"})) -> bad argument #1 to 'io.input' (FILE* expected, got My Type)
+    io.input({})                  -> bad argument #1 to 'io.input' (FILE* expected, got table)
+
+io.input accepts a string (a filename) or a real file handle only; a table with
+is_userdata is a handle, any other table is not. Verified against lua54ref.
+
+errors.lua now has exactly ONE message mismatch left, measured by instrumenting
+checkmessage: the light-userdata case, which needs debug.upvalueid/setuservalue and
+a light-userdata type we do not have at all. Green 19/19.
+

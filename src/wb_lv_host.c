@@ -424,6 +424,11 @@ static wb_lv_value cfn_assert(wb_lv *L, wb_lv_value *args, int n, void *ud) {
  * first block; answering 0 made every one of those asserts fail. */
 static wb_lv_value cfn_collectgarbage(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
+    if (n >= 1 && args[0].t != WB_LV_STR && args[0].t != WB_LV_NIL) {
+        const char *nm = cfname_lookup(L, L->cur_cf);
+        wb_lv_error(L, "bad argument #1 to '%s' (string expected, got %s)",
+                    nm ? nm : "collectgarbage", wb_lv_type_name_of(args[0]));
+    }
     const char *opt = (n >= 1 && args[0].t == WB_LV_STR) ? args[0].as.s : "collect";
     if (!strcmp(opt, "count")) return wb_lv_number((double)wb_lv_gc_count(L));
     if (!strcmp(opt, "isrunning")) return wb_lv_bool(L->gc_disabled ? 0 : 1);
