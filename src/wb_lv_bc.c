@@ -1339,9 +1339,16 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
     memset(R, 0, (size_t)nregs_live * sizeof(wb_lv_value));
     if (ncells_live > 0) memset(cells, 0, (size_t)ncells_live * sizeof(wb_lv_value *));
     for (int i = 0; i < p->nparams; i++) R[i] = (i < nargs) ? args[i] : wb_lv_nil();
-    if (wb_lv_env_cached("WUA_BCDBG") && p->nparams > 0)
-        fprintf(stderr, "ENTER %s nargs=%d p0.i=%lld p0.t=%d\n", p->name ? p->name : "?",
-                nargs, (long long)R[0].as.i, (int)R[0].t);
+    if (p->nparams > 0) {
+        /* The env lookup is CACHED: it used to run on EVERY call, before the
+         * `nparams > 0` test could short-circuit, and it is a getenv-shaped
+         * lookup in the middle of a 70 ns operation. */
+        static int bc_dbgen = -1;
+        if (bc_dbgen < 0) bc_dbgen = wb_lv_env_cached("WUA_BCDBG") ? 1 : 0;
+        if (bc_dbgen)
+            fprintf(stderr, "ENTER %s nargs=%d p0.i=%lld p0.t=%d\n", p->name ? p->name : "?",
+                    nargs, (long long)R[0].as.i, (int)R[0].t);
+    }
     bc_ins *code = p->code;
     bc_ins *I = NULL;
     int pc = 0;

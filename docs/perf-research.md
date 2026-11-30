@@ -283,3 +283,17 @@ register clear, proto fetch, hook check) and the first dispatch.
 Also noted for the record: the micro-benchmark printed nothing past `call3` under both builds because the
 harness's later cases (`t:f`, `math.floor`) were cut by my own output slice, not by an error.
 
+## WIN: the per-call debug env lookup (1.43 -> 1.17 us/op on the call bench, 18%)
+
+`bc_run_body` began every call with
+
+    if (wb_lv_env_cached("WUA_BCDBG") && p->nparams > 0) fprintf(...)
+
+The `&&` does not help: the left side is evaluated FIRST, so every single call did an env/string lookup
+before it could discover that debugging is off. Cached in a `static int` like `bc_prof` already was.
+
+Measured on probes/zz_cc.lua (300k iters, harness call included, WUA_VM=1):
+call0 0.143 -> 0.117 us, call2 -> 0.107, call3 -> 0.110. -O1 and -O2 measure the same 0.117, -O3 0.110,
+so this is not a build-flag artefact. Suite 25/25 both executors; benchmarks-game nbody 5000,
+fannkuchredux 7, binarytrees 8 and spectralnorm 100 all still byte-identical.
+
