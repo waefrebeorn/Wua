@@ -538,7 +538,13 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method) {
     expect(P, ')', "')' expected");
     f->names = params; f->nlist = np;
     int save_nsc = P->nsc;
-    for (int i = 0; i < np; i++) scope_push(P, params[i]);
+    /* Parameters are declarations like any other: keep their ids so the runtime
+     * can bind a cell per parameter (step 2b). */
+    f->pdecl = np ? (int *)wb_lv_arena_alloc(P->L, (size_t)np * sizeof(int)) : NULL;
+    for (int i = 0; i < np; i++) {
+        scope_push(P, params[i]);
+        if (f->pdecl) f->pdecl[i] = P->scdecl[P->nsc - 1];
+    }
     /* labels/gotos are function-local: save the enclosing scope, give this
      * function a fresh one, and validate+free it when the body closes */
     const char **sL = P->label; int *sD = P->ldep; int *sLL = P->lline; int *sBK = P->lblk; int sN = P->nlabel, sC = P->clabel;
@@ -928,6 +934,11 @@ static ex *parse_stmt(parser *P) {
             s->t = N_LOCALFUNC;
             s->name = P->cur.str;
             wb_lv_next_tok(P);               /* consume the name */
+            /* The name is in scope INSIDE the body (that is what makes
+             * `local function f() ... f() ... end` recursive), so declare it
+             * before parsing the body, and keep its id. */
+            scope_push(P, s->name);
+            s->i = P->scdecl[P->nsc - 1];
             ex *body = parse_funcbody(P, s->name, 0);
             s->e1 = body;
             return s;

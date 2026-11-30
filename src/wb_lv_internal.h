@@ -42,6 +42,8 @@ typedef struct ex {
     int64_t i; double num; const char *str; const char *name;
     size_t slen;                     /* byte length when t == N_STR          */
     int op;                          /* operator token for N_BINOP/N_UNARY  */
+    int *pdecl;                      /* N_FUNC: declaration id per parameter
+                                      * (docs/plan-variable-cells.md step 2b) */
     struct ex *e1, *e2, *e3, *e4;    /* operands / cond / body / else / step */
     struct ex **list; int nlist;     /* stmts / args / params / fields       */
     struct ex **keys;                /* table: {list=values, keys=key-expr}  */

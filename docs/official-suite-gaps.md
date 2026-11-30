@@ -3254,3 +3254,23 @@ declare every binding it currently delegates to the runtime, in the same order t
 creates them. The plan has been corrected with the revised order (2b parser-declares,
 2c cells + cross-check gate at zero disagreements, 2d switch reads).
 
+## 213: step 2b, first half -- parameters and local-function names are declared
+
+Two of the three bindings the parser used to leave to the runtime now have declaration ids:
+
+  * every PARAMETER gets an id (stored on the function node as `pdecl`), including the
+    implicit `self` of a method;
+  * `local function f` declares `f` BEFORE its body is parsed -- which is also what makes
+    it recursive in Lua's own scoping -- and keeps the id on the statement.
+
+Measured, `local function f(a, b) return a + b end`:
+
+    DECL 'a' -> 1     DECL 'b' -> 2     DECL 'f' -> 0
+
+The last one is the interesting number: `f` used to resolve to -1, i.e. the parser
+thought `f` was a GLOBAL and only the call-time env made it work. That is the gap item
+212 described, now closed for parameters and local functions. For-control variables
+(`for i = 1, 3`, `for k, v in ...`) are the remaining site.
+
+green 18/18.
+
