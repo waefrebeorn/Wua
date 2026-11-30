@@ -2475,3 +2475,38 @@ call-site name, so its row prints the unnamed "in function <chunk:line>" shape w
 PUC prints "in upvalue 'inner'" and, for an elided chain, "(...tail calls...)".
 Green 19/19 throughout.
 
+## 181: cur_cf is only current while a C BODY runs, so a Lua-to-Lua call is not "from C"
+
+The traceback decides "this call has no call-site name" by asking whether a C
+function is running. cur_cf was set when a C function was CALLED and restored only
+when it RETURNED, so while xpcall's protected call ran the Lua function, cur_cf was
+still xpcall: every Lua-to-Lua call inside looked like a call from C, which cleared
+the name and printed the definition form. It also meant the caller's row showed the
+wrong line.
+
+A Lua function's body now clears cur_cf (a wrapper around the interpreter loop saves
+and restores it) and the frame push asks the CALLER's frame kind instead of cur_cf.
+The traceback's local/upvalue split comes from wb_lv_name_kind, while the MESSAGE
+vocabulary keeps the older local/global test db.lua:91 asserts on.
+
+Measured against lua54ref:
+
+    local function inner() error("boom") end
+    local function outer() inner() end
+    xpcall(outer, debug.traceback)
+
+    [C]: in function 'error'
+    tb:1: in upvalue 'inner'          <- was "in function <tb:1>"
+    tb:2: in function <tb:2>          <- ours prints tb:1 (one line off)
+    [C]: in function 'xpcall'
+    tb:3: in main chunk
+    [C]: in ?
+
+Everything except that single line number matches. An explicit tail chain
+(`local function t2() return t1() end`) still prints "in local 't1'" where PUC
+prints "in function <tb:4>" followed by "(...tail calls...)": our tail continuation
+runs the callee in the same row without marking the elision.
+
+db.lua back to its previous failure (db.lua:25 wrong trace!!), errors.lua unchanged,
+green 19/19.
+

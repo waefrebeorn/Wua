@@ -1088,7 +1088,9 @@ wb_lv_value wb_lv_eval_multi(wb_lv *L, ex *e, env *en, wb_lv_value **out, int *n
         if (e->t == N_CALL) {
             if (e->e1 && e->e1->t == N_NAME) {
                 L->pending_name = e->e1->name;
-                /* a local shadows the global: db.lua:91 checks the distinction */
+                /* a local shadows the global: db.lua:91 checks the distinction
+                 * (this is the MESSAGE vocabulary -- the traceback's more precise
+                 * local/upvalue split lives in fnamek, filled per frame) */
                 const char *w = "global";
                 for (env *q = en; q; q = q->parent)
                     if (wb_lv_table_get(L, q->t, wb_lv_str(e->e1->name)).t != WB_LV_NIL) { w = "local"; break; }
@@ -1428,7 +1430,19 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
  * pending tail call (L->tail) instead of recursing, and the loop below runs
  * the callee IN THE SAME frame -- same depth, same C frame -- so deep tail
  * recursion never grows the stack. Non-tail calls still recurse normally. */
-static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs);
+static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs);
+
+/* While a LUA function's body runs, no C function is "current": cur_cf names the C
+ * function whose body is executing, and it tells a traceback that a call came from
+ * C (where there is no call-site name). A stale value made every Lua-to-Lua call
+ * look like a call from C. */
+static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs) {
+    wb_lv_value save = L->cur_cf;
+    L->cur_cf = wb_lv_nil();
+    int r = call_lua_results_impl(L, fn, args, nargs);
+    L->cur_cf = save;
+    return r;
+}
 
 int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs) {
     wb_lv_func *save = L->cur_fn;
@@ -1463,7 +1477,7 @@ int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int narg
     return r;
 }
 
-static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs) { if (L->prof_on) L->prof.call++;
+static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs) { if (L->prof_on) L->prof.call++;
     if (L->depth >= WB_LV_MAX_CALL) {
         wb_lv_error(L, "stack overflow");
         return 0;
@@ -1488,7 +1502,6 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
         /* Frame stack for debug.getinfo(level): a tail call reuses the frame, so
          * drop the previous entry before pushing this one. */
         if (L->nframes > frame_base) L->nframes--;
-        if (getenv("WUA_PUSHDBG")) fprintf(stderr, "PUSH base=%d nf=%d fn=%s depth=%d\n", frame_base, L->nframes, fn->name ? fn->name : "?", L->depth);
         if (L->nframes < 512) {
             L->cframes[L->nframes] = 0;
             L->frames[L->nframes] = fn;
@@ -1496,12 +1509,19 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
              * metamethod run by the VM) has no call-site name: PUC then says
              * "in function <where it was defined>", not the stale name of
              * whatever expression called the C function. */
-            int from_c = (L->cur_cf.t == WB_LV_CFUNCTION);
+            /* the CALLER's frame tells us whether this call came from C */
+            int from_c = (L->nframes > 0 && L->cframes[L->nframes - 1]);
             const char *pn = from_c ? NULL : L->pending_name;
+            /* the traceback vocabulary is precise even where the message one is
+             * not: a name in the running function's own frame is a local, one
+             * declared above it is an upvalue */
             const char *pk = from_c ? NULL : L->pending_what;
+            if (pk && pn && (!strcmp(pk, "local") || !strcmp(pk, "global")))
+                pk = wb_lv_name_kind(L, (env *)L->cur_env, pn);
             if (!pn && L->tail_name) { pn = L->tail_name; pk = L->tail_what; }   /* tail call */
             /* the caller's row must show the line it is CALLING from */
-            if (L->nframes > 0) L->flines[L->nframes - 1] = (unsigned short)(call_line > 0 ? call_line : 0);
+            if (L->nframes > 0)
+                L->flines[L->nframes - 1] = (unsigned short)(L->curline > 0 ? L->curline : 0);
             L->fnamed[L->nframes] = pn ? 1 : 0;
             L->fnames[L->nframes] = pn ? pn : fn->name;
             L->fwhats[L->nframes] = pn ? L->pending_what : NULL;
@@ -1590,6 +1610,11 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
                 tfn = h;
             }
             if (tfn.t == WB_LV_FUNCTION) {
+                /* the row for this frame keeps the line it is CALLING from: the
+                 * tail callee runs here, but the traceback names the frame by the
+                 * call, as PUC does */
+                if (L->nframes > 0)
+                    L->flines[L->nframes - 1] = (unsigned short)(L->curline > 0 ? L->curline : 0);
                 fn = tfn.as.fn; args = ta; nargs = tn;
                 pending = ta;
                 continue;     /* run the callee in this same flat frame */
