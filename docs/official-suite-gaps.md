@@ -4841,3 +4841,34 @@ PUC -- a real content difference to chase.
 That makes five suite files proven byte-identical to the reference: closure, calls, code, pm, and
 the 20-file green set's other members where stdout is deterministic.
 
+## 275: C closures compared by function pointer only -- and the sieve that is still broken
+
+`wb_lv_rawequal` compared two `WB_LV_CFUNCTION`s by `as.cf.f` alone, ignoring `ud`. Every
+`coroutine.wrap` closure shares `cfn_wrap_call` and differs only in its `ud` (the coroutine), so
+`coroutine.wrap(f1) == coroutine.wrap(f2)` was TRUE and `tostring` gave both the same text. Fixed:
+equality now requires `f` AND `ud`, and tostring prints the `ud` when there is one (so distinct C
+closures are distinguishable again). This is a real conformance bug regardless of what else is
+wrong -- it also made such closures collide as table keys.
+
+STILL OPEN: the coroutine **sieve** from coroutine.lua (`gen`/`filter` chain) fails on BOTH engines
+with "cannot resume non-suspended coroutine" (PUC prints `2 3 5 7 11 13 17 19`). Evidence gathered
+with the new `WUA_CODBG` tracing (RESUME/RESUMEARG/WRAPCALL/BACK/FUNC lines):
+
+  * each `filter` call gets its OWN env and its OWN closure (`FUNC node=... fn=... def=...` shows a
+    fresh fn and a fresh defining env per execution) -- the closures are NOT shared;
+  * inside a filter coroutine the captured `g` is the previous generator (`g == self` is false at
+    every level), so the upvalue is correct at creation and on the first activation;
+  * the third-level filter resumes the second-level filter three times; the SECOND filter is left
+    in state RUNNING after its own yield inside a 2-level chain, so the third resume fails.
+
+So the defect is in the coroutine state machine for NESTED yields (a coroutine that resumed another
+coroutine, then yields itself), not in the AST's upvalues. `c_fn_yield` sets `co->state =
+CO_SUSPENDED` and switches to `co->resumer_fiber`; `cfn_resume`'s epilogue restores only
+`co->resumer`. The middle coroutine of a chain is not restored to SUSPENDED.
+
+Also measured: `math.lua`, `sort.lua` and `gc6.lua` differ AST-vs-VM for reasons that are NOT
+divergences -- the first two print random values (they seed from the clock), and gc6's only
+difference is `collectgarbage("count")` growth (VM allocates protos/MULTI objects: delta 16512 vs
+8195 KB). `constructs.lua` likewise prints `math.random(0,1)` at line 348, so its "diff" is a coin
+flip, not a bug.
+

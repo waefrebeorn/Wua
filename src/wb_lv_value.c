@@ -30,7 +30,12 @@ int wb_lv_rawequal(wb_lv_value a, wb_lv_value b) {
     case WB_LV_STR: return a.slen == b.slen && memcmp(a.as.s, b.as.s, a.slen) == 0;
     case WB_LV_TABLE: return a.as.tab == b.as.tab;
     case WB_LV_FUNCTION: return a.as.fn == b.as.fn;
-    case WB_LV_CFUNCTION: return a.as.cf.f == b.as.cf.f;
+    /* Two C closures are the same function only when BOTH the C function and its
+     * userdata match. Comparing just the function pointer made every
+     * `coroutine.wrap` closure equal (same cfn_wrap_call, different co), so a chain
+     * of wrapped generators collapsed to one identity and coroutine.lua's sieve
+     * resumed itself: "cannot resume non-suspended coroutine". */
+    case WB_LV_CFUNCTION: return a.as.cf.f == b.as.cf.f && a.as.cf.ud == b.as.cf.ud;
     case WB_LV_MULTI: return 0;
     }
     return 0;
@@ -114,7 +119,7 @@ const char *wb_lv_tostring_intern(wb_lv *L, wb_lv_value v) {
         return wb_lv_intern(L, buf, strlen(buf));
     }
     case WB_LV_FUNCTION: snprintf(buf, sizeof buf, "function: %p", (void *)v.as.fn); return wb_lv_intern(L, buf, strlen(buf));
-    case WB_LV_CFUNCTION: snprintf(buf, sizeof buf, "function: %p", (void *)v.as.cf.f); return wb_lv_intern(L, buf, strlen(buf));
+    case WB_LV_CFUNCTION: snprintf(buf, sizeof buf, "function: %p", (void *)(v.as.cf.ud ? v.as.cf.ud : (void *)v.as.cf.f)); return wb_lv_intern(L, buf, strlen(buf));
     case WB_LV_MULTI: return wb_lv_intern(L, "(multi)", 8);
     }
     return wb_lv_intern(L, "(?)", 3);

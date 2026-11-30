@@ -216,6 +216,8 @@ static wb_lv_value cfn_yield(wb_lv *L, wb_lv_value *args, int n, void *ud) {
 static wb_lv_value cfn_resume(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     wb_lv_coro *co = co_from_value(L, (n >= 1) ? args[0] : wb_lv_nil());
+    if (getenv("WUA_CODBG")) fprintf(stderr, "RESUMEARG tab=%p -> co=%p\n",
+        (n>=1 && args[0].t==WB_LV_TABLE) ? (void *)args[0].as.tab : NULL, (void *)co);
     if (!co && n >= 1 && is_main_thread_value(L, args[0])) {
         /* The main thread is a thread (type() says so), so resuming it is not
          * an argument error -- it returns false + a message. coroutine.lua
@@ -225,6 +227,7 @@ static wb_lv_value cfn_resume(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         return wb_lv_multi_value(L, out, 2);
     }
     if (!co) { wb_lv_error(L, "bad argument #1 to 'resume' (coroutine expected)"); return wb_lv_nil(); }
+    if (getenv("WUA_CODBG")) fprintf(stderr, "RESUME co=%p state=%d cur=%p\n", (void *)co, (int)co->state, (void *)current);
     if (co->state == CO_DEAD) {
         wb_lv_value out[2]; out[0] = wb_lv_bool(0);
         out[1] = wb_lv_str(wb_lv_intern(L, "cannot resume dead coroutine", 29));
@@ -257,6 +260,7 @@ static wb_lv_value cfn_resume(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     SwitchToFiber(co->fiber);
 
     /* back from a yield or a return */
+    if (getenv("WUA_CODBG")) fprintf(stderr, "BACK   co=%p state=%d cur=%p err=%d\n", (void *)co, (int)co->state, (void *)co->resumer, (int)co->has_err);
     current = co->resumer;
     if (current) current->state = CO_RUNNING;
     if (co->state != CO_DEAD) co->state = CO_SUSPENDED;
@@ -488,6 +492,7 @@ static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 /* wrap: a function that resumes and raises on error */
 static wb_lv_value cfn_wrap_call(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     wb_lv_coro *co = (wb_lv_coro *)ud;
+    if (getenv("WUA_CODBG")) fprintf(stderr, "WRAPCALL ud=%p tab=%p\n", ud, (void *)co->handle_tab);
     wb_lv_value ca[64];
     int nn = n + 1;
     if (nn > 64) nn = 64;

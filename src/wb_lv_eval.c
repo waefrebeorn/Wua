@@ -1517,6 +1517,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
             }
         }
         fn->body = e->e1; fn->name = e->name; fn->defining = def;
+        if (getenv("WUA_CODBG")) fprintf(stderr, "FUNC node=%p fn=%p def=%p\n", (void *)e, (void *)fn, (void *)def);
         fn->upname = e->upname; fn->nup = e->nup; fn->updecl = e->updecl;
         fn->chunkroot = L->pool;   /* one identity space per chunk */
         fn->nparams = e->nlist;
