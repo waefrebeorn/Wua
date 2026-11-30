@@ -58,6 +58,23 @@ void wb_lv_format_err(char *out, size_t cap, const char *chunk, int line, const 
     snprintf(tail, sizeof tail, " (line %d)", line);
     size_t tn = strlen(tail);
     if (n >= tn && !strcmp(msg + n - tn, tail)) n -= tn;
+    /* A chain of __close handlers re-prefixes the message once per level, so a deep
+     * cascade builds a multi-KB string. Truncating from the FRONT kept the outer
+     * "file:line:" noise and threw away the reason at the end -- cstack.lua:108 looks
+     * for "C stack overflow" in exactly that position. Keep the TAIL when the buffer
+     * is too small: the innermost cause is the part that has to survive. */
+    int need = snprintf(NULL, 0, "%s:%d: %.*s", chunk, line, (int)n, msg);
+    if (need > 0 && (size_t)need >= cap) {
+        char *tmp = (char *)malloc((size_t)need + 1);
+        if (tmp) {
+            snprintf(tmp, (size_t)need + 1, "%s:%d: %.*s", chunk, line, (int)n, msg);
+            size_t keep = cap - 1;
+            memmove(out, tmp + (size_t)need - keep, keep);
+            out[keep] = 0;
+            free(tmp);
+            return;
+        }
+    }
     snprintf(out, cap, "%s:%d: %.*s", chunk, line, (int)n, msg);
 }
 

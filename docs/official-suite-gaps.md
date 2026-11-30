@@ -5050,3 +5050,28 @@ Both reverted (`git checkout src/wb_lv_eval.c src/wb_lv_internal.h`). files.lua 
 suite 21/21 on both paths. Next attempt should extend the ORDER list (allow duplicate names with a
 value each) instead of adding a parallel array to `env`.
 
+## 284: cstack.lua's close cascade -- three measured steps, still not parity
+
+cstack.lua:94-108 builds 1000 coroutines whose `__close` handlers close the previous one, then closes
+the head and expects `false, "...C stack overflow..."`. PUC dies inside the nested close (its C
+stack limit), so the error unwinds through every handler and each one adds its position -- the final
+message still CONTAINS the cause.
+
+  1. The cascade simply COMPLETED for us (each close is cheap on a 512 KB fiber), so `st` was true
+     and the assert failed on the first half of the condition. Added a close-side depth cap
+     (`co_depth >= 200`) shared with resume().
+  2. Returning `(false, "C stack overflow")` from the capped close is NOT what PUC does: the chain
+     then ends in a plain failed `assert(coroutine.close(previous))` and the message never mentions
+     the cause. Changed it to RAISE, so it unwinds like PUC's.
+  3. `wb_lv_format_err` truncated deep chains from the FRONT, keeping the outer "file:line:" noise
+     and dropping the reason. It now keeps the TAIL when the buffer is too small (this is a genuine
+     fix for any long message, not just this test).
+
+Result so far: the cascade now stops at depth 200 (PUC stops at 197) instead of completing, and the
+error unwinds -- but the final message is a chain of `file:8: ` prefixes with an EMPTY tail: the
+innermost text is being dropped somewhere in the __close error path (the handler's error is cleared
+before it is re-raised). That is the next thing to fix, and it is a real error-reporting bug, not a
+cstack-only curiosity.
+
+Suite unchanged: AST 21/21, `WUA_VM=1` 21/21.
+

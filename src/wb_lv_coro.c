@@ -446,6 +446,19 @@ static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
      * close marker there, everything it still has pending is unwound and its
      * to-be-closed variables run. A __close that raises makes close return
      * false + that error (coroutine.lua, cstack.lua's 1000-deep close chain). */
+    /* A chain of __close handlers that each close another coroutine nests C calls,
+     * so PUC runs out of C stack around 200 levels and reports it (cstack.lua:108
+     * expects false + "C stack overflow"). Wua's closes are cheap, so without this
+     * counter a 1000-long chain just succeeds -- correct for us, wrong for parity. */
+    if (L->co_depth >= 200) {
+        /* RAISE, do not return (false, msg): PUC runs out of C stack inside the nested
+         * close and the error unwinds through every __close, each adding its position,
+         * so the final message CONTAINS "C stack overflow" (cstack.lua:107-108 checks
+         * `not st and string.find(msg, "C stack overflow")`). Returning a status made
+         * the chain end in a plain failed assert with no mention of the cause. */
+        wb_lv_error(L, "C stack overflow");
+        return wb_lv_nil();
+    }
     co->closing = 1;
     L->has_close_err = 0; L->close_errv = wb_lv_nil();
     co->args = NULL; co->nargs = 0;
@@ -458,7 +471,9 @@ static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     current = co;
     co_restore(co, L);
 
+    L->co_depth++;
     SwitchToFiber(co->fiber);
+    L->co_depth--;
 
     current = co->resumer;
     if (current) current->state = CO_RUNNING;
