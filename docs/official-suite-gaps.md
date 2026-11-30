@@ -3851,3 +3851,35 @@ at closure creation and discovered by name. It has to be decided where the DECLA
 (items 213/219), exactly as the bytecode compiler does it, with the box created at that
 moment so per-iteration freshness is automatic.
 
+## 235: cells attempt 3 -- static marking works, but params need boxes too
+
+Attempt 3 did what 233/234 said to do: decide boxing at DECLARATION time, statically.
+
+  * the parser keeps `declnode[]` (declaration id -> the node that declares it):
+    `N_LOCAL`, the `N_FUNC` node for parameters, `N_FORNUM`/`N_FORIN` for control
+    variables;
+  * at the end of a chunk it walks `P->ups[f].decl[]` -- the parser's own record of every
+    upvalue, already used for `debug.upvalueid` -- and marks each declaring node
+    (`op |= 2` for statements, a bit per parameter on the function node);
+  * `N_LOCAL` boxes a marked declaration right where it runs, so a loop body's local gets a
+    fresh box per iteration instead of sharing one.
+
+Measured:
+
+    closure.lua     :191  "attempt to perform arithmetic on a nil value (upvalue 'x')"
+    goto.lua        :203  unchanged
+    calls.lua       :405  unchanged
+    coroutine.lua   :218  unchanged
+
+The marker-leak regression from 234 is GONE (`table value` -> `nil value`), which confirms
+the presence-marker half is right. What remains is that `x` in closure.lua is a PARAMETER:
+marking the parameter on the function node is inert until parameter installation boxes it,
+and the marking itself currently writes into the function node's `i` field -- which the
+evaluator already uses -- so the mark and the field collide.
+
+Reverted (`git checkout -- src/`), tree green. Attempt 4 is now a short, concrete list:
+box parameters at installation using the per-parameter bits (stored somewhere that is not
+`i`), box `N_FORNUM`/`N_FORIN` control variables at loop entry, and route
+`debug.upvalueid`/`setupvalue`/`upvaluejoin` through the boxes. The parser side -- the part
+that decides WHAT to box -- is designed and measured, and can be lifted back verbatim.
+
