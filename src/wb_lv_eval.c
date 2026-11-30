@@ -383,6 +383,22 @@ static const char *int_rep_varinfo(wb_lv *L) {
     return vn ? vn : "";
 }
 
+/* Point pending_name/what at a syntax node, the way an error about that node
+ * should read: (local 'x'), (upvalue 'x'), (global 'x'), (field 'x'). */
+static void set_pending_from_node(wb_lv *L, env *en, ex *n) {
+    if (!n) return;
+    if (n->t == N_NAME) {
+        L->pending_name = n->name;
+        L->pending_what = wb_lv_name_kind(L, en, n->name);
+    } else if (n->t == N_INDEX && n->e2 && n->e2->t == N_STR) {
+        L->pending_name = n->e2->str;
+        L->pending_what = "field";
+    } else {
+        L->pending_name = NULL;
+        L->pending_what = NULL;
+    }
+}
+
 const char *wb_lv_varinfo(wb_lv *L, int which) {
     static char buf[2][96];
     char *o = buf[which ? 1 : 0];
@@ -441,7 +457,7 @@ wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
             int badright = (a.t == WB_LV_INT || a.t == WB_LV_NUM);
             wb_lv_error(L, "attempt to perform %s on a %s value%s",
                         is_bitwise ? "bitwise operation" : "arithmetic",
-                        wb_lv_type_name(badright ? b.t : a.t),
+                        wb_lv_type_name_of(badright ? b : a),
                         wb_lv_varinfo(L, badright ? 1 : 0));
         }
         return wb_lv_nil();
@@ -659,7 +675,7 @@ wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
     }
     if (a.t == b.t)
         wb_lv_error(L, "attempt to compare two %s values (line %d)",
-                    wb_lv_type_name(a.t), L->curline);
+                    wb_lv_type_name_of(a), L->curline);
     wb_lv_error(L, "attempt to compare %s with %s (line %d)",
                 wb_lv_type_name(a.t), wb_lv_type_name(b.t), L->curline);
     return wb_lv_nil();
@@ -792,6 +808,9 @@ wb_lv_value wb_lv_index(wb_lv *L, wb_lv_value obj, wb_lv_value key) {
          * the failure happens later, on the arithmetic -- errors.lua:26). Only a
          * value with no metatable at all is an index error. */
         if (m) return wb_lv_nil();
+        if (L->pending_name && *L->pending_name)
+            wb_lv_error(L, "attempt to index a %s value (%s '%s')", wb_lv_type_name(obj.t),
+                        L->pending_what ? L->pending_what : "global", L->pending_name);
         wb_lv_error(L, "attempt to index a %s value%s", wb_lv_type_name(obj.t), wb_lv_varinfo(L, 0));
         return wb_lv_nil();
     }
@@ -998,6 +1017,7 @@ wb_lv_value wb_lv_eval_multi(wb_lv *L, ex *e, env *en, wb_lv_value **out, int *n
         wb_lv_value *args = NULL; int na = 0, acap = 0;
 
         if (e->t == N_METHOD) {
+            set_pending_from_node(L, en, e->e1->e1);   /* receiver's name wins */
             wb_lv_value self = eval(L, e->e1->e1, en);
             if (L->has_err) return wb_lv_nil();
             wb_lv_value key = (e->e1->e2 && e->e1->e2->t == N_STR)
@@ -1060,6 +1080,8 @@ wb_lv_value wb_lv_eval_multi(wb_lv *L, ex *e, env *en, wb_lv_value **out, int *n
                 L->pending_what = "field";
             }
         } else if (e->e1 && e->e1->e2 && e->e1->e2->t == N_STR) {
+            /* `a.b:m()` names the RECEIVER when indexing it fails: PUC says
+             * "attempt to index a number value (field 'b')" (errors.lua) */
             L->pending_name = e->e1->e2->str;      /* method name */
             L->pending_what = "method";
         }
@@ -1097,6 +1119,7 @@ static int wb_lv_eval_multi_tail(wb_lv *L, ex *e, env *en) {
     wb_lv_value callee;
     wb_lv_value *args = NULL; int na = 0, acap = 0;
     if (e->t == N_METHOD) {
+        set_pending_from_node(L, en, e->e1->e1);
         wb_lv_value self = eval(L, e->e1->e1, en);
         if (L->has_err) return 0;
         wb_lv_value key = (e->e1->e2 && e->e1->e2->t == N_STR)
@@ -1199,7 +1222,14 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
          * "(local 't')", `t.a.b` is "(field 'a')" (big.lua:47) */
         L->cur_left = e->e1; L->cur_env = en;
         if (L->has_err) return wb_lv_nil();
-        return wb_lv_index(L, obj, key);
+        {   /* the base's own name wins over whatever the last subexpression left
+             * behind: `aaa.bbb:ddd(9)` says (field 'bbb'), not (upvalue 'aaa') */
+            const char *spn = L->pending_name, *spw = L->pending_what;
+            set_pending_from_node(L, en, e->e1);
+            wb_lv_value r = wb_lv_index(L, obj, key);
+            if (!L->has_err) { L->pending_name = spn; L->pending_what = spw; }
+            return r;
+        }
     }
     case N_AND: {
         wb_lv_value a = eval(L, e->e1, en);
@@ -1252,7 +1282,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
                 wb_lv_value f = m ? wb_lv_table_get(L, m, wb_lv_str("__bnot")) : wb_lv_nil();
                 if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) return call_meta(L, f, v, v);
             }
-            wb_lv_error(L, "attempt to perform bitwise operation on a %s value (line %d)", wb_lv_type_name(v.t), L->curline);
+            wb_lv_error(L, "attempt to perform bitwise operation on a %s value%s (line %d)", wb_lv_type_name_of(v), wb_lv_varinfo(L, 0), L->curline);
             return wb_lv_nil();
         case '#':
             return wb_lv_len_value(L, v);

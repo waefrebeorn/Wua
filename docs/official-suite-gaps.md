@@ -2233,3 +2233,30 @@ Green 19/19 (constructs included). errors.lua still stops at :30; the remaining
 cases I have measured are the light-userdata messages and "(FILE* expected, got My
 Type)" (a typecheck that should fail and does not).
 
+## 171: the base expression names itself, and an __name in every operation message
+
+`aaa.bbb:ddd(9)` reported (upvalue 'aaa') -- the LAST subexpression evaluated -- while
+PUC names the base that actually failed, "attempt to index a number value (field
+'bbb')". set_pending_from_node() now points pending_name/what at a syntax node
+before it is indexed (and before a method call evaluates its receiver), and
+wb_lv_index prefers that over whatever the previous subexpression left behind.
+
+Every operation message also takes the value's __name now, not just the C-argument
+ones: arithmetic, bitwise and comparison all use type_name_of, and the binary path
+in wb_lv_arith (not just unary minus) was still printing "table" for a __name'd
+table. Measured identical to lua54ref:
+
+    XX + 1        -> attempt to perform arithmetic on a My Type value (upvalue 'XX')
+    1 + XX        -> same
+    XX < XX       -> attempt to compare two My Type values
+    ~XX           -> attempt to perform bitwise operation on a My Type value (upvalue 'XX')
+    ~io.stdin     -> ... on a FILE* value (field 'stdin')
+    t.x.y         -> attempt to index a nil value (field 'x')
+    aaa.bbb.cc    -> attempt to index a number value (field 'bbb')
+    nil.x         -> attempt to index a nil value (upvalue 'g')
+
+Green 19/19. errors.lua still :30; left in its message list: the light-userdata
+case (we do not create light userdata at all -- D.setuservalue is absent), "(FILE*
+expected, got My Type)" (a typecheck that should raise and does not), and one
+missing "has no integer representation" error.
+
