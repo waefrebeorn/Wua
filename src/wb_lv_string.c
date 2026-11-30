@@ -343,8 +343,8 @@ static int64_t check_i(wb_lv *L, wb_lv_value v, const char *who, int n) {
         /* a number that is not integral has no integer representation; anything
          * else is the wrong TYPE, and PUC says so */
         if (v.t == WB_LV_NUM || v.t == WB_LV_INT)
-            wb_lv_error(L, "bad argument #%d to '%s' (number has no integer representation)", n, nm);
-        wb_lv_error(L, "bad argument #%d to '%s' (number expected, got %s)", n, nm,
+            wb_lv_error(L, "bad argument #%d to '%s' (number has no integer representation)", argnum(L, n), nm);
+        wb_lv_error(L, "bad argument #%d to '%s' (number expected, got %s)", argnum(L, n), nm,
                     wb_lv_type_name_of(v));
     }
     return i;
@@ -1602,22 +1602,41 @@ static wb_lv_value s_packsize(wb_lv *L, wb_lv_value *a, int n) {
 
 /* --------------------------------------------------------- registration */
 
-static wb_lv_value cfn_len(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_len(L, a, n); }
-static wb_lv_value cfn_sub(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_sub(L, a, n); }
-static wb_lv_value cfn_rep(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_rep(L, a, n); }
-static wb_lv_value cfn_upper(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_upper(L, a, n); }
-static wb_lv_value cfn_lower(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_lower(L, a, n); }
-static wb_lv_value cfn_reverse(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_reverse(L, a, n); }
-static wb_lv_value cfn_byte(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_byte(L, a, n); }
-static wb_lv_value cfn_char(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_char(L, a, n); }
-static wb_lv_value cfn_format(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_format(L, a, n); }
-static wb_lv_value cfn_find(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_find(L, a, n); }
-static wb_lv_value cfn_match(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_match(L, a, n); }
-static wb_lv_value cfn_gmatch(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_gmatch(L, a, n); }
-static wb_lv_value cfn_gsub(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_gsub(L, a, n); }
-static wb_lv_value cfn_pack(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_pack(L, a, n); }
-static wb_lv_value cfn_unpack(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_unpack(L, a, n); }
-static wb_lv_value cfn_packsize(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; return s_packsize(L, a, n); }
+/* Every string function takes a string (or a number, which Lua converts) as its
+ * subject. PUC words the failure by how it was called: a method call names the
+ * receiver ("calling 'sub' on bad self"), a plain call names the argument. */
+static void check_str_arg(wb_lv *L, wb_lv_value *a, int n, const char *fallback, int arg) {
+    if (arg <= n) {
+        wb_lv_value v = a[arg - 1];
+        if (v.t == WB_LV_STR || v.t == WB_LV_INT || v.t == WB_LV_NUM) return;
+    } else {
+        return;                                  /* let the function report arity */
+    }
+    const char *nm = cfname_lookup(L, L->cur_cf);
+    if (!nm) nm = fallback;
+    if (arg == 1 && L->pending_what && !strcmp(L->pending_what, "method"))
+        wb_lv_error(L, "calling '%s' on bad self (string expected, got %s)",
+                    L->pending_name ? L->pending_name : nm, wb_lv_type_name_of(a[0]));
+    wb_lv_error(L, "bad argument #%d to '%s' (string expected, got %s)",
+                argnum(L, arg), nm, wb_lv_type_name_of(a[arg - 1]));
+}
+
+static wb_lv_value cfn_len(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "len", 1); return s_len(L, a, n); }
+static wb_lv_value cfn_sub(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "sub", 1); return s_sub(L, a, n); }
+static wb_lv_value cfn_rep(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "rep", 1); return s_rep(L, a, n); }
+static wb_lv_value cfn_upper(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "upper", 1); return s_upper(L, a, n); }
+static wb_lv_value cfn_lower(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "lower", 1); return s_lower(L, a, n); }
+static wb_lv_value cfn_reverse(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "reverse", 1); return s_reverse(L, a, n); }
+static wb_lv_value cfn_byte(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "byte", 1); return s_byte(L, a, n); }
+static wb_lv_value cfn_char(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "char", 1); return s_char(L, a, n); }
+static wb_lv_value cfn_format(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "format", 1); return s_format(L, a, n); }
+static wb_lv_value cfn_find(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "find", 1); return s_find(L, a, n); }
+static wb_lv_value cfn_match(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "match", 1); return s_match(L, a, n); }
+static wb_lv_value cfn_gmatch(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "gmatch", 1); return s_gmatch(L, a, n); }
+static wb_lv_value cfn_gsub(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "gsub", 1); return s_gsub(L, a, n); }
+static wb_lv_value cfn_pack(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "pack", 1); return s_pack(L, a, n); }
+static wb_lv_value cfn_unpack(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "unpack", 1); return s_unpack(L, a, n); }
+static wb_lv_value cfn_packsize(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "packsize", 1); return s_packsize(L, a, n); }
 
 /* string.dump returns a marker blob, not bytecode: Wua has no compiler to
  * bytecode and no loader for it. A chunk loaded from it carries no line

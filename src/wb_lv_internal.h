@@ -369,6 +369,9 @@ env        *wb_lv_env_for_value(wb_lv *L, wb_lv_value v);
 wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b);
 /* the registered name of a C function value, or NULL (argument errors name it) */
 const char *cfname_lookup(wb_lv *L, wb_lv_value v);
+/* PUC numbers a method call's arguments WITHOUT the implicit self, so an error
+ * inside a method call reports one less than the raw slot. */
+int argnum(wb_lv *L, int n);
 void cfname_set2(wb_lv *L, void *f, void *ud, const char *name);
 extern const char *cfname_prefix;
 wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b);

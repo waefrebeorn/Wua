@@ -30,6 +30,11 @@ static int64_t check_int(wb_lv *L, wb_lv_value v, const char *who, int n) {
  * records name -> function in one table, and the library prefix is supplied by the
  * registering block. */
 const char *cfname_prefix = "";
+int argnum(wb_lv *L, int n) {
+    if (n > 1 && L->pending_what && !strcmp(L->pending_what, "method")) return n - 1;
+    return n;
+}
+
 void cfname_set2(wb_lv *L, void *f, void *ud, const char *name) {
     wb_lv_value reg = wb_lv_get_global(L, "__wua_cfnname");
     if (reg.t != WB_LV_TABLE) {
@@ -64,7 +69,7 @@ static double check_num(wb_lv *L, wb_lv_value v, const char *who, int n) {
         const char *nm = cfname_lookup(L, L->cur_cf);
         if (!nm && who && *who && strcmp(who, "?")) nm = who;
         wb_lv_error(L, "bad argument #%d to '%s' (number expected, got %s)",
-                    n, nm ? nm : "?", wb_lv_type_name_of(v));
+                    argnum(L, n), nm ? nm : "?", wb_lv_type_name_of(v));
     }
     return d;
 }
@@ -384,7 +389,7 @@ static void arg_type_err(wb_lv *L, int n, const char *fallback, const char *expe
                          wb_lv_value got) {
     const char *nm = cfname_lookup(L, L->cur_cf);
     wb_lv_error(L, "bad argument #%d to '%s' (%s expected, got %s)",
-                n, nm ? nm : fallback, expected, wb_lv_type_name_of(got));
+                argnum(L, n), nm ? nm : fallback, expected, wb_lv_type_name_of(got));
 }
 
 void wb_lv_register_table(wb_lv *L) { cfname_prefix = "table.";

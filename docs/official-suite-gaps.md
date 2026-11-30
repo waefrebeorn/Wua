@@ -2362,3 +2362,30 @@ instrumenting both helpers). It now dies of "not enough memory" instead -- deep
 recursion with no call-depth limit, which is the next real gap (cstack.lua wants the
 same "stack overflow").
 
+## 177: the string library checks its subject, and method arguments are numbered without self
+
+Not one string function verified its subject: string.len({}) returned something,
+and `aaa:sub()` (a table with __index = string) produced an EMPTY error where PUC
+says "calling 'sub' on bad self (string expected, got table)". All sixteen entry
+points go through check_str_arg now, which accepts a string or a number and words
+the failure by how it was called:
+
+    aaa:sub()            -> calling 'sub' on bad self (string expected, got table)
+    string.len({})       -> bad argument #1 to 'string.len' (string expected, got table)
+
+And PUC numbers a method call's arguments WITHOUT the implicit self, so the same
+call reports a different index:
+
+    ('a'):sub{}          -> bad argument #1 to 'sub' (number expected, got table)
+    string.sub('a', {})  -> bad argument #2 to 'string.sub' (number expected, got table)
+
+argnum() applies that rule in every argument-error helper. Verified against
+lua54ref on eight shapes; the "(string expected, got table)" and index both match.
+
+Green 19/19.
+
+errors.lua's next wall, measured: several of its chunks are LONG programs (hundreds
+of assignments) built to test errors raised while building an error message, and
+ours dies with "not enough memory" on them instead of naming the global. That is the
+next thing to measure -- whether the message path itself allocates without bound.
+
