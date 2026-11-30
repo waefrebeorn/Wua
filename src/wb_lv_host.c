@@ -1345,7 +1345,7 @@ static wb_lv_value dump_reload(wb_lv *L, wb_lv_func *orig, int strip) {
  * LUA_IDSIZE-1 (59) characters, keeping the END for a file name and the START for
  * everything else, with "..." marking the cut. errors.lua:380-391 loads a chunk with
  * a name of 50..70 x's and asserts the first field of the message is <= 59 chars. */
-static void chunk_id(const char *source, char *out, size_t outsz) {
+void wb_lv_chunk_id(const char *source, char *out, size_t outsz) {
     size_t srclen = strlen(source);
     if (*source == '=' || *source == '@') {
         const char *body = source + 1;
@@ -1364,7 +1364,7 @@ static void chunk_id(const char *source, char *out, size_t outsz) {
         size_t avail = outsz - 15;          /* 9 "[string \"" + 3 "..." + 2 "\"]" + NUL */
         const char *nl = strchr(source, '\n');
         size_t n = nl ? (size_t)(nl - source) : srclen;
-        int cut = 0;
+        int cut = (nl != NULL);          /* a cut at a newline marks the elision too */
         if (n > avail) { n = avail; cut = 1; }
         memcpy(out, "[string \"", 9);
         memcpy(out + 9, source, n);
@@ -1590,31 +1590,15 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     char namebuf[64];
     const char *chunkname = NULL;
     if (n >= 2 && args[1].t == WB_LV_STR && args[1].as.s) {
-        if (args[1].as.s[0]) {
-            chunk_id(args[1].as.s, namebuf, 60);   /* LUA_IDSIZE, not the buffer size */
-            chunkname = wb_lv_intern(L, namebuf, strlen(namebuf));
-        }
-        else { strcpy(chunkbuf, "[string \"\"]"); chunkname = chunkbuf; }   /* db.lua:73 */
+        if (args[1].as.s[0]) chunkname = wb_lv_intern(L, args[1].as.s, args[1].slen);
+        else chunkname = "";   /* an empty name: PUC keeps "" and shortens to [string ""] */
     }
-    else if (srclen > 0 && (src[0] == '\n' || src[0] == '\r')) {
-        /* a chunk that starts with a line break has an empty first line: PUC
-         * names it `[string "..."]` with nothing quoted (db.lua:71) */
-        strcpy(chunkbuf, "[string \"...\"]");
-        chunkname = chunkbuf;
-    } else {
-        /* PUC's luaO_chunkid: show the first line, at most 45 chars, and add
-         * "..." only when something was cut. The cap is what keeps chunkbuf
-         * inside its 45-byte budget -- cutting at a newline at offset 200 was
-         * an overflow. */
-        size_t lim = srclen < 45 ? srclen : 45, k = 0;
-        int cut = srclen > lim ? 1 : 0;
-        for (size_t z = 0; z < lim; z++)
-            if (src[z] == '\n' || src[z] == '\r') { lim = z; cut = 1; break; }
-        memcpy(chunkbuf, "[string \"", 9);
-        for (; k < lim; k++) chunkbuf[9 + k] = src[k];
-        if (cut) { memcpy(chunkbuf + 9 + k, "...", 3); k += 3; }
-        chunkbuf[9 + k] = '"'; chunkbuf[10 + k] = ']'; chunkbuf[11 + k] = 0;
-        chunkname = chunkbuf;
+    else {
+        /* PUC keeps the RAW chunk text as the source name for an anonymous chunk:
+         * `debug.getinfo(f).source` is the text itself while messages show the
+         * shortened [string "..."] form (db.lua:62-71). */
+        size_t keep = srclen > 1024 ? 1024 : srclen;
+        chunkname = wb_lv_intern(L, src ? src : "", keep);
     }
     const char *save_chunk = L->chunkname;
     L->chunkname = chunkname;

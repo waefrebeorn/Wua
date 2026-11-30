@@ -5403,3 +5403,30 @@ parser limit wording, the 250-argument call limit, and the upvalue/local limits.
 Green set is now 22 files: gengc, strings, locals, math, nextvar, gc6, attrib, events, pm, sort,
 utf8, api, vararg, literals, bitwise, tpack, tracegc, code, closure, goto, calls, **errors**.
 
+## 303: source names are stored RAW and shortened at message time
+
+db.lua:61-83 walks every naming case for `debug.getinfo(f).source` / `.short_src`, and errors.lua's
+`checksyntax` matches `^%[string ".*"%]:%d:`. Both constrain the same string, from opposite ends:
+`source` must be the name EXACTLY as given (`@file`, `=name`, the chunk TEXT for an anonymous load,
+`""` for an empty name) while messages and `short_src` show the shortened form.
+
+Wua shortened at LOAD time, so `source` was already `[string "..."]` for inner functions and
+`short_src` came out double-bracketed (`[string "[string ..."]"]`).
+
+Now: `cfn_load` stores the raw name (the chunk text when anonymous), `wb_lv_format_err` applies
+`wb_lv_chunk_id` per message, and `d_getinfo` applies it to the raw name for `short_src`. Two details
+that had to be measured, not assumed: an already-bracketed name is used verbatim (only `[string "..."`
+counts -- a chunk whose TEXT begins with `[`, i.e. `[[a]]`, must still become `[string "[[a]]"]`), and
+the name `"?"` means "no source at all" and is never bracketed (`errors.lua` expects `?:-1:` from
+errors raised inside C helpers).
+
+Measured: db.lua's naming block passes (:65 -> :71 -> :28), `zz_src3` matches the reference on all
+five shapes (anonymous, `@long`, `=long`, `=`, empty), errors.lua is back to OK.
+Suite: AST 22/22, `WUA_VM=1` 22/22.
+
+db.lua now stops at `:28` -- `assert(#l == 0)` after the first line-hook test. Measured with a hook
+probe: the reference fires line events per INSTRUCTION (`a = b[1]` with the operator and the second
+operand on their own lines yields `4,2,4,5,4,5,6,5`), while Wua fires per STATEMENT (`4,2,3,6,5`).
+Matching it needs PUC's line-info assignment for constants, operands and the final RETURN -- a
+different piece of work, not a tweak to the existing hook.
+

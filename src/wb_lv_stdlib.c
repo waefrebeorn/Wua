@@ -2051,7 +2051,21 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
          * `short_src` is the shortened form (calls.lua:314) */
         wb_lv_table_set(L, t, wb_lv_str("source"),
                         wb_lv_str(wb_lv_intern(L, rawname, strlen(rawname))));
-        wb_lv_table_set(L, t, wb_lv_str("short_src"), wb_lv_str((fn && is_c) ? "[C]" : src));
+        /* short_src is the SHORTENED form: '@file' loses its '@', '=name' loses the
+         * '=', a bare chunk becomes [string "..."] and long names keep their tail
+         * with "..." (db.lua:61-83 measures every case). */
+        if (fn && is_c) wb_lv_table_set(L, t, wb_lv_str("short_src"), wb_lv_str("[C]"));
+        else {
+            char sb[80];
+            /* an ANONYMOUS chunk has no raw name: `src` already holds the bracketed
+             * "[string \"...\"]" form and must be used as-is (db.lua:65 would
+             * otherwise bracket it twice) */
+            if (rawname && rawname[0] && strncmp(rawname, "[string ", 8) != 0)
+                wb_lv_chunk_id(rawname, sb, 60);
+            else if (rawname && rawname[0]) snprintf(sb, sizeof sb, "%s", rawname);
+            else snprintf(sb, sizeof sb, "%s", src ? src : "[string \"\"]");
+            wb_lv_table_set(L, t, wb_lv_str("short_src"), wb_lv_str(wb_lv_intern(L, sb, strlen(sb))));
+        }
         wb_lv_table_set(L, t, wb_lv_str("what"), wb_lv_str((fn && !is_c) ? "Lua" : "C"));
         wb_lv_table_set(L, t, wb_lv_str("linedefined"),
                         wb_lv_integer(fn ? fn->defline : -1));

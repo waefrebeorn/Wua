@@ -364,6 +364,8 @@ typedef struct {
 
 void wb_lv_set_err(wb_lv *L, const char *fmt, ...);
 void wb_lv_raise_stacker(wb_lv *L);
+/* PUC's luaO_chunkid: a source name cut to LUA_IDSIZE for messages and short_src. */
+void wb_lv_chunk_id(const char *source, char *out, size_t outsz);
 void wb_lv_error(wb_lv *L, const char *fmt, ...);
 const char *wb_lv_varinfo(wb_lv *L, int which);
 void wb_lv_format_err(char *out, size_t cap, const char *chunk, int line, const char *msg);   /* raises: longjmps or sets */

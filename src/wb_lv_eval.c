@@ -53,6 +53,19 @@ void wb_lv_format_err(char *out, size_t cap, const char *chunk, int line, const 
         if (out != msg) snprintf(out, cap, "%s", msg);
         return;
     }
+    /* PUC shortens the source name at MESSAGE time (luaG_addinfo), not at load
+     * time: L->chunkname keeps the raw name so `debug.getinfo(f).source` can still
+     * report "@file" / the chunk text while messages show "file" / [string "..."] */
+    {
+        char cid[80];
+        /* already-shortened names ("[string \"...\"]") and "?" (= no source) are used
+         * verbatim; everything else is shortened (a chunk whose TEXT starts with '[',
+         * i.e. "[[a]]", must still become [string "[[a]]"]) */
+        if (chunk && strncmp(chunk, "[string \"", 9) != 0 && strcmp(chunk, "?") != 0) {
+            wb_lv_chunk_id(chunk ? chunk : "?", cid, 60);
+            chunk = cid;
+        }
+    }
     size_t n = strlen(msg);
     char tail[40];
     snprintf(tail, sizeof tail, " (line %d)", line);
