@@ -86,3 +86,29 @@ has used.
 * Do not start with computed goto. 20% of an AST walker is still 200x behind.
 * Do not add a JIT before the VM is at parity; a tracer over an AST walker has nothing to
   trace.
+
+## Re-measured after the conformance work (tests/bench.lua, PUC 5.4.8 = lua54ref.exe)
+
+Wall clock for the whole file: AST **34.4 s**, `WUA_VM=1` **0.4 s**, PUC **0.1 s**.
+
+    case      wua-vm     PUC       ratio
+    loop      0.029      0.006     4.8x
+    call      0.039      0.015     2.6x
+    upvalue   0.031      0.011     2.8x
+    table     0.033      0.004     8.3x   <-- worst
+    method    0.020      0.005     4.0x
+    closure   0.031      0.012     2.6x
+    string    0.080      0.036     2.2x
+    sort      0.011      0.004     2.8x
+    global    0.024      0.011     2.2x
+    field     0.039      0.023     1.7x
+
+Against the original AST baseline (287x-453x on name/call shapes) the VM is now within
+2-8x of the reference C implementation. The ranking says where to look next:
+
+  1. `table` at 8.3x -- the constructor/`t[i]=v` path has no inline cache; `SETFIELDK` does a
+     full hash lookup every time (GETFIELDK already has an IC).
+  2. `loop` at 4.8x -- still two instructions per increment where PUC has one (ADD with a
+     constant operand), i.e. the immediate-operand forms from docs/lilypads.md are not in.
+  3. `method` at 4.0x -- the object/self shuffle costs a register copy per call.
+
