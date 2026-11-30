@@ -1398,7 +1398,12 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
      * expression continues on later lines reports those lines too, and a table
      * constructor reports each element's line (measured: `b={\n 1,\n 2}` gives
      * 2,3,4,5 there and 2,5 here before this). Each node already carries its line. */
-    if ((L->hook_mask & 4) && e && e->line > 0 && !L->in_hook) fire_line_hook(L, e->line);
+    /* ...but CREATING a closure is not executing its body: the function node carries the
+     * line of its closing `end`, and reporting it here added an event PUC never emits
+     * (measured: db.lua's `local function foo()\nend` chunk traced 3,2,4,3,5,6,7 where
+     * the reference gives 3,4,3,5,6,7). */
+    if ((L->hook_mask & 4) && e && e->line > 0 && !L->in_hook && e->t != N_FUNC)
+        fire_line_hook(L, e->line);
     if (!e) return wb_lv_nil();
     switch (e->t) {
     case N_CALL: case N_METHOD: {

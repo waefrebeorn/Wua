@@ -6226,3 +6226,25 @@ including coroutine.lua, whose 6-event trace assertion is exactly this machinery
 
 Next db.lua site: line 134.
 
+## 334: creating a closure is not a line event -- db.lua's :134 block passes
+
+With per-expression line events (item 333) the `local function foo()\nend` chunk traced
+`4,3,2,4,3,5,6,7,5` against the reference's `4,3,4,3,5,6,7,5`: one extra event, at the line of the
+function's closing `end`. Creating a closure is not executing its body, so the N_FUNC node no longer
+fires the line hook (its body's lines are reported when it is CALLED).
+
+Measured after: that chunk traces `4,3,4,3,5,6,7,5`, identical to the reference, and db.lua's block at
+line 134 passes. Green set unchanged: 24/24 both paths.
+
+db.lua's first failure is now the "large gaps in source" case again (line 207), and its trace shows the
+next real difference -- with one detail that names the cause:
+
+    reference: 11,1,3,4,3,4,5,12
+    Wua:       11,1,2,3,2,5,4,5,6,12
+
+Ours emits 5 BEFORE 4, i.e. out of source order, for `a = b[1] + b[1]` written across lines 2-4. The
+line hook follows the evaluator's node visitation order, and our ADD visits its operands in a different
+order than PUC emits instructions for them. Two things to fix, in this order: the operand order for line
+events, and the extra event at the statement's own line (2) that the reference does not report for this
+statement.
+
