@@ -7379,3 +7379,29 @@ So the fix is not in the debug library at all: register allocation would have to
 Reverted the fallback; `L->fregs[frame]` (the frame's register window pointer) is recorded per frame and
 stays, since any such attempt needs it. Suite 25/25 both executors.
 
+## db.lua:411-419 -- measured, and what it actually needs (attempt reverted)
+
+Ran the same shape under the reference to get its exact answers:
+
+    local function f() for i=1,6 do local n,v = debug.getlocal(2,i) ... end return 20 end
+    local function g(a,b) return (a+1) + f() end        g(0,0)
+
+    PUC:  1=a:0  2=b:0  3=(temporary):1  4=nil  5=nil  6=nil
+    ours: 1=(temporary):0  2=(temporary):0  3=(temporary):1  4=(temporary):function  5=nil  6=nil
+
+So there are TWO separate gaps, and only one of them is about numbering:
+
+  * NAMES: for a BYTECODE frame, `wb_lv_debug_local` does not resolve the declared locals at all, so
+    even the parameters come back as "(temporary)". The AST path names them correctly.
+  * BOUND: index 4 must be nil. Ours returns the callee's register (the closure being called), because the
+    bound is "the whole register window" rather than the frame's active top.
+
+Getting the VALUE at index 3 right needed the compiler to allocate the way PUC does (left operand into the
+destination register), and that change alone was measured NEUTRAL on the micro-benchmarks while turning
+errors.lua red (24/25), so it was reverted rather than kept for a debug-library win. Suite is 25/25 both
+executors again.
+
+Next attempt should do it in this order: (1) make debug_local resolve names/values for bytecode frames,
+(2) track the frame's active register top so an out-of-range index answers nil, and only then (3) worry
+about matching PUC's exact slot numbering.
+
