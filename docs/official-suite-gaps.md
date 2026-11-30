@@ -5122,3 +5122,19 @@ tail is the right shape rather than making them all bigger).
 
 Suite: AST 21/21, `WUA_VM=1` 21/21. cstack.lua still stops at :108.
 
+## 287: the last head-truncating copy is wb_lv_error's own scratch buffer -- attempt reverted
+
+`wb_lv_error` formats into `char raw[512]` before adding the position, so a message that is ALREADY
+a multi-KB chain is clipped to 511 bytes from the front at every level -- that is the mid-word cut
+observed at `WUA_CODEPTH=20` (`... C stack ov`). It is the remaining piece.
+
+Attempt: size the scratch buffer from `vsnprintf(NULL, 0, fmt, ap)` and re-walk the same `va_list`
+to fill it. Measured: the messages came out with a stray `\x01` byte and still clipped, i.e. the
+two-pass `va_list` use is not behaving on this MinGW runtime (a consumed `va_list` is not portable to
+re-walk; `va_copy` is required per use). Reverted with `git checkout src/wb_lv_eval.c`; the earlier
+tail-keeping fixes stay, the suite is 21/21 on both paths and the 3-level cascade still matches the
+reference exactly.
+
+Next attempt: `va_copy` the list for the sizing pass (and for the formatting pass), or format once
+into a dynamically grown buffer with `vsnprintf` + `va_copy` retry.
+
