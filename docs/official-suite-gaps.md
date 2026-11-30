@@ -3431,3 +3431,23 @@ one chunk are two declarations, not one name.
 green 19/19. Step 2b (parser declares every binding) is done; 2c (cells at those sites,
 cross-checked to zero disagreements) is next.
 
+## 220: measured profile against PUC 5.4.8 -- the gap is structural (287x-453x)
+
+`tests/bench.lua` (self-timed, run on both engines; PUC confirmed non-JIT):
+
+    loop 2M      0.006 -> 1.724    287x
+    call 1M      0.013 -> 4.827    371x
+    upvalue 1M   0.011 -> 4.986    453x
+    table 200k   0.004 -> 0.579    145x
+    method 300k  0.004 -> 1.741    435x
+    closure 100k 0.012 -> 1.588    132x
+    string 20k   0.034 -> 0.151      4.4x
+    sort 20k     0.004 -> 0.050     12.5x
+
+Everything costing a name lookup or a call is 130-450x; everything whose work happens in
+a C helper is single-digit. The library is not the bottleneck and the evaluator cannot be
+tuned into parity. `docs/perf-research.md` records the plan this implies -- cells, then an
+AST-to-register-bytecode compiler with a frame-based VM, then computed goto (15-20%,
+CPython/Bendersky), then inline caches and quickening (1.25x-5.5x band, PEP 659 and
+arXiv:2109.02958), with the AST evaluator kept as the conformance oracle.
+
