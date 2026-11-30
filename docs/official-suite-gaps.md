@@ -6486,3 +6486,24 @@ co_restore(prev) exactly once, and `nframes`/`cframes` must be printed at each o
 
 Reverted cleanly (git checkout); suite 24/24 both paths.
 
+## 344: resuming a coroutine from the main chunk lost the MAIN thread's FRAME STACK (files.lua :443 -> :476)
+
+Items 341-343 chased this through `getlocal`, the scope chain and `cframes`. The actual defect is one
+level up: `main_env_save`/`main_env_restore` (wb_lv_coro.c) saved `envst`, `jmp`, `cur_fn` and the hook
+triple, but NOT `nframes` nor the frame DESCRIPTOR arrays. Those arrays live in the shared wb_lv, so a
+coroutine resumed from the main chunk overwrote `frames[0..]`, and on return the count and the entries
+belonged to the callee: `nframes=2` with both levels flagged C where the caller had `nframes=3` and its
+chunk at level 0. Every later `debug.getlocal` on the main chunk then answers from a stack with no Lua
+chunk in it.
+
+Measured on the four-line reproducer from item 343:
+
+    before wrap 1 -> after wrap 0 -> after resume 0      (broken)
+    before wrap 1 -> after wrap 2 -> after resume 3      (fixed; reference 3/4/5 -- it also
+                                                          exposes temporaries)
+
+files.lua's first failure moves from :443 to :476: the entire "closing file in line iteration" section
+now passes, which is what items 337-343 were chasing.
+
+Suite unchanged: 24/24 on both paths.
+

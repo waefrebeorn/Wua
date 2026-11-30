@@ -104,11 +104,29 @@ static jmp_buf *main_jmp; static int main_jmpcap;
  * the harness's own `repeat until not coroutine.resume(co)` line). */
 static wb_lv_func *main_cur_fn;
 static wb_lv_value main_hook_fn; static int main_hook_mask, main_hook_lastline;
+/* The FRAME STACK too. The descriptor arrays live in the shared wb_lv, so a coroutine
+ * resumed from the main chunk overwrote frames[0..], and neither nframes nor the
+ * descriptors came back: after `coroutine.wrap(dofile)` a plain chunk counted 0 locals
+ * on itself (reference: 4) because the only frames left were the callee's C frames
+ * (measured nframes=2 frameno=-1, and files.lua loses its chunk frame at :201-220 this
+ * way, which is what breaks getlocal at :443). */
+static int main_nframes;
+static wb_lv_func *main_fr_fn[512];
+static const char *main_fr_nm[512];
+static struct env *main_fr_fe[512];
+static unsigned short main_fr_ln[512];
+static unsigned char main_fr_isc[512], main_fr_named[512];
 static void main_env_save(wb_lv *L) {
     main_envst = L->envst; main_envcap = L->envcap; main_envtop = L->envtop;
     main_jmp = L->jmp; main_jmpcap = L->jmpcap;
     main_cur_fn = L->cur_fn;
     main_hook_fn = L->hook_fn; main_hook_mask = L->hook_mask; main_hook_lastline = L->hook_lastline;
+    main_nframes = L->nframes;
+    for (int i = 0; i < main_nframes && i < 512; i++) {
+        main_fr_fn[i] = L->frames[i]; main_fr_nm[i] = L->fnames[i];
+        main_fr_fe[i] = L->fenvs[i]; main_fr_ln[i] = L->flines[i];
+        main_fr_isc[i] = L->cframes[i]; main_fr_named[i] = L->fnamed[i];
+    }
 }
 static void main_env_restore(wb_lv *L) {
     if (!main_envst) return;
@@ -116,6 +134,12 @@ static void main_env_restore(wb_lv *L) {
     L->jmp = main_jmp; L->jmpcap = main_jmpcap;
     L->cur_fn = main_cur_fn;
     L->hook_fn = main_hook_fn; L->hook_mask = main_hook_mask; L->hook_lastline = main_hook_lastline;
+    for (int i = 0; i < main_nframes && i < 512; i++) {
+        L->frames[i] = main_fr_fn[i]; L->fnames[i] = main_fr_nm[i];
+        L->fenvs[i] = main_fr_fe[i]; L->flines[i] = main_fr_ln[i];
+        L->cframes[i] = main_fr_isc[i]; L->fnamed[i] = main_fr_named[i];
+    }
+    L->nframes = main_nframes;
 }
 
 /* Is v a coroutine handle that has no C-side coroutine behind it -- i.e. the
