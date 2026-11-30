@@ -6124,3 +6124,26 @@ Two things recorded rather than hidden:
   * on the VM path the weak-table repro prints false even WITHOUT the capture, so the VM path does not
     clear weak entries at all. Separate defect, now isolated by the same four lines.
 
+## 330: VM weak tables work -- a VM frame published its WHOLE register window as a root
+
+Item 329 recorded that under `WUA_VM=1` a weak table never dropped anything (`table: false`,
+`closure: false`, `wrap: false`). Cause: `bc_run_body` registers `root.n = p->maxregs` with the
+collector, so EVERY register of the frame is a root for as long as the frame lives -- a temporary
+written in a block stayed marked after the block ended, and no weak table could ever see it die.
+
+That is correct-but-useless for liveness, so the dead registers are now cleared instead of the window
+being narrowed (narrowing would risk under-marking):
+
+  * `block()` emits `BC_SETTOP(save_reg)` at the end of every block with a non-zero base;
+  * every statement emits `BC_SETTOP(nextreg)` after it (`stmt` wraps `stmt_do`), because a
+    statement's temporaries live above `nextreg` and nothing is live there between statements;
+  * `BC_SETTOP A` (previously a no-op) now nils `R[A .. maxregs)`, and `BC_CLOSE` still runs first so
+    `<close>` handlers see their values.
+
+Measured after: under `WUA_VM=1` all three weak cases clear exactly like the AST path
+(`table: true`, `closure: true`, `wrap: true`), and the green set is **24/24 on both paths**.
+
+Cost, stated plainly: one extra opcode per statement and per block exit on the VM path. It is a
+computed-goto dispatch of a loop that writes at most a few nil slots, but it is not free, and a
+perf run should be re-taken before calling the VM's speed unchanged.
+

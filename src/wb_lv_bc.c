@@ -667,6 +667,13 @@ static void block(bcst *s, ex *b) {
      * or above the register the block started at */
     if (s->tbc_n > save_tbc) emit(s, BC_CLOSE, save_reg, 0, 0, 0);
     s->tbc_n = save_tbc;
+    /* Clear the registers this block used. A VM frame publishes its WHOLE register
+     * window to the collector (`L->nvmroots`), so a temporary written in a block
+     * stayed marked after the block ended and no weak table could ever drop it:
+     * measured with WUA_VM=1, `do local t = {} w[1] = t end; collectgarbage()`
+     * left `w[1]` alive while the AST path cleared it. Everything at or above the
+     * block's own base register is dead once its statements are done. */
+    if (save_reg > 0) emit(s, BC_SETTOP, save_reg, 0, 0, 0);
 }
 
 /* Compile `e` into consecutive registers base..base+nres-1, letting a call expand
@@ -703,7 +710,20 @@ static void expr_multi(bcst *s, ex *e, int base, int nres) {
     for (int i = 1; i < nres; i++) emit(s, BC_LOADNIL, base + i, 0, 0, 0);
 }
 
+static void stmt_do(bcst *s, ex *e);
+
+/* Every statement leaves its temporaries in the registers above `nextreg`, and a VM
+ * frame publishes its whole register window to the collector, so those temporaries
+ * stayed marked: `w[1] = coroutine.wrap(...)` kept the wrap alive forever under
+ * WUA_VM=1 and no weak table could drop it. Clearing the window after each
+ * statement is exact -- nothing above `nextreg` is live between statements. */
 static void stmt(bcst *s, ex *e) {
+    if (!e || !s->ok) return;
+    stmt_do(s, e);
+    if (s->ok && s->nextreg > 0) emit(s, BC_SETTOP, s->nextreg, 0, 0, 0);
+}
+
+static void stmt_do(bcst *s, ex *e) {
     if (!e || !s->ok) return;
     s->last_t = (int)e->t; s->last_line = e->line;
     switch (e->t) {
@@ -1590,7 +1610,14 @@ L_REGCLOSE: {
     tbc_slot[ntbc++] = BC_A(I);
     NEXT();
 }
-L_SETTOP: NEXT();
+L_SETTOP: {
+    /* end of a block: drop the dead temporaries so the collector can see that they
+     * are unreachable (the whole register window is a root) */
+    int a = BC_A(I);
+    int lim = p->maxregs > 256 ? 256 : p->maxregs;
+    for (int i = a; i < lim; i++) R[i] = wb_lv_nil();
+    NEXT();
+}
 L_NEWTABLE: {
     wb_lv_table *nt = wb_lv_table_new(L, 0, 0);
     wb_lv_value tv; tv.t = WB_LV_TABLE; tv.as.tab = nt;
