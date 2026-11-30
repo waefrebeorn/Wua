@@ -7201,3 +7201,26 @@ VIEW of the list (a non-vararg frame answers nil), which is where db.lua:278 act
 db.lua: 286 -> 292, which wants setlocal on a negative index of an OUTER frame (level 2): frame
 descriptors do not expose each frame's vararg list, only the running frame's, so that is next.
 
+## 377: per-frame varargs, the hook's own frame, and getregistry
+
+* per-frame VARARG lists: `debug.setlocal(2, -1, x)` must reach an OUTER frame's vararg and answer
+  "(vararg)" (db.lua:292-295). Frames kept flines/fnames/fchunks in parallel 512-arrays but no vararg
+  list; `L->fvas[]`/`fvan[]` are now filled when the callee's varargs are set up, and only for a VARARG
+  function (so `foo(10)` still answers nil). db.lua: 292 -> 312;
+* the hook's OWN frame is named "hook" (name "?"): `debug.getinfo(1).namewhat == "hook"` and the
+  traceback row `file:line: in hook '?'` (db.lua:312-314). FIRST ATTEMPT renamed the frame through
+  `pending_name`, which renamed the C CALLER too -- locals.lua's `return hook` / `return sethook`
+  comparison went red. The override now lives in getinfo's view and in the traceback's innermost row
+  when `in_hook`. ALSO: `debug.traceback()` with no message began with a bare newline, so its second
+  line was "stack traceback:" instead of the first frame; fixed (an empty message adds no line);
+* `debug.getregistry()` was a stub returning nil: `_HOOKKEY` now exists as a weak-keyed table
+  (db.lua:328). db.lua: 312 -> 337.
+
+OPEN DEFECT, measured: `debug.gethook()` must return (hook, "crl", 0) (db.lua:336-337) and now does, but
+a THREE-VALUE return from inside a hook CRASHES the process (0xC0000005) -- `wb_lv_multi_value` called
+while `L->in_hook` is set, with the test's hook also running `collectgarbage()`. Reverted to a
+single-value return so db.lua stops at :337 instead of dying; the multi-value form is committed nowhere.
+Given the default mask also has to be "crl" for that assert, both go together.
+
+Suite 25/25 on both executors with everything above in place.
+

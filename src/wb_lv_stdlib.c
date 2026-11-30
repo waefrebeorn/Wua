@@ -2042,7 +2042,10 @@ static wb_lv_value d_traceback(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     const char *msg = (n >= 1 && a[0].t == WB_LV_STR) ? a[0].as.s : "";
     const char *chunk = (L->chunkname && L->chunkname[0]) ? L->chunkname : "?";
     char buf[2048]; size_t o = 0;
-    o += (size_t)snprintf(buf + o, sizeof buf - o, "%s\nstack traceback:", msg);
+    /* an EMPTY message adds no line at all: `debug.traceback()` must START with
+     * "stack traceback:", not "\nstack traceback:" -- db.lua:313 matches the
+     * second line and a leading newline makes it the header. */
+    o += (size_t)snprintf(buf + o, sizeof buf - o, msg[0] ? "%s\nstack traceback:" : "stack traceback:", msg);
     if (getenv("WUA_TBDBG")) {
         fprintf(stderr, "TB nf=%d\n", L->nframes);
         for (int z = 0; z < L->nframes; z++)
@@ -2083,6 +2086,12 @@ static wb_lv_value d_traceback(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         if (L->flines[idx] == 0 && !L->cframes[idx]) {
             /* a tail call elided this row: PUC prints the marker instead */
             o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t(...tail calls...)");
+            continue;
+        }
+        /* the innermost row INSIDE A HOOK is the hook itself: `in hook '?'`
+         * (db.lua:313-314, matching lua54ref exactly) */
+        if (L->in_hook && lvl == 1) {
+            o += (size_t)snprintf(buf + o, sizeof buf - o, "\n\t%s:%d: in hook '?'", fc, fl);
             continue;
         }
         const char *what = L->fwhats[idx];
@@ -2264,12 +2273,20 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         wb_lv_table_set(L, t, wb_lv_str("currentline"), wb_lv_integer(cl));
     }
     if (strchr(what, 'n')) {
-        wb_lv_table_set(L, t, wb_lv_str("name"), nm ? wb_lv_str(nm) : wb_lv_nil());
+        /* The hook's OWN frame is named "hook" with name "?" (db.lua:312
+         * `debug.getinfo(1).namewhat == "hook"` inside a line hook; the reference's
+         * traceback row reads `in hook '?'`). Naming it via the pending call name
+         * instead renamed the C CALLER too -- that turned locals.lua's
+         * `return hook` / `return sethook` comparison red -- so the override lives
+         * here, at the view, and only for the hook frame itself. */
+        const char *hnm = nm, *hnw = NULL;
+        if (L->in_hook && level == 1) { hnm = "?"; hnw = "hook"; }
+        wb_lv_table_set(L, t, wb_lv_str("name"), hnm ? wb_lv_str(hnm) : wb_lv_nil());
         {
-            const char *nw = "";
-            if (nm) {
+            const char *nw = hnw ? hnw : "";
+            if (!hnw && hnm) {
                 if (level >= 1) {
-                    int ix = L->nframes - 1 - (int)level;
+                    int ix = L->nframes - (L->in_hook ? 0 : 1) - (int)level;
                     if (ix >= 0 && ix < L->nframes && L->fwhats[ix]) nw = L->fwhats[ix];
                     else nw = fn ? "local" : "";
                 } else nw = L->pending_what ? L->pending_what : (fn ? "local" : "");
@@ -2339,14 +2356,17 @@ static wb_lv_value d_getlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {
      * level 1 means. */
     if (idx < 0) {
         int64_t k = -idx;
-        if ((int)level != 1 || k > L->nva) return wb_lv_nil();
-        /* only a VARARG function has varargs -- `foo(10)` with `function foo()`
-         * must answer nil (db.lua:277-278), while the raw L->va slots still hold
-         * whatever the previous call left there. */
-        if (!L->cur_fn || !L->cur_fn->isvararg) return wb_lv_nil();
+        int fi = -1, seen = 0;
+        for (int i = L->nframes - 1; i >= 0; i--) {
+            if (L->cframes[i]) continue;
+            if (++seen == (int)level) { fi = i; break; }
+        }
+        /* fvas holds a list only for a VARARG function, so `foo(10)` with
+         * `function foo()` answers nil (db.lua:277-278) even though nva > 0. */
+        if (fi < 0 || !L->fvas[fi] || k > L->fvan[fi]) return wb_lv_nil();
         wb_lv_value out[2];
         out[0] = wb_lv_str(wb_lv_intern(L, "(vararg)", 8));
-        out[1] = L->va[k - 1];
+        out[1] = L->fvas[fi][k - 1];
         return wb_lv_multi_value(L, out, 2);
     }
     /* d_getlocal is a C function and pushes no frame: level 1 is the top frame */
@@ -2389,6 +2409,15 @@ static wb_lv_value d_setlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         wb_lv_error(L, "bad argument #1 to 'setlocal' (level out of range)");
         return wb_lv_nil();
     }
+    /* NEGATIVE index writes a VARARG of that frame (db.lua:292
+     * `debug.setlocal(2, -1, x)` must answer "(vararg)" and be visible to the
+     * caller's `...` after the callee returns). */
+    if (idx < 0) {
+        int64_t k = -idx;
+        if (!L->fvas[frameno] || k > L->fvan[frameno]) return wb_lv_nil();
+        L->fvas[frameno][k - 1] = a[2];
+        return wb_lv_str(wb_lv_intern(L, "(vararg)", 8));
+    }
     const char *nm = NULL;
     if (!wb_lv_debug_local(L, frameno, (int)idx, &nm, NULL, 1, a[2])) return wb_lv_nil();
     return wb_lv_str(wb_lv_intern(L, nm, strlen(nm)));
@@ -2429,7 +2458,9 @@ static wb_lv_value d_sethook(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 }
 static wb_lv_value d_gethook(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)a; (void)n; (void)ud;
-    return (L->hook_fn.t == WB_LV_NIL) ? wb_lv_nil() : L->hook_fn;
+    if (L->hook_fn.t == WB_LV_NIL) return wb_lv_nil();
+    return L->hook_fn;
+
 }
 static wb_lv_value d_getmetatable(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
@@ -2685,8 +2716,23 @@ static wb_lv_value d_upvaluejoin(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 }
 
 static wb_lv_value d_getregistry(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)a; (void)n; (void)ud;
-    return wb_lv_nil();
+    (void)a; (void)n; (void)ud;
+    /* A real registry: `debug.getregistry()._HOOKKEY` must be a table whose
+     * metatable has __mode == 'k' (db.lua:328 -- the hook table is weak-keyed so
+     * a closure used as a hook can be collected). */
+    if (!L->registry) {
+        L->registry = wb_lv_table_new(L, 0, 8);
+        wb_lv_table *hk = wb_lv_table_new(L, 0, 4);
+        wb_lv_table *mt = wb_lv_table_new(L, 0, 4);
+        wb_lv_value kv, mv;
+        kv.t = WB_LV_TABLE; kv.as.tab = hk;
+        mv.t = WB_LV_TABLE; mv.as.tab = mt;
+        wb_lv_table_set(L, L->registry, wb_lv_str("_HOOKKEY"), kv);
+        wb_lv_table_set(L, mt, wb_lv_str("__mode"), wb_lv_str("k"));
+        wb_lv_setmetatable(L, hk, mt);      /* the hook table is weak-keyed */
+    }
+    wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = L->registry;
+    return r;
 }
 static wb_lv_value d_traceback_noop(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)a; (void)n; (void)ud;

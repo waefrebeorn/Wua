@@ -1084,6 +1084,9 @@ static void fire_hook(wb_lv *L, int mask_bit, const char *name) {
         L->curline, L->nframes);
     wb_lv_value ev = wb_lv_strl(mask_bit == 1 ? "call" : "return", mask_bit == 1 ? 4 : 6);
     wb_lv_value *out = NULL;
+    /* the hook's own frame is NAMED "hook": debug.getinfo(1).namewhat == "hook"
+     * and the caller row of a traceback taken inside the hook reads "hook"
+     * (db.lua:312-314). */
     wb_lv_call_value(L, L->hook_fn, &ev, 1, &out);
     L->in_hook = 0;
     (void)name;
@@ -1956,6 +1959,10 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
         }
         free(pending); pending = NULL;       /* this frame copied what it needed */
         L->va = va; L->nva = nva;
+        if (L->nframes > 0) {            /* this frame's list, for debug.get[set]local */
+            L->fvas[L->nframes - 1] = fn->isvararg ? va : NULL;
+            L->fvan[L->nframes - 1] = fn->isvararg ? nva : 0;
+        }
 
         int wr = 0;
         if (fn->body && fn->body->t == N_BLOCK) exec(L, fn->body, e, &wr);

@@ -139,6 +139,11 @@ struct wb_lv {
                                 /* (flines below is the per-frame current line) */
     unsigned char cframes[512];     /* 1 = this level is a C function */
     unsigned short flines[512];     /* last line executed in that frame */
+    /* Each frame's VARARGS, so debug.getlocal/setlocal can reach an OUTER frame's
+     * (db.lua:292 `debug.setlocal(2, -1, x)`). Only a vararg function records a
+     * list: a normal function called with extras has nva > 0 but no varargs. */
+    wb_lv_value *fvas[512]; int fvan[512];
+    wb_lv_table *registry;         /* debug.getregistry(): created on first call */
     /* Nested resume() depth. Each coroutine gets its own 512 KB fiber, so a
      * body that creates and resumes a coroutine unconditionally (errors.lua's
      * "errors in coroutines" test) exhausts memory unless the chain is capped;
