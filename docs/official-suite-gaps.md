@@ -4501,3 +4501,25 @@ box/declare changes moved the allocation pattern that used to trigger it.
 Next refusal frontier (measured): multiple assignment `x,y = unpack(a,10,10)` (sort.lua:36,
 pm.lua:22), `return o:m()` (calls.lua:19), `N_GOTO` (goto.lua:47), and `N_INT` (db.lua:122).
 
+## 258: multiple assignment, and the price of widening coverage
+
+`a, b = 1, 2`, `a, b = unpack(t)`, `a, b = f()`, `t[1], b = 5, 6` now compile: every value is
+evaluated into its own register FIRST, then the targets are written. Two things this exposed:
+
+  * the old path also handled the `nt == nv` case by compiling and assigning one at a time, so
+    `x, y = y, x` produced (2, 2) instead of (2, 1) -- a SILENT semantics bug that only the
+    swap test caught. Multi-target assignments now always take the evaluate-all-first path.
+  * the moment more of the suite compiled, three files went from "refused, ran on the AST" to
+    "compiled and asserted": `sort.lua:16` (`local s, err = pcall(f, ...)`), `vararg.lua:7`
+    (`{n = select('#', ...), ...}`) and `pm.lua:98`. Each was a construct the compiler
+    silently mis-handled because it never previously got that far. All three are REFUSED now
+    (vararg item in a constructor, vararg argument in a multi-value call, `local a,b = ...`),
+    and the equivalence sweep is clean again.
+
+Measured: **AST 20/20 and WUA_VM=1 20/20**, plus five hand-written multi-assignment shapes
+byte-identical to the AST (swap, `= f()`, `= unpack(t)`, index target, globals).
+
+The lesson worth keeping: every coverage increase must be followed by a per-file AST-vs-VM
+output comparison, not just a pass/fail count -- the failures it produces look like assertions
+in unrelated tests, and they are silent wrong answers under a green-looking run.
+

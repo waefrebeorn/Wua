@@ -274,6 +274,10 @@ static int expr(bcst *s, ex *e, int dest) {
         emit(s, BC_NEWTABLE, r, 0, 0, 0);
         int64_t pos = 0;
         for (int i = 0; i < e->nlist; i++) {
+            /* `{n = select('#', ...), ...}`: a vararg item inside a constructor is
+             * not compiled yet -- refusing keeps it on the AST instead of
+             * silently dropping the values (vararg.lua:7). */
+            if (e->list[i] && e->list[i]->t == N_VARARG) { bc_err(s); return r; }
             if (!e->keys[i]) {
                 pos++;
                 int vr = expr(s, e->list[i], -1);
@@ -598,7 +602,13 @@ static void block(bcst *s, ex *b) {
  * for (ipairs(t) supplies f, s, ctl) and by `local a, b = f()`. */
 static void expr_multi(bcst *s, ex *e, int base, int nres) {
     if (!e || !s->ok) return;
+    if (e->t == N_VARARG) { bc_err(s); return; }   /* `local a,b = ...`: not compiled yet */
     if (e->t == N_CALL) {
+        /* `local s, err = pcall(f, ...)` -- a multi-value call whose arguments
+         * include the varargs is not compiled yet: refuse rather than pass one
+         * value where the callee expects the whole list (sort.lua:16). */
+        for (int i = 0; i < e->nlist; i++)
+            if (e->list[i] && e->list[i]->t == N_VARARG) { bc_err(s); return; }
         int t0 = s->nextreg;
         s->nextreg = base + 1;
         expr(s, e->e1, base);
@@ -630,6 +640,7 @@ static void stmt(bcst *s, ex *e) {
             else if (i == nvals - 1) {
                 /* the last initialiser expands into the remaining names */
                 int rest = e->nlist - i;
+                if (vals[i] && vals[i]->t == N_VARARG && rest > 1) { bc_err(s); return; }
                 if (is_multival(vals[i]) && rest > 1) {
                     for (int k = 1; k < rest; k++) newreg(s);   /* reserve */
                     expr_multi(s, vals[i], slot, rest);
@@ -652,7 +663,61 @@ static void stmt(bcst *s, ex *e) {
     case N_ASSIGN: {
         int nt = e->nlist, nv = (int)(intptr_t)e->e4;
         ex **vals = (ex **)e->keys;
-        if (nt != nv) { bc_err(s); return; }         /* multiple assignment */
+        if (nt != nv || nt > 1) {   /* nt>1 also: `x,y = y,x` must read BOTH first */
+            /* MULTIPLE ASSIGNMENT (`a, b = 1, 2`, `a, b = unpack(t)`, `a, b = f()`):
+             * every value is evaluated into its own register FIRST, then the
+             * targets are written -- Lua's order, and the reason `a, b = b, a`
+             * swaps instead of duplicating. */
+            int base = s->nextreg;
+            int i = 0;
+            for (; i < nv - 1; i++) { int rr = newreg(s); expr(s, vals[i], rr); }
+            if (nv > 0) {
+                ex *last = vals[nv - 1];
+                int rest = nt - (nv - 1);
+                if (rest < 1) rest = 1;
+                if (rest > 1 && is_multival(last)) {
+                    for (int k = 1; k < rest; k++) newreg(s);
+                    expr_multi(s, last, base + (nv - 1), rest);
+                } else {
+                    int rr = (nv - 1 < nt) ? newreg(s) : -1;
+                    if (rr >= 0) {
+                        expr(s, last, rr);
+                        for (int k = nv; k < nt; k++) { int ex2 = newreg(s); emit(s, BC_LOADNIL, ex2, 0, 0, 0); }
+                    }
+                }
+            }
+            if (!s->ok) return;
+            for (int k = 0; k < nt; k++) {
+                int vr = base + k;
+                ex *t = e->list[k];
+                if (t->t == N_INDEX) {
+                    int t0 = s->nextreg;
+                    int tobj = expr(s, t->e1, -1);
+                    int kk2 = (t->e2 && t->e2->t == N_STR)
+                            ? addk(s, wb_lv_strl(wb_lv_intern(s->L, t->e2->str, t->e2->slen), t->e2->slen))
+                            : -1;
+                    int kk3 = (kk2 >= 0) ? 0 : expr(s, t->e2, -1);
+                    if (kk2 >= 0) emit(s, BC_SETFIELDK, vr, tobj, 0, kk2);
+                    else          emit(s, BC_SETFIELD, vr, tobj, kk3, 0);
+                    s->nextreg = t0;
+                    continue;
+                }
+                if (t->t != N_NAME) { bc_err(s); return; }
+                int le = find_loce(s, t->name);
+                if (le >= 0) {
+                    if (s->loc[le].is_cell) emit(s, BC_SETCELL, vr, 0, 0, s->loc[le].slot);
+                    else emit(s, BC_SETLOCAL, s->loc[le].slot, vr, 0, 0);
+                } else if (t->i < 0)
+                    emit(s, BC_SETGLOBAL, vr, 0, 0, addk(s, wb_lv_strl(wb_lv_intern(s->L, t->name, strlen(t->name)), strlen(t->name))));
+                else {
+                    int u = resolve_upval(s, t->name);
+                    if (u < 0) { bc_err(s); return; }
+                    emit(s, BC_SETUPVAL, vr, 0, 0, u);
+                }
+            }
+            s->nextreg = base;
+            return;
+        }
         for (int i = 0; i < nt; i++) {
             ex *t = e->list[i];
             if (t->t == N_INDEX) {
