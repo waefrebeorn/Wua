@@ -4104,3 +4104,34 @@ shifted (`note_decl` now also runs for parameters, which is a new write into `en
 Next step is narrow: read the `debug.getinfo` name path (`pending_name` / frame name) and
 check whether it depends on `env->decls`/name indices that parameter note_decl shifted.
 
+## 243: the wrong name is a REAL EXTRA CALL -- the engine writes to stderr inside __close
+
+Instrumented `debug.getinfo`'s name selection (WUA_GIDBG) and ran the failing chunk. The
+sequence of frame names at level 2, in order:
+
+    GI level=2 idx=1 nm=pcall
+    GI level=2 idx=1 nm=pcall
+    GI level=2 idx=1 nm=pcall
+    GI level=2 idx=1 nm=pcall
+    GI level=2 idx=1 nm=stderr      <-- the hook records THIS one
+    GI level=2 idx=1 nm=close
+
+The test installs a "return" hook inside `__close` and expects the next return event to be
+the closer itself (`nm=close`, what="metamethod"). Between the hook being installed and that
+return, OUR ENGINE CALLED A FUNCTION WHOSE CALL-SITE NAME IS `stderr`. `nm` is read straight
+from `L->fnames[idx]`, and no frame is ever pushed with the name "stderr" by the Lua code in
+locals.lua -- so it is engine code calling something through a field named `stderr`.
+
+The obvious candidate is our own error/warning writer: an error is being raised (and
+swallowed) somewhere in this close path, our handler writes it to `io.stderr`, and the hook
+observes that extra return. That makes the divergence a REAL BEHAVIOUR DIFFERENCE (an extra
+internal call plus a swallowed error), not just a name lookup landing on the wrong slot --
+the name was correct for the frame that returned, the frame itself should not exist.
+
+That reframes the regression: something in the close/return path now raises an error it did
+not before. The box change is what triggered it (A/B: pre-change binary passes, rc 0).
+
+Instrumentation reverted; tree back to 840d74b. Next step: make that swallowed error visible
+(the error printer is already gated -- print the message before it writes to stderr) and read
+what it says; that names the actual fault instead of its symptom.
+
