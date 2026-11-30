@@ -528,6 +528,14 @@ static int expr(bcst *s, ex *e, int dest) {
         case T_GE: op = BC_GE; break;
         default: bc_err(s); return r;
         }
+        if ((e->op == '+' || e->op == '-') && e->e2 && e->e2->t == N_INT &&
+            e->e2->i >= -128 && e->e2->i <= 127) {
+            /* `i = i + 1` is one ADDI instead of LOADINT+ADD: the constant's
+             * register, the load and the dispatch all disappear from every loop. */
+            emit(s, e->op == '+' ? BC_ADDI : BC_SUBI, r, a, (int)(e->e2->i & 0xFF), 0);
+            s->nextreg = t0 + (dest >= 0 ? 0 : 1);
+            return r;
+        }
         emit(s, op, r, a, b, 0);
         s->nextreg = t0 + (dest >= 0 ? 0 : 1);
         return r;
@@ -1578,7 +1586,7 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
         &&L_CLOSURE, &&L_NEWCELL, &&L_GETCELL, &&L_SETCELL, &&L_GETUPVAL,
         &&L_SETUPVAL,
         &&L_VARARG, &&L_VARARGS, &&L_CALLVAR, &&L_RETVAR, &&L_CALLALL, &&L_SETLIST,
-        &&L_REGCLOSE
+        &&L_REGCLOSE, &&L_ADDI, &&L_SUBI
     };
 /* The dispatch fast path touches ONE volatile-ish global (`bc_slow`) instead of
  * two counters plus a `wb_lv_env_cached` lookup. Measured cost of the old form:
@@ -1648,6 +1656,28 @@ L_ADD: {
         }
     }
     R[BC_A(I)] = wb_lv_arith(L, '+', x, y); if (L->has_err) goto L_ERR; NEXT();
+}
+L_ADDI: {
+    int64_t imm = (int8_t)BC_C(I);
+    wb_lv_value x = R[BC_B(I)];
+    int64_t s64;
+    if (BC_ISINT(x) && !__builtin_add_overflow(x.as.i, imm, &s64)) {
+        wb_lv_value rv; rv.t = WB_LV_INT; rv.as.i = s64; R[BC_A(I)] = rv; NEXT();
+    }
+    R[BC_A(I)] = wb_lv_arith(L, '+', x, wb_lv_integer(imm));
+    if (L->has_err) goto L_ERR;
+    NEXT();
+}
+L_SUBI: {
+    int64_t imm = (int8_t)BC_C(I);
+    wb_lv_value x = R[BC_B(I)];
+    int64_t s64;
+    if (BC_ISINT(x) && !__builtin_sub_overflow(x.as.i, imm, &s64)) {
+        wb_lv_value rv; rv.t = WB_LV_INT; rv.as.i = s64; R[BC_A(I)] = rv; NEXT();
+    }
+    R[BC_A(I)] = wb_lv_arith(L, '-', x, wb_lv_integer(imm));
+    if (L->has_err) goto L_ERR;
+    NEXT();
 }
 L_SUB: {
     wb_lv_value x = R[BC_B(I)], y = R[BC_C(I)];

@@ -632,3 +632,23 @@ nested loops (36), break (1), concatenation (123), and closures capturing the co
 Benchmarks (best of 3): binarytrees 12 0.32 s (PUC 0.25), spectralnorm 300 0.66 s, fannkuchredux 9 0.60 s,
 nbody 10000 0.12 s.
 
+## SHIPPED: BC_ADDI / BC_SUBI (a small-integer add is one instruction)
+
+`i = i + 1` compiled to LOADINT + ADD (two instructions and a register for the constant). Two opcodes,
+`BC_ADDI`/`BC_SUBI`, take a signed 8-bit immediate in the C field, so the load and its register
+disappear. The compiler folds the pattern when the right operand is an integer literal in [-128,127].
+
+    while empty  0.100 -> 0.081 s   (PUC 0.021)
+    float add    0.134 -> 0.114 s   (PUC 0.014)
+    tbl read     0.321 -> 0.300 s   (PUC 0.047)
+    if branch    0.221 -> 0.215 s   (PUC 0.026)
+
+Probes: `x = x + 1` -> 6, `x = x - 1` -> 4, `for k=1,3 do x = x + 1 end` -> 3 (all match PUC). Suite 25/25
+both executors. Benchmarks (best of 3): binarytrees 12 0.32 s (PUC 0.25), spectralnorm 300 0.65 s,
+fannkuchredux 9 0.58 s, nbody 10000 0.12 s.
+
+Bug worth recording: the first version passed the immediate as `bx` instead of `c`, so ADDI added ZERO --
+`x = x + 1` printed 5 and `while i<N do i=i+1 end` looped forever. The disassembler showing `bx=1` on an
+instruction whose operand should be `c` was the tell; a disassembler that prints both fields caught it,
+a runtime test alone would have said "infinite loop, cause unknown".
+
