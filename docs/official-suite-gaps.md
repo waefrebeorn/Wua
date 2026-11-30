@@ -5430,3 +5430,30 @@ operand on their own lines yields `4,2,4,5,4,5,6,5`), while Wua fires per STATEM
 Matching it needs PUC's line-info assignment for constants, operands and the final RETURN -- a
 different piece of work, not a tweak to the existing hook.
 
+## 304: debug.getlocal groundwork (files.lua:428) -- and the level map is off by one
+
+files.lua:428 finds the to-be-closed file of `for l in io.lines(file)` as the 4th "(for state)"
+local of the enclosing function. Two things were missing:
+
+  * the loop's hidden control slots were stored in the scope TABLE but not in its declaration order,
+    so `debug.getlocal` never enumerated them -- they are now in `ord` and DISPLAY as "(for state)"
+    (PUC's name for all of them; the internal keys stay distinct so the table does not collide);
+  * the top-level chunk never recorded `fenvs` (only the call path does), so a `getlocal` from a
+    main-chunk loop enumerated nothing -- there is now a fallback to the innermost open scope.
+
+Neither is enough yet. Measured with a two-line probe:
+
+    local a = 1; local b = "x"
+    print(debug.getlocal(1,1), debug.getlocal(1,2))     -- ours a,b   reference a,b   (OK)
+    inside f: debug.getlocal(2,1), (2,2)                -- ours "r",nil  reference a,b  (WRONG)
+
+So at level 1 the map is right and at level 2 it lands on the CALLER's own frame (its local `r`)
+instead of the caller of the caller -- an off-by-one that only appears once a second Lua frame is
+involved. The level walk (`for i = nframes-1; ... if (cframes[i]) continue; if (++seen_lua == level)`)
+is the place to look, or the call path pushes an extra Lua frame for the call expression.
+
+Also measured: `debug.getlocal(1, 0)` returns NO values where the reference returns nil (a returned
+count of 0 vs one nil) -- a separate one-line difference.
+
+Suite unchanged: AST 22/22, `WUA_VM=1` 22/22.
+

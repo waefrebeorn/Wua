@@ -2609,6 +2609,12 @@ wb_lv_value r = exec(L, e->e2, en, &wr);
             wb_lv_table_set(L, ls->t, wb_lv_str("(for f)"), f);
             wb_lv_table_set(L, ls->t, wb_lv_str("(for state)"), s);
             wb_lv_table_set(L, ls->t, wb_lv_str("(for control)"), ctrl);
+            /* also in DECLARATION ORDER, so debug.getlocal enumerates them: PUC
+             * shows the loop's hidden control slots as "(for state)" (files.lua:428
+             * finds the to-be-closed file as the 4th of them) */
+            env_ord_add(L, ls, "(for f)");
+            env_ord_add(L, ls, "(for state)");
+            env_ord_add(L, ls, "(for control)");
         }
         if (ls && no > 3) {
             if (out[3].t != WB_LV_NIL && !(out[3].t == WB_LV_BOOL && !out[3].as.b) &&
@@ -2880,6 +2886,10 @@ int wb_lv_debug_local(wb_lv *L, int frameno, int idx, const char **name,
                       wb_lv_value *val, int write, wb_lv_value newval) {
     if (frameno < 0 || frameno >= L->nframes || frameno >= 512) return 0;
     env *fe = L->fenvs[frameno];
+    /* the top-level chunk does not go through the call path that records fenvs;
+     * fall back to the innermost open scope, which IS that frame's (db.lua and
+     * files.lua both call getlocal from a main-chunk loop) */
+    if (!fe) fe = (L->envtop > 0) ? L->envst[L->envtop - 1] : NULL;
     if (!fe) return 0;
     env *chain[64]; int nc = 0;
     env *top = (L->envtop > 0) ? L->envst[L->envtop - 1] : fe;
@@ -2900,7 +2910,7 @@ int wb_lv_debug_local(wb_lv *L, int frameno, int idx, const char **name,
             if (!nm) continue;
             if (++seen != idx) continue;
             if (write) { env_set(L, c, nm, newval); return 1; }
-            if (name) *name = nm;
+            if (name) *name = (strncmp(nm, "(for ", 5) == 0) ? "(for state)" : nm;
             if (val) *val = env_local_read(L, c, nm);
             return 1;
         }
