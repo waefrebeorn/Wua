@@ -7010,3 +7010,25 @@ a multi-value here.
 
 Suite 25/25 on both executors.
 
+## 367: count() measured slack, not memory -- gc.lua, gc_dbg.lua and gc_dbg2.lua all PASS now
+
+Three corrections, each measured:
+
+ 1. `collectgarbage("count")` summed `str_bytes`, which counts EVERY interned string and never falls
+    (protos and the AST hold identifier pointers for the life of the state). It now sums `lstr_bytes`,
+    the LONG strings only -- and those ARE swept, so they can honestly be reported as live memory.
+    Absolute figure at gc.lua:477 went from 1547 KB to 128 KB (reference 61 KB).
+ 2. the live-table estimate used `t->cap * sizeof(kv)` (the SLOT array) instead of `t->count`, so a
+    one-entry table weighed ~3.5 KB. gc.lua:477's `count <= m + 1` was failing on exactly that slack:
+    delta 4 KB against the reference's 0.6 KB -> now under 1 KB.
+ 3. `collectgarbage()` is not reentrant: called from inside a `__gc` it now returns false instead of
+    recursing (gc.lua:683-689 runs a collection from a finalizer and asserts `not res`).
+    `L->gc_running` and `L->in_finalizer` already existed and were never consulted.
+
+Result: gc.lua, gc_dbg.lua and gc_dbg2.lua exit 0 on BOTH executors ("...OK"), gengc/gc6/tracegc stay
+green, and the 25-file suite is 25/25 on both paths.
+
+Corpus standing now: of the 73 official .lua files, the only real gap left is db.lua (code-generation
+line attribution, item 361); constructs.lua passes (item 364), all.lua only fails because it runs the
+remaining failing file, big.lua and heavy.lua fail on the reference too.
+

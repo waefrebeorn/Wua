@@ -575,6 +575,10 @@ static wb_lv_value cfn_collectgarbage(wb_lv *L, wb_lv_value *args, int n, void *
         return wb_lv_integer(was);
     }
     if (!strcmp(opt, "collect")) {
+        /* The collector is NOT reentrant: collectgarbage() called from inside a __gc
+         * returns a falsy result instead of recursing (gc.lua:683-689 runs a
+         * collection from a finalizer and asserts `not res`). */
+        if (L->gc_running || L->in_finalizer) return wb_lv_bool(0);
         L->gc_explicit = 1; wb_lv_gc_collect(L); L->gc_explicit = 0;
         return wb_lv_integer(0);
     }

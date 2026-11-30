@@ -3059,7 +3059,7 @@ size_t wb_lv_gc_pace_bytes(wb_lv *L) {
     if (!L) return 0;
     size_t since = (L->arena_used > L->gc_arena_at_collect)
                  ? L->arena_used - L->gc_arena_at_collect : 0;
-    return L->gc_live_bytes + L->str_bytes + since;
+    return L->gc_live_bytes + L->lstr_bytes + since;
 }
 
 size_t wb_lv_gc_count(wb_lv *L) {
@@ -3073,7 +3073,11 @@ size_t wb_lv_gc_count(wb_lv *L) {
     if (getenv("WUA_GB"))
         fprintf(stderr, "GB live=%zu str=%zu since=%zu arena=%zu used=%zu\n",
                 L->gc_live_bytes, L->str_bytes, since, L->arena_bytes, L->arena_used);
-    return (L->gc_live_bytes + L->str_bytes + since) / 1024;
+    /* lstr_bytes, not str_bytes: short strings are interned forever (protos and the
+     * AST hold identifier pointers), so counting them made "count" grow without
+     * bound and never fall -- gc.lua's `count <= m + 1` at :477 saw a 4 KB residue
+     * that was dead short strings. Long strings ARE swept, so they can be counted. */
+    return (L->gc_live_bytes + L->lstr_bytes + since) / 1024;
 }
 
 /* Weak-table support for the collector. "Dead this cycle" means a collectable
@@ -3255,7 +3259,11 @@ void wb_lv_gc_collect(wb_lv *L) {
         size_t live = 0;
         for (int i = 0; i < g.wn; i++) {
             wb_lv_table *t = g.wk[i];
-            live += sizeof(wb_lv_table) + t->cap * sizeof(wb_lv_kv);
+            /* COUNT, not cap: a table slots `cap` entries but holds `count`, and the
+             * slack made a one-entry table weigh 3.5 KB -- gc.lua:477's `count <= m+1`
+             * saw a 4 KB residue from the weak table the block creates and the
+             * reference (whose figure is allocator usage) saw 0.6 KB. */
+            live += sizeof(wb_lv_table) + t->count * sizeof(wb_lv_kv);
         }
         L->gc_live_bytes = live;
         L->gc_arena_at_collect = L->arena_bytes;
@@ -3282,6 +3290,8 @@ void wb_lv_gc_collect(wb_lv *L) {
             else {
                 if (L->str_bytes >= hd->len + 1) L->str_bytes -= hd->len + 1;
                 else L->str_bytes = 0;
+                if (L->lstr_bytes >= hd->len + 1) L->lstr_bytes -= hd->len + 1;
+                else L->lstr_bytes = 0;
                 if (L->nlstr_dead >= L->clstr_dead) {
                     int nc = L->clstr_dead ? L->clstr_dead * 2 : 32;
                     char **nd = (char **)wb_lv_arena_alloc(L, (size_t)nc * sizeof(char *));

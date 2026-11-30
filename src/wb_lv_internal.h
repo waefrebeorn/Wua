@@ -247,7 +247,9 @@ struct wb_lv {
                                             * the caller falls back to the AST    */
     char **lstr; int nlstr, clstr;
     char **lstr_dead; int nlstr_dead, clstr_dead;
-    size_t str_bytes;                      /* bytes held by interned strings: they
+    size_t str_bytes;   /* ALL interned bytes (short + long): grows monotonically */
+    size_t lstr_bytes;  /* only the LONG strings: these are swept, so this is the part
+                         * that collectgarbage("count") may treat as live memory */                      /* bytes held by interned strings: they
                                             * are never reclaimed, so this belongs in
                                             * the live set a count reports. Without
                                             * it 8 MB of strings showed as 2 KB

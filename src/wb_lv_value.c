@@ -247,6 +247,7 @@ const char *wb_lv_intern(wb_lv *L, const char *bytes, size_t len) {
         memcpy(p, bytes, len);
         p[len] = 0;
         L->str_bytes += len + 1;
+        L->lstr_bytes += len + 1;
         wb_lv_lstr_register(L, p);
         return p;
     }
