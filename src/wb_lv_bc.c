@@ -47,9 +47,13 @@ typedef struct bcst {
 } bcst;
 
 static void bc_err(bcst *s) {
+    /* Only the FIRST refusal is the real cause: once ok is 0 every later expr
+     * reports itself, so the debug trace named whatever node was touched last
+     * (it blamed N_INT and N_TABLE for a failure three levels up). */
+    if (s->ok && getenv("WUA_BCDBG"))
+        fprintf(stderr, "BC: FIRST refusal node type %d (line %d) nextreg=%d nloc=%d ncode=%d depth=%d\n",
+                s->last_t, s->last_line, s->nextreg, s->nloc, s->p->ncode, s->depth);
     s->ok = 0;
-    if (getenv("WUA_BCDBG"))
-        fprintf(stderr, "BC: refused node type %d at line %d\n", s->last_t, s->last_line);
 }
 
 static int emit(bcst *s, int op, int a, int b, int c, int bx) {
@@ -635,7 +639,13 @@ static void stmt(bcst *s, ex *e) {
                 }
                 expr(s, vals[i], slot);
                 declare(s, e->names[i], slot);
-            } else emit(s, BC_LOADNIL, slot, 0, 0, 0);
+            } else {
+                /* `local a` with NO initialiser: the name still has to be
+                 * DECLARED, or every later use of it resolves as an upvalue or a
+                 * global and the whole chunk is refused (sort.lua:23). */
+                emit(s, BC_LOADNIL, slot, 0, 0, 0);
+                declare(s, e->names[i], slot);
+            }
         }
         return;
     }
@@ -775,7 +785,22 @@ static void stmt(bcst *s, ex *e) {
             emit(s, BC_RETVAR, base, e->nlist, 0, 0);
             return;
         }
-        if (is_multival(e->list[0])) { bc_err(s); return; }   /* return f(): all results */
+        if (is_multival(e->list[0])) {
+            /* `return f()` / `return o:m()`: every result of the call. The call
+             * keeps all of them at its base register and RETVAR appends that
+             * count (C == 2). */
+            if (e->list[0]->t == N_METHOD) { bc_err(s); return; }   /* self insertion: refuse, never miscompile */
+            int base = s->nextreg;
+            int fnr = newreg(s);
+            expr(s, e->list[0]->e1, fnr);
+            int n2a = 0;
+            for (int i = 0; i < e->list[0]->nlist; i++) { int ar = newreg(s); expr(s, e->list[0]->list[i], ar); n2a++; }
+            if (!s->ok) return;
+            emit(s, BC_CALLALL, fnr, n2a, 0, 0);
+            emit(s, BC_RETVAR, fnr, 0, 2, 0);
+            (void)base;
+            return;
+        }
         int r = expr(s, e->list[0], -1);
         emit(s, BC_RETURN, r, 0, 0, 0);
         return;
@@ -1348,7 +1373,7 @@ L_RETVAR: {
     int base = BC_A(I), nfixed = BC_B(I);
     /* C says whether the return list ENDS with `...`: only then do the frame's
      * varargs join the values (`return a, b` in a vararg function must not). */
-    int n2 = nfixed + (BC_C(I) ? va_n : 0);
+    int n2 = nfixed + (BC_C(I) == 1 ? va_n : (BC_C(I) == 2 ? last_n : 0));
     wb_lv_value tmp[BC_VARMAX + 8];
     for (int i = 0; i < n2 && i < BC_VARMAX + 8; i++) tmp[i] = R[base + i];
     ret = wb_lv_multi_value(L, tmp, n2 < BC_VARMAX + 8 ? n2 : BC_VARMAX + 8);

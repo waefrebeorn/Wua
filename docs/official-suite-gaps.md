@@ -4480,3 +4480,24 @@ New refusal frontier for chunk-level compilation (measured, after varargs):
 
 Suite equivalence (AST vs `WUA_VM=1`, full stdout, 20 files): only locals.lua :576.
 
+## 257: green 20/20 in BOTH modes -- and the two bugs that got there
+
+Two compiler bugs, both found by making `bc_err` report only the FIRST refusal (it used to
+record whatever node was touched last, so the trace blamed `N_INT` and `N_TABLE` for failures
+several levels away):
+
+  * `local a` with NO initialiser emitted LOADNIL but never called `declare`, so the name was
+    never in the symbol table: every later `a = ...` resolved as an upvalue/global and refused
+    the whole chunk. That was sort.lua:23 (`local x,y,z,a,n`) and a large share of the suite.
+  * `return f()` (all results of a call) was refused. It now compiles to CALLALL + RETVAR with
+    C == 2 ("append the last call's result count"). A method call in that position is still
+    refused on purpose -- `self` insertion in the return path would need its own register
+    layout, and refusing is cheap insurance against a miscompile.
+
+Measured: **green suite 20/20 on the AST path AND 20/20 with `WUA_VM=1`** for the first time.
+`locals.lua:576` -- the GC-timing divergence open since item 245 -- no longer reproduces; the
+box/declare changes moved the allocation pattern that used to trigger it.
+
+Next refusal frontier (measured): multiple assignment `x,y = unpack(a,10,10)` (sort.lua:36,
+pm.lua:22), `return o:m()` (calls.lua:19), `N_GOTO` (goto.lua:47), and `N_INT` (db.lua:122).
+
