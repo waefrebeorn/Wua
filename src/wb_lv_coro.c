@@ -46,6 +46,13 @@ typedef struct wb_lv_coro {
     /* interpreter state saved across a switch */
     int sp, curline, eval_depth, depth;
     int njmp, nframes, envtop;      /* catches and scopes live on this stack */
+    struct env **envst; int envcap; /* THIS coroutine's own scope stack: the VM keeps
+                                     * one shared L->envst, and two coroutines pushing
+                                     * into it overwrite each other's scopes -- so a
+                                     * close() from inside a coroutine unwound the
+                                     * OUTER one's environment and ran no handlers
+                                     * (measured: base=1 envtop=2 while the callee's
+                                     * scope sat at 1 under the caller's). */
     wb_lv_value *va; int nva;
     int has_err; int has_err_obj; wb_lv_value err_obj;
     int closing;                     /* close() is resuming this fiber to run
@@ -69,6 +76,20 @@ static void *main_fiber;
 #endif
 static wb_lv_coro *current;          /* the running coroutine, NULL for main */
 
+/* The MAIN thread has no wb_lv_coro, but it has its own scope stack too: switching
+ * into a coroutine replaces L->envst with the coroutine's array, so the main
+ * thread's must be put back on the way out or the VM keeps writing into a
+ * coroutine's stack (heap corruption measured on literals.lua). */
+static struct env **main_envst;
+static int main_envcap, main_envtop;
+static void main_env_save(wb_lv *L) {
+    main_envst = L->envst; main_envcap = L->envcap; main_envtop = L->envtop;
+}
+static void main_env_restore(wb_lv *L) {
+    if (!main_envst) return;
+    L->envst = main_envst; L->envcap = main_envcap; L->envtop = main_envtop;
+}
+
 /* Is v a coroutine handle that has no C-side coroutine behind it -- i.e. the
  * MAIN thread, which Lua models as a real thread object? */
 static int is_main_thread_value(wb_lv *L, wb_lv_value v) {
@@ -91,6 +112,7 @@ static void co_save(wb_lv_coro *co, wb_lv *L) {
     co->depth = L->depth;
     co->va = L->va; co->nva = L->nva;
     co->njmp = L->njmp; co->nframes = L->nframes; co->envtop = L->envtop;
+    co->envst = L->envst; co->envcap = L->envcap;
     co->has_err = L->has_err;
     co->has_err_obj = L->has_err_obj;
     co->err_obj = L->err_obj;
@@ -104,6 +126,7 @@ static void co_restore(wb_lv_coro *co, wb_lv *L) {
     L->depth = co->depth;
     L->va = co->va; L->nva = co->nva;
     L->njmp = co->njmp; L->nframes = co->nframes; L->envtop = co->envtop;
+    L->envst = co->envst; L->envcap = co->envcap;
     L->has_err = co->has_err;
     L->has_err_obj = co->has_err_obj;
     L->err_obj = co->err_obj;
@@ -219,6 +242,7 @@ static wb_lv_value cfn_resume(wb_lv *L, wb_lv_value *args, int n, void *ud) {
 
     wb_lv_coro *prev = current;          /* NULL when resuming from main */
     if (prev) { co_save(prev, L); prev->state = CO_NORMAL; }
+    else main_env_save(L);
     current = co;
     co_restore(co, L);
 
@@ -243,6 +267,7 @@ static wb_lv_value cfn_resume(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     memcpy(co->err, co_errmsg, sizeof co_errmsg);
     current = prev;
     if (prev) co_restore(prev, L);
+    else main_env_restore(L);
 
     if (co_err) {
         /* The error stays in the coroutine: coroutine.lua:184 closes a body
@@ -407,6 +432,7 @@ static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     co->state = CO_RUNNING;
     wb_lv_coro *prev = current;
     if (prev) { co_save(prev, L); prev->state = CO_NORMAL; }
+    else main_env_save(L);
     current = co;
     co_restore(co, L);
 
@@ -420,6 +446,7 @@ static wb_lv_value cfn_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     co_save(co, L);
     current = prev;
     if (prev) co_restore(prev, L);
+    else main_env_restore(L);
     co->state = CO_DEAD;
     if (L->has_close_err) {
         /* a __close that raised during the unwind is what close() reports */
@@ -476,6 +503,11 @@ static wb_lv_value cfn_wrap(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     if (n < 1) { wb_lv_error(L, "bad argument #1 to 'wrap' (function expected)"); return wb_lv_nil(); }
 #ifdef WB_LV_FIBERS
     wb_lv_coro *co = (wb_lv_coro *)calloc(1, sizeof *co);
+    if (co) {   /* its own scope stack, grown like the VM's own */
+        co->envcap = 32;
+        co->envst = (struct env **)calloc((size_t)co->envcap, sizeof(*co->envst));
+        co->envtop = 0;
+    }
     co->L = L; co->fn = args[0]; co->state = CO_SUSPENDED;
     co->handle_tab = wb_lv_table_new(L, 0, 2);
     co->handle_tab->is_thread = 1;      /* Lua sees type(co) == "thread" */
@@ -493,6 +525,11 @@ static wb_lv_value cfn_create(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     if (n < 1) { wb_lv_error(L, "bad argument #1 to 'create' (function expected)"); return wb_lv_nil(); }
 #ifdef WB_LV_FIBERS
     wb_lv_coro *co = (wb_lv_coro *)calloc(1, sizeof *co);
+    if (co) {   /* its own scope stack, grown like the VM's own */
+        co->envcap = 32;
+        co->envst = (struct env **)calloc((size_t)co->envcap, sizeof(*co->envst));
+        co->envtop = 0;
+    }
     co->L = L; co->fn = args[0]; co->state = CO_SUSPENDED;
     co->handle_tab = wb_lv_table_new(L, 0, 2);
     co->handle_tab->is_thread = 1;      /* Lua sees type(co) == "thread" */

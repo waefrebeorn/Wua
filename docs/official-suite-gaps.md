@@ -2831,3 +2831,28 @@ restores), not a counter and not a patch in close().
 
 Tooling: instrumentation reverted, tree clean, build ok.
 
+## 197: FIXED -- each coroutine gets its own scope stack (and main's is restored)
+
+L->envst was one stack shared by the main thread and every coroutine, so two coroutines
+pushing scopes overwrote each other's: a close() from inside a coroutine unwound the
+OUTER one's environment and ran no <close> handlers (item 196's trace: base=1 envtop=2).
+
+wb_lv_coro now owns `struct env **envst; int envcap`, saved and restored with the rest
+of the interpreter state, and the main thread's array is saved/restored by the two
+switch points that have no `prev` coroutine -- without that, returning to main left
+L->envst pointing into a coroutine's array and literals.lua died of heap corruption
+(0xC0000374), which is how the omission announced itself.
+
+Measured after the fix:
+
+    close(inner) from INSIDE another coroutine   ref: log "inner"   ours: log "inner"
+    close(inner) from the main thread            ref: log "inner"   ours: log "inner"
+    green 16/16 (literals, locals, events, strings, api, ... all pass)
+
+And files.lua moved :215 -> :222: the handle that used to be finalized while the code
+held it now survives to the read at :222, where the failure is an ordinary missing
+feature (reading a number) instead of the collector eating a live object.
+
+Still open: the close CASCADE nests 1 deep where PUC nests 99, so cstack.lua keeps its
+:108; coroutine.lua:218 and gc.lua:463 unchanged.
+
