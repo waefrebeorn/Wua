@@ -1110,6 +1110,15 @@ static void fire_line_hook(wb_lv *L, int line) {
 void wb_lv_fire_line_hook(wb_lv *L, int line) { fire_line_hook(L, line); }
 int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_lv_value **out) {
     *out = NULL;
+    /* A native closure is a C function with a GC identity: unwrap it here so the
+     * call takes the SAME C-frame path a bare C function always took. Anything
+     * else (skipping the frame, or a second implementation) changed __close
+     * semantics through coroutine.wrap and turned locals.lua red. */
+    if (fn.t == WB_LV_FUNCTION && fn.as.fn && fn.as.fn->nat) {
+        wb_lv_value cf;
+        cf.t = WB_LV_CFUNCTION; cf.as.cf.f = fn.as.fn->nat; cf.as.cf.ud = fn.as.fn->nat_ud;
+        fn = cf;
+    }
     /* debug.sethook(f, "c"): a CALL event for every function, Lua or C. It had no caller
      * at all, so "c" was silently a no-op; coroutine.lua:351 expects the call of the body
      * and of coroutine.yield (a C function) in its 6-event trace. */
@@ -1689,6 +1698,19 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
 static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs) {
     /* a closure compiled to bytecode runs on the register VM; everything else
      * runs on the AST, which is the oracle (docs/perf-research.md) */
+    if (fn->nat) {              /* a native closure reached without wb_lv_call_value */
+        wb_lv_value save_cf = L->cur_cf;
+        wb_lv_value r = fn->nat(L, args, nargs, fn->nat_ud);
+        L->cur_cf = save_cf;
+        if (L->has_err) return 0;
+        if (r.t == WB_LV_MULTI && r.as.multi) {
+            int n = r.as.multi->n;
+            for (int i = 0; i < n; i++) stk_push(L, r.as.multi->v[i]);
+            return n;
+        }
+        stk_push(L, r);
+        return 1;
+    }
     if (fn->bc) {
         /* the VM needs to know WHICH closure is running: upvalues live on it */
         wb_lv_func *save_self = L->cur_fn;
@@ -2881,7 +2903,9 @@ static void gcmark(gctx *g, wb_lv_value v) {
         strset_add(g, (char *)v.as.s);
     }
     else if (v.t == WB_LV_FUNCTION) {
-        if (v.as.fn) v.as.fn->gcgen = g->L->gc_epoch;   /* closures are not
+        if (v.as.fn) v.as.fn->gcgen = g->L->gc_epoch;
+        /* a native closure keeps its payload alive (a wrap's handle table) */
+        if (v.as.fn && v.as.fn->nat) gcmark(g, v.as.fn->nat_keep);   /* closures are not
                             * freed (arena), but a weak table must still be able
                             * to drop one that nothing else holds */
         if (v.as.fn && v.as.fn->defining) {

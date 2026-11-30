@@ -461,6 +461,12 @@ struct wb_lv_func {
     int nparams;               /* number of param names                      */
     const char **params;
     wb_lv_value *varargs; int nvarargs;
+    /* A NATIVE closure: `coroutine.wrap` returns one, so the collector can release
+     * it. A C function is an immediate value with no heap identity, and a weak
+     * table could never drop it (item 317); a closure has a gcgen, so it dies
+     * like any other function. `nat_keep` is what the closure must keep alive --
+     * for a wrap, the coroutine's handle table. */
+    wb_lv_cfn nat; void *nat_ud; wb_lv_value nat_keep;
 };
 
 wb_lv_value wb_lv_eval(wb_lv *L, ex *e, env *en);

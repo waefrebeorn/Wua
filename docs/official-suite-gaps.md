@@ -5797,3 +5797,29 @@ The honest fix is architectural: give C functions heap identity, or give `wb_lv_
 release -- the latter is a few lines in the struct plus handling in `wb_lv_call_lua`, `type()`,
 `getinfo` and the mark phase, and it also makes every function-valued weak cache behave like PUC.
 
+## 318: coroutine.wrap returns a NATIVE CLOSURE -- weak tables release it like PUC
+
+Item 317 named the cause: a C function is an immediate value with no GC identity, so a weak table
+could never drop one. The fix is in, and it is the one the note predicted.
+
+`wb_lv_func` gained `wb_lv_cfn nat; void *nat_ud; wb_lv_value nat_keep;`. `cfn_wrap` builds such a
+closure (nat = the old C entry point, nat_keep = the coroutine's handle table) and the mark phase
+marks `nat_keep` for any native closure it finds. `wb_lv_call_value` UNWRAPS the closure back into a
+C function value before dispatching, so the call takes exactly the C-frame path a bare C function
+always took.
+
+Measured, all three wrap states now collected like the reference, from item 316's table:
+
+    coroutine.wrap handle   ALIVE/ALIVE/ALIVE  ->  collected/collected/collected  (never/suspended/dead)
+    coroutine.lua:400-418   "C[1] is nil" false -> true, with f() 43 and f() 53 still correct
+    20,000 wraps            no leak either way (1 KB), and a live wrap still resumes 1,2,3 across
+                            two full collections
+
+The unwrap is the load-bearing detail. The first attempt dispatched the native closure from inside
+`call_lua_results_impl` with its own frame handling, and locals.lua went red on both paths: a
+`__close` handler reached through a wrap saw a different frame chain, so `assert(msg == nil)` fired.
+Routing through the C-function branch (`wb_lv_call_value`'s existing code) keeps the frame push, the
+`return` hook and the error bookkeeping identical to what a C function always did.
+
+Suite: 23/23 on both paths.
+

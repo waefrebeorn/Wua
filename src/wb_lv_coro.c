@@ -686,7 +686,19 @@ static wb_lv_value cfn_wrap(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     co->handle_tab = wb_lv_table_new(L, 0, 2);
     co->handle_tab->is_thread = 1;      /* Lua sees type(co) == "thread" */
     wb_lv_table_set(L, co->handle_tab, wb_lv_str("_co"), wb_lv_integer((int64_t)(intptr_t)co));
-    wb_lv_value cf; cf.t = WB_LV_CFUNCTION; cf.as.cf.f = cfn_wrap_call; cf.as.cf.ud = co;
+    /* A CLOSURE, not a bare C function: a C function is an immediate value, so a
+     * weak table could never release it and its `ud` was invisible to the
+     * collector (item 317). A closure has a gcgen, dies like any other function,
+     * and `nat_keep` roots the handle table for as long as it lives. */
+    wb_lv_func *nf = (wb_lv_func *)wb_lv_arena_alloc(L, sizeof *nf);
+    if (!nf) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
+    memset(nf, 0, sizeof *nf);
+    nf->nat = cfn_wrap_call;
+    nf->nat_ud = co;
+    nf->nat_keep.t = WB_LV_TABLE;
+    nf->nat_keep.as.tab = co->handle_tab;
+    nf->name = "wrap";
+    wb_lv_value cf; cf.t = WB_LV_FUNCTION; cf.as.fn = nf;
     return cf;
 #else
     wb_lv_error(L, "coroutines are not supported on this platform");
