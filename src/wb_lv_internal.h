@@ -468,6 +468,7 @@ struct wb_lv_func {
     int *updecl;               /* declaration id of each upvalue (upvalueid) */
     const void *chunkroot;     /* the AST pool of the chunk: cell identity    */
     env *defining;
+    int isvararg;              /* the proto has `...` (N_FUNC op)            */
     int nparams;               /* number of param names                      */
     const char **params;
     wb_lv_value *varargs; int nvarargs;

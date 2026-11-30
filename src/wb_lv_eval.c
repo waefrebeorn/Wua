@@ -1588,6 +1588,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
         if (!fn) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
         fn->defline = e->line;
         fn->endline = e->endline;
+        fn->isvararg = e->op;            /* the parser's "has ..." flag */
         fn->activelines = e->activelines; fn->nactivelines = e->nactivelines;
         if (!e->activelines) { fn->activelines = NULL; fn->nactivelines = 0; }
 
@@ -1944,7 +1945,10 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
         }
 
         /* varargs: everything past the named parameters */
-        int nva = (nargs > fn->nparams) ? nargs - fn->nparams : 0;
+        int nva = (nargs > fn->nparams) ? nargs - fn->nparams : 0;   /* see getlocal: a
+                                         * NON-vararg frame's extras are not varargs,
+                                         * but the count itself is load-bearing for
+                                         * calls/vararg/files -- gate the VIEW, not this */
         wb_lv_value *va = NULL;
         if (nva > 0) {
             va = WB_LV_ALLOCN(wb_lv_value, nva, L);

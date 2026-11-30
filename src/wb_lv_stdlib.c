@@ -2333,6 +2333,22 @@ static wb_lv_value d_getlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (n < 2) return wb_lv_nil();
     int64_t idx = wb_lv_tointeger(a[1], NULL);
     if (idx == 0) return wb_lv_multi_value(L, NULL, 0);      /* 0 = count of locals */
+    /* NEGATIVE indices address the frame's VARARGS: -1 is the first extra
+     * argument (db.lua:285 `local n, v = debug.getlocal(1, -i)` expects
+     * ("(vararg)", t[i])). L->va is the RUNNING frame's list, which is the one
+     * level 1 means. */
+    if (idx < 0) {
+        int64_t k = -idx;
+        if ((int)level != 1 || k > L->nva) return wb_lv_nil();
+        /* only a VARARG function has varargs -- `foo(10)` with `function foo()`
+         * must answer nil (db.lua:277-278), while the raw L->va slots still hold
+         * whatever the previous call left there. */
+        if (!L->cur_fn || !L->cur_fn->isvararg) return wb_lv_nil();
+        wb_lv_value out[2];
+        out[0] = wb_lv_str(wb_lv_intern(L, "(vararg)", 8));
+        out[1] = L->va[k - 1];
+        return wb_lv_multi_value(L, out, 2);
+    }
     /* d_getlocal is a C function and pushes no frame: level 1 is the top frame */
     /* Count LUA frames only: C functions do not push one, and the frame stack
      * holds both kinds, so `nframes - level` landed on a C row (or on nothing). */

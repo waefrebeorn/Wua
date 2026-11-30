@@ -7187,3 +7187,17 @@ Three more, each found by the file advancing:
 db.lua's first failure moves :222 -> :286 (negative indices in getlocal, i.e. varargs), so the whole
 active-lines block and the parameter-name block now pass. Suite 25/25 on both executors after each step.
 
+## 376: getlocal's negative index = varargs, and the failed attempt worth recording
+
+`debug.getlocal(1, -i)` addresses the frame's varargs: ("(vararg)", value), and nil past the last one
+(db.lua:285-288). Implemented off a NEW `fn->isvararg` (the parser's N_FUNC `op` flag had never been
+copied to the closure).
+
+FIRST ATTEMPT, MEASURED WRONG: I also gated the call path's `nva = nargs - nparams` on `isvararg`, to
+stop `foo(10)` leaving 10 visible as a vararg. That turned `vararg`, `calls` and `files` red on BOTH
+executors (22/25) -- the count is load-bearing elsewhere. Reverted; the gate now lives in getlocal's
+VIEW of the list (a non-vararg frame answers nil), which is where db.lua:278 actually asks. 25/25 again.
+
+db.lua: 286 -> 292, which wants setlocal on a negative index of an OUTER frame (level 2): frame
+descriptors do not expose each frame's vararg list, only the running frame's, so that is next.
+
