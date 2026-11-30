@@ -1104,34 +1104,76 @@ static int read_one(wb_lv *L, FILE *f, wb_lv_value spec, wb_lv_value *out) {
     const char *fmt = spec.as.s;
     if (fmt[0] == '*') fmt++;
     if (fmt[0] == 'n') {
+        /* Numeral read, grammar of luaO_str2num and the same stream discipline as
+         * lua54ref: leading spaces are skipped; only characters that can still be
+         * part of a numeral are consumed; whatever is consumed is NOT given back,
+         * so "-12.3-" leaves the '-' (never consumed) while "0.e" is consumed and
+         * then fails (it is not a numeral). A numeral longer than the buffer fails
+         * with the rest of it left in the stream (files.lua:230 reads 1004 digits,
+         * expects nil, then the zeros). */
         int c;
-        while ((c = fgetc(f)) != EOF && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) ;
+        while ((c = fgetc(f)) != EOF && (c == ' ' || c == '\t' || c == '\n' ||
+                                         c == '\r' || c == '\f' || c == '\v')) ;
         if (c == EOF) { *out = wb_lv_nil(); return 0; }
-        char nb[256]; int nc = 0;
+        char nb[200]; int nc = 0, toolong = 0, ishex = 0, seen = 0, ndig = 0;
+#define NB_PUT(ch) do { \
+        if (nc >= (int)sizeof nb - 1) { toolong = 1; } else nb[nc++] = (char)(ch); \
+    } while (0)
+        if (c == '+' || c == '-') { NB_PUT(c); c = fgetc(f); }
+        if (c == '0') {
+            int d = fgetc(f);
+            if (d == 'x' || d == 'X') {
+                NB_PUT(c); NB_PUT(d); ishex = 1; c = fgetc(f);
+            } else { ungetc(d, f); }
+        }
         for (;;) {
-            if (c == ',' || c == EOF) break;
-            if (strchr("0123456789abcdefABCDEFxXpP+.-", c) == NULL) { ungetc(c, f); break; }
-            if (nc < (int)sizeof nb - 1) nb[nc++] = (char)c;
-            c = fgetc(f);
+            if (toolong || c == EOF) break;
+            if (ishex ? ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                         (c >= 'A' && c <= 'F')) : (c >= '0' && c <= '9')) {
+                NB_PUT(c); ndig++; seen = 1; c = fgetc(f); continue;
+            }
+            if (c == '.') { NB_PUT(c); seen = 1; c = fgetc(f); continue; }
+            if ((!ishex && (c == 'e' || c == 'E') && ndig > 0) ||
+                (ishex && (c == 'p' || c == 'P') && ndig > 0)) {
+                int d;
+                NB_PUT(c);
+                d = fgetc(f);
+                if (d == '+' || d == '-') { NB_PUT(d); d = fgetc(f); }
+                while (d >= '0' && d <= '9') { NB_PUT(d); d = fgetc(f); }
+                if (d != EOF) ungetc(d, f);
+                break;
+            }
+            ungetc(c, f);
+            break;
         }
+#undef NB_PUT
         nb[nc] = 0;
-        if (nc == 0) { *out = wb_lv_nil(); return 0; }
-        int isfloat = 0;
-        for (int i = 0; i < nc; i++) {
-            if (nb[i] == '.') { isfloat = 1; break; }
-            if ((nb[i] == 'e' || nb[i] == 'E') && !(i > 1 && (nb[i-1] == 'x' || nb[i-1] == 'X'))) { isfloat = 1; break; }
-            if (nb[i] == 'p' || nb[i] == 'P') { isfloat = 1; break; }
+        if (toolong || nc == 0 || !seen) { *out = wb_lv_nil(); return 0; }
+        if (ishex && strspn(nb + (nc > 1 && (nb[0] == '+' || nb[0] == '-') ? 3 : 2),
+                            "0123456789abcdefABCDEF.") == 0) {
+            *out = wb_lv_nil(); return 0;            /* "0xX": not a numeral */
         }
-        if (!isfloat) {
+        {   /* the whole text must be the numeral -- prefix parsing is not enough */
             char *e2 = NULL;
             errno = 0;
-            long long v = strtoll(nb, &e2, 0);
-            if (e2 && *e2 == 0 && errno != ERANGE) { *out = wb_lv_integer((int64_t)v); return 1; }
-            unsigned long long u = strtoull(nb, &e2, 0);
-            if (e2 && *e2 == 0) { *out = wb_lv_integer((int64_t)u); return 1; }
+            if (!strpbrk(nb, ".pP") && !ishex) {
+                long long v = strtoll(nb, &e2, 10);
+                if (e2 && *e2 == 0 && errno != ERANGE) { *out = wb_lv_integer((int64_t)v); return 1; }
+            }
+            e2 = NULL;
+            if (!strpbrk(nb, ".pP")) {
+                long long v = strtoll(nb, &e2, 0);
+                if (e2 && *e2 == 0 && errno != ERANGE) { *out = wb_lv_integer((int64_t)v); return 1; }
+                e2 = NULL;
+                if (ishex) {
+                    unsigned long long u = strtoull(nb, &e2, 0);
+                    if (e2 && *e2 == 0) { *out = wb_lv_integer((int64_t)u); return 1; }
+                }
+            }
+            e2 = NULL;
+            double d = strtod(nb, &e2);
+            if (e2 && *e2 == 0) { *out = wb_lv_number(d); return 1; }
         }
-        { char *e2 = NULL; double d = strtod(nb, &e2);
-          if (e2 && e2 != nb) { *out = wb_lv_number(d); return 1; } }
         *out = wb_lv_nil(); return 0;
     }
     if (fmt[0] == 'a') {

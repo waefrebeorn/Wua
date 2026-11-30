@@ -2856,3 +2856,29 @@ feature (reading a number) instead of the collector eating a live object.
 Still open: the close CASCADE nests 1 deep where PUC nests 99, so cstack.lua keeps its
 :108; coroutine.lua:218 and gc.lua:463 unchanged.
 
+## 198: f:read("n") rewritten as a numeral scanner -- 12 shapes now identical to ref
+
+The old reader took any character in the numeral set into a buffer and leaned on
+strtoll/strtod, which got four things wrong at once. Replaced with a scanner that
+follows luaO_str2num's grammar and the stream discipline PUC actually has (nothing is
+pushed back; only characters that can still belong to a numeral are consumed).
+
+Measured identical to lua54ref for: -12.3 then "-", -0xffff then "+ ", .3 then "|",
+5.E-3 then "X", 234e+13 then "E", 0xDEADBEEFDEADBEEFx then "x\n" (integer, wrapped),
+0x1.13Ap+3e then "e", 0xABCp-3 = 343.5 and -0xABCp-3 = -343.5 (the exponent SIGN:
+an earlier version parsed p-3 as p3 and returned 21984), a 1004-digit numeral (nil,
+the zeros left in the stream for read("L")), and the five invalid sequences
+".e+ 0.e; --; 0xX;" (consume ".", "0.e", "-", "0x", "X" respectively).
+
+Traps found while getting there, all recorded in the code: 'e' is a hex DIGIT inside a
+hex numeral and only an exponent in a decimal one (without that, 0Xdeadbeef... was cut
+at its first 'e' and read back as 13); an exponent needs a digit before it (".e+" stops
+after the '.'); hex numerals wrap into the integer range while decimal ones become
+floats; and "0x" with no hex digit after it is not a numeral.
+
+green 16/16 after the change. files.lua now reaches its line-generator section; the
+reported failure is `files.lua:15`, which is the definition line of testerr, so the
+real failing assert is misattributed and has to be found by bisection, not by the
+message (our error line for an assert inside a nested function is the function's
+definition line -- a separate defect worth its own item).
+
