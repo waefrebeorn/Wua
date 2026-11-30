@@ -2597,3 +2597,17 @@ blindly. Statement-granular events stay.
 This is a genuine limit of an AST interpreter without a line table: emulating PUC's
 hook exactly needs a per-instruction line table, not more hooks in the evaluator.
 
+## 186: type() says "userdata" for a file handle, and io.write rejects nil
+
+type(io.stdin) answered "FILE*" -- the MESSAGE vocabulary leaking into type(), which
+should say "userdata" for both file handles and light userdata; only errors
+distinguish them. io.write also skipped a nil argument silently where PUC raises:
+
+    type(io.input())     ref userdata   was FILE*
+    type(io.stdin)       ref userdata   was FILE*
+    io.write(nil)        ref bad argument #1 to 'write' (string expected, got nil)
+                         was: silently written (nothing)
+
+Both verified against lua54ref. files.lua moved from :35 to :220, its previous
+deepest point -- the GC missed-root case there is the next real bug in that file.
+

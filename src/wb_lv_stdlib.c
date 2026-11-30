@@ -1335,9 +1335,9 @@ static wb_lv_value i_write(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         wb_lv_value v = a[i];
         if (v.t == WB_LV_STR) fwrite(v.as.s, 1, v.slen, out);
         else if (v.t == WB_LV_INT || v.t == WB_LV_NUM) fputs(wb_lv_tostring_intern(L, v), out);
-        else if (v.t != WB_LV_NIL)
-            /* io.write takes strings and numbers only; anything else is an
-             * argument error, not a silent skip (errors.lua:274) */
+        else
+            /* io.write takes strings and numbers only -- nil included: PUC raises
+             * "bad argument #N to 'write' (string expected, got nil)" */
             arg_type_err(L, i + 1, "write", "string", v);
     }
     /* io.write returns the file it wrote to, so `io.write(s):seek()` chains

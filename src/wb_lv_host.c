@@ -225,7 +225,10 @@ static wb_lv_value cfn_type(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     if (n < 1) { wb_lv_error(L, "bad argument #1 to 'type' (value expected)"); return wb_lv_nil(); }
     /* type() reports "userdata" for a light userdata too; only MESSAGES say
      * "light userdata" (luaT_typenames has the long name for errors). */
-    if (args[0].t == WB_LV_TABLE && args[0].as.tab && args[0].as.tab->is_lightud)
+    /* type() says "userdata" for a light userdata AND for a file handle; only
+     * MESSAGES distinguish them ("light userdata", "FILE*"). */
+    if (args[0].t == WB_LV_TABLE && args[0].as.tab &&
+        (args[0].as.tab->is_lightud || args[0].as.tab->is_userdata))
         return wb_lv_str(wb_lv_intern(L, "userdata", 8));
     return wb_lv_str(wb_lv_type_name_of(args[0]));
 }
