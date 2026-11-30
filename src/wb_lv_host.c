@@ -1273,7 +1273,12 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         fn->upname = chunkups; fn->nup = 1; fn->chunkroot = root;
     }
     fn->nparams = 0; fn->params = NULL;
-    if (n >= 4) fn->defining = wb_lv_env_for_value(L, args[3]);   /* _ENV may be any value */
+    /* loadfile(file [, mode [, env]]): the ENV is the THIRD argument, not the fourth
+     * as in load(). Ignoring it made files.lua:592's `loadfile(file, 't', t)` run with
+     * _ENV = _G, so `t.a = 15` wrote into the globals and `return _ENV` gave _G. */
+    /* `loadfile(file, 't', nil)` must give the chunk _ENV = nil (files.lua:596-597),
+     * so an explicit nil is honoured, not treated as "no env argument". */
+    if (n >= 3) fn->defining = wb_lv_env_for_value(L, args[2]);
     fn->src = chunkname;      /* the FILE's name: L->chunkname is restored above */
     wb_lv_value r; r.t = WB_LV_FUNCTION; r.as.fn = fn;
     return r;

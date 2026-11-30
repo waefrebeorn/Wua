@@ -6605,3 +6605,22 @@ Measured: the comment+binary file loads and its chunk returns 20; files.lua's fi
 
 Suite 24/24 on both paths.
 
+## 350: loadfile ignored its ENV argument; _ENV = nil still resolves to the env table
+
+`loadfile(file, mode, env)` is `load(chunk, name, mode, env)` with everything shifted one place, and
+loadfile simply had no env handling -- the chunk always ran with _G. files.lua:592-594 (a table env) now
+passes: the chunk's writes land in the table, its reads see the table, and `return _ENV` gives it back.
+An explicit nil is honoured too (the argument is no longer treated as absent).
+
+What is still wrong, measured on BOTH entry points:
+
+    load("return _ENV", nil, "t", nil)     Wua: table: 0x...      ref: nil
+    loadfile(file, 't', nil)               Wua: fails the == nil assert at files.lua:597
+
+The name `_ENV` resolves to the synthesised env TABLE instead of the value stored under it, so a chunk
+whose environment is nil cannot see nil. The sites are wb_lv_eval.c:258 (an env is a custom one only
+when `v.t == WB_LV_TABLE`), :287 and :1892-1902 (all fetch `_ENV` out of `c->t`). A nil environment
+needs the env to keep the raw value, not a table standing in for it.
+
+files.lua's first failure is now :597. Suite 24/24 on both paths.
+
