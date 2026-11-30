@@ -2467,9 +2467,43 @@ wb_lv_value wb_lv_exec_root(wb_lv *L, ex *root) {
 
 typedef struct {
     wb_lv *L; wb_lv_table **wk; int wn, wcap;
-    char **strs; int nstr, capstr;     /* long strings the mark reached: the
-                                        * sweep keeps the REST of the registry */
+    /* Long strings the mark reached, as an open-addressed pointer set: the sweep
+     * keeps the REST of the registry. A linear list here made every collection
+     * O(registry x mark) and constructs.lua went from seconds to 244 s -- the
+     * registry is large in any program that builds strings. */
+    char **strs; size_t nstr, capstr;
 } gctx;
+
+static size_t strset_hash(const char *p, size_t cap) {
+    size_t h = (size_t)(uintptr_t)p;
+    return (h >> 3) & (cap - 1);
+}
+static int strset_has(const gctx *g, const char *p) {
+    if (!g->capstr) return 0;
+    size_t i = strset_hash(p, g->capstr);
+    while (g->strs[i]) { if (g->strs[i] == p) return 1; i = (i + 1) & (g->capstr - 1); }
+    return 0;
+}
+static void strset_add(gctx *g, char *p) {
+    if (strset_has(g, p)) return;
+    if (g->nstr * 2 >= g->capstr) {           /* keep the load factor under 1/2 */
+        size_t nc = g->capstr ? g->capstr * 2 : 256;
+        char **ns = (char **)wb_lv_arena_alloc(g->L, nc * sizeof(char *));
+        if (!ns) return;
+        for (size_t k = 0; k < nc; k++) ns[k] = NULL;
+        for (size_t k = 0; k < g->capstr; k++) {
+            if (!g->strs[k]) continue;
+            size_t j = strset_hash(g->strs[k], nc);
+            while (ns[j]) j = (j + 1) & (nc - 1);
+            ns[j] = g->strs[k];
+        }
+        g->strs = ns; g->capstr = nc;
+    }
+    size_t i = strset_hash(p, g->capstr);
+    while (g->strs[i]) i = (i + 1) & (g->capstr - 1);
+    g->strs[i] = p;
+    g->nstr++;
+}
 
 static void gcadd(gctx *g, wb_lv_table *t) {
     if (!t || t->gcgen == g->L->gc_epoch) return;
@@ -2491,15 +2525,7 @@ static void gcmark(gctx *g, wb_lv_value v) {
          * the interning path (a chunk name, a host-supplied buffer), so a header
          * there is not ours to write. Record it in the mark set instead and let
          * the sweep compare. */
-        for (int i = 0; i < g->nstr; i++) if (g->strs[i] == v.as.s) return;
-        if (g->nstr >= g->capstr) {
-            int nc = g->capstr ? g->capstr * 2 : 64;
-            char **ns = (char **)wb_lv_arena_alloc(g->L, (size_t)nc * sizeof(char *));
-            if (!ns) return;
-            if (g->nstr) memcpy(ns, g->strs, (size_t)g->nstr * sizeof(char *));
-            g->strs = ns; g->capstr = nc;
-        }
-        g->strs[g->nstr++] = (char *)v.as.s;
+        strset_add(g, (char *)v.as.s);
     }
     else if (v.t == WB_LV_FUNCTION) {
         if (v.as.fn) v.as.fn->gcgen = g->L->gc_epoch;   /* closures are not
@@ -2512,6 +2538,15 @@ static void gcmark(gctx *g, wb_lv_value v) {
     } else if (v.t == WB_LV_MULTI) {
         for (int i = 0; v.as.multi && i < v.as.multi->n; i++) gcmark(g, v.as.multi->v[i]);
     }
+}
+
+/* The quantity the collector paces on: the same estimate count reports, i.e.
+ * reachable bytes plus everything allocated since the last collection. */
+size_t wb_lv_gc_pace_bytes(wb_lv *L) {
+    if (!L) return 0;
+    size_t since = (L->arena_used > L->gc_arena_at_collect)
+                 ? L->arena_used - L->gc_arena_at_collect : 0;
+    return L->gc_live_bytes + L->str_bytes + since;
 }
 
 size_t wb_lv_gc_count(wb_lv *L) {
@@ -2675,9 +2710,7 @@ void wb_lv_gc_collect(wb_lv *L) {
             if (!p) continue;
             lstrhdr *hd = WB_LV_LSTRHDR(p);
             if (hd->gen == L->gc_birth_epoch) { L->lstr[keep++] = p; continue; }  /* born since the last completed cycle */
-            int live = 0;
-            for (int k = 0; k < g.nstr; k++) if (g.strs[k] == p) { live = 1; break; }
-            if (live) { L->lstr[keep++] = p; }
+            if (strset_has(&g, p)) { L->lstr[keep++] = p; }
             else {
                 if (L->str_bytes >= hd->len + 1) L->str_bytes -= hd->len + 1;
                 else L->str_bytes = 0;
@@ -2765,6 +2798,13 @@ void wb_lv_gc_collect(wb_lv *L) {
  * the root set (globals + env stack + value stack + varargs) is complete. */
 void wb_lv_gc_maybe(wb_lv *L) {
     if (!L || L->gc_disabled || L->gc_running) return;
+    /* Pacing off the reported estimate (PUC's "collect when it doubles") was
+     * tried and REJECTED: it is right for gc.lua:465's scheduling but costs
+     * constructs.lua 228.6 s, because a program holding tens of thousands of
+     * live tables then allocates 'live' bytes between collections instead of a
+     * fixed amount -- the quadratic behaviour the comment below explains. The
+     * growth-based pacing stays and the scheduling divergence is recorded as
+     * divergent (item 217) rather than paid for with a 200x slowdown. */
     if (L->gc_threshold == 0) L->gc_threshold = 512 * 1024;
     if (L->arena_bytes < L->gc_threshold) return;
     wb_lv_gc_collect(L);
@@ -2780,7 +2820,6 @@ void wb_lv_gc_maybe(wb_lv *L) {
      * 8 ms, and 200k entries never finished. Collecting once per 'live' bytes
      * of allocation keeps the collector's share of the time roughly constant. */
     size_t live = L->gc_live_valid ? L->gc_live_bytes : 0;
-    size_t bonus = live;
-    L->gc_threshold = L->arena_bytes + 512 * 1024 + bonus;
+    L->gc_threshold = L->arena_bytes + 512 * 1024 + live;
 }
 

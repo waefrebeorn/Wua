@@ -444,5 +444,6 @@ void wb_lv_setmetatable(wb_lv *L, wb_lv_table *t, wb_lv_table *meta);
 void wb_lv_gc_collect(wb_lv *L);
 void wb_lv_gc_maybe(wb_lv *L);
 size_t wb_lv_gc_count(wb_lv *L);
+size_t wb_lv_gc_pace_bytes(wb_lv *L);
 
 #endif /* WB_LV_INTERNAL_H */

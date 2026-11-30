@@ -3394,3 +3394,21 @@ regression surface (gc.lua's "pace" loop). Recorded as divergent, not as parity.
 
 green 19/19 (gc6.lua included); gc.lua stops at :465.
 
+## 218: the long-string mark set must be a hash; pacing change measured and rejected
+
+Two measurements this stretch, both worth keeping:
+
+  * The mark set started as a linear pointer list, so every collection was
+    O(registry x marked) and constructs.lua went to **244 s**. It is now an open-addressed
+    pointer set (load factor 1/2, rehash into the arena): **121.7 s**, and the baseline
+    binary from before long strings existed (`wua_w230`) takes **122.4 s** on the same
+    file -- so the long-string work costs nothing measurable now.
+  * Pacing the collector off the reported estimate (PUC's "collect when it doubles") was
+    implemented, measured at **constructs.lua 228.6 s**, and REVERTED. A program holding
+    tens of thousands of live tables then allocates `live` bytes between collections,
+    which is quadratic in the live count -- the exact behaviour the growth-based pacing
+    was chosen to avoid. gc.lua:465 remains a recorded scheduling divergence (item 217)
+    rather than something paid for with a 200x slowdown.
+
+green 19/19 at 121.7 s for constructs.lua.
+
