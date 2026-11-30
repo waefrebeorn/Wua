@@ -86,3 +86,40 @@ before and after each step, and record the tally in docs/official-suite-gaps.md.
 Arena reclamation. Cells make it *easier* (a scope's cells are a known extent that can be
 freed at scope exit), but reclamation is a separate design with its own risks, and the
 two should not be attempted in the same change.
+
+
+## Correction after measuring (item 211 and 212)
+
+"Five binding sites" understated it. `push_local` has exactly ONE call site -- plain
+`local` statements. The parser never declares:
+
+  * function parameters,
+  * `local function f` names,
+  * for-loop control variables.
+
+Those are created at RUNTIME by env_set, by name, and never enter the scoped-local stack
+(`scname`/`scdecl`), so they have no declaration id at all. `local function f() f() end`
+works only because the call-time env has the name; the parser's idea of `f` is a global.
+
+So step 2b is not a five-site patch: the parser must first LEARN TO DECLARE every binding
+it currently leaves to the runtime, assigning ids in the same order the runtime creates
+them. Only then can cells be created at those sites with ids that match what the reader
+saw at parse time.
+
+Revised step 2:
+
+  2a. (done) NAME nodes carry the declaration id of a `local` they resolve to.
+  2b. Parser declares parameters, local-function names and for-control variables in the
+      scoped stack, with ids, and stores those ids on the function/for/statement nodes.
+      Nothing reads them yet. Gate: 18/18, plus WUA_DECLDUMP showing ids for
+      `local function f(a, b)` (f, a, b all numbered) and `for i = 1, 3` / `for k, v in ...`.
+  2c. Cells created at those five sites from those ids, still cross-checked against the
+      name-keyed table. Gate: WUA_CELLDBG reports ZERO disagreements on the green set --
+      this is the gate that failed twice (items 209, 211) and it is the only evidence
+      that the representation is right.
+  2d. Reads switch to the cell (unchanged behaviour, but now one pointer dereference
+      instead of a name hash); assignments next; closures capture cells after that.
+
+The lesson from both failed attempts is the same and it belongs in the plan: a
+representation is only correct when the cross-check is silent, and the cross-check has to
+exist before the switch, not after it.

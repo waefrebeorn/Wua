@@ -3240,3 +3240,17 @@ Experiment reverted (the tree is back at step 2a, green 18/18): creating cells a
 one of five sites yields a representation that is wrong for the other four, and item 209
 already showed what a wrong foundation costs.
 
+## 212: the parser never declares parameters, local functions or for variables
+
+`push_local` has one call site: plain `local`. Function parameters, `local function f`
+names and for-control variables are created at RUNTIME by env_set, by name, and never
+enter the parser's scoped-local stack -- so they have no declaration id, which is why the
+step-2b prototype found cells missing for `f`, `msg`, `p`, `files` and `x` (item 211).
+`local function f() f() end` works only because the call-time env holds the name; to the
+parser, `f` is a global.
+
+Consequence for the plan: step 2b is not five call sites, it is the parser learning to
+declare every binding it currently delegates to the runtime, in the same order the runtime
+creates them. The plan has been corrected with the revised order (2b parser-declares,
+2c cells + cross-check gate at zero disagreements, 2d switch reads).
+
