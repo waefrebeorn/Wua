@@ -572,3 +572,28 @@ fannkuchredux 9 0.93 s (PUC 0.10), nbody 0.13 s (PUC 0.06).
 Also measured and NOT the problem: SETTOP's register clear is only ~20% of a loop body's cost (removing
 it entirely: int add 0.091 -> 0.074 s), so the remaining gap is per-instruction work, not the GC window.
 
+## SHIPPED: SETTOP clears only what is dirty (loop bodies 23-28% faster)
+
+An empty `for` body compiled to MOVE + SETTOP + FORLOOP, and every SETTOP cleared the whole register
+window up to `p->maxregs` (24+ stores per statement in a normal function). The compiler now tracks a
+`dirty` high-water mark (highest register possibly written since the last SETTOP, updated in `emit()` and
+reset by each SETTOP) and every SETTOP emission carries that bound; L_SETTOP clears `[a, b)` instead of
+`[a, maxregs)`.
+
+Measured, 5M iterations:
+
+    empty loop   0.035 -> 0.029 s   (PUC 0.009)
+    assign only  0.057 -> 0.044 s   (PUC 0.014)
+    two adds     0.056 -> 0.041 s   (PUC 0.014)
+    while empty  0.104 -> 0.101 s   (PUC 0.021)
+    int add      0.061 -> 0.054 s   (PUC 0.015)
+    mul+add      0.089 -> 0.083 s   (PUC 0.022)
+    if branch    0.243 -> 0.231 s   (PUC 0.026)
+    tbl read     0.328 -> 0.322 s   (PUC 0.047)
+
+fannkuchredux 9: 0.93 -> 0.65 s. Suite 25/25 both executors.
+
+Also measured: the FORLOOP per-iteration hook check (`L->hook_mask & 4`) costs ~1.6 ns in an
+assignment loop and ~0 in an empty one, so it is not the empty-loop cost; the remaining 2.5x there is
+the MOVE that materialises the control variable even when the body never reads it.
+

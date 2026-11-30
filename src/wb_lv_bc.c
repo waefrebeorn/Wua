@@ -31,6 +31,10 @@ typedef struct bcst {
     int last_line;
     int nextreg;                       /* first free register              */
     int maxreg;
+    int dirty;                         /* highest register possibly dirty since
+                                        * the last SETTOP: SETTOP only has to
+                                        * clear up to here, which is what made an
+                                        * empty loop body cost 7 ns/iteration */
     bc_local loc[256];
     int nloc;
     int ncells;                        /* captured locals live in cells     */
@@ -73,8 +77,17 @@ static int emit(bcst *s, int op, int a, int b, int c, int bx) {
         if (p->ncode) memcpy(nn, p->code, (size_t)p->ncode * sizeof(bc_ins));
         p->code = nn; p->ccode = nc;
     }
+    if (op == BC_SETTOP) {
+        /* A SETTOP must only clear what this frame could have left dirty. Every
+         * emission site gets the bound here, so a body that wrote nothing clears
+         * nothing (an empty `for` body was 3 instructions/iteration). */
+        int hi = s->dirty > a ? s->dirty : a;
+        if (b == 0 || b < hi) b = hi;
+        s->dirty = a;
+    }
     p->code[p->ncode].ins = BC_MK(op, a, b, c);
     p->code[p->ncode].bx = bx;
+    if (s->nextreg > s->dirty) s->dirty = s->nextreg;
     p->code[p->ncode].ic = -1;
     p->code[p->ncode].line = s->last_line;
     return p->ncode++;
@@ -772,7 +785,11 @@ static void stmt_do(bcst *s, ex *e);
 static void stmt(bcst *s, ex *e) {
     if (!e || !s->ok) return;
     stmt_do(s, e);
-    if (s->ok && s->nextreg > 0) emit(s, BC_SETTOP, s->nextreg, 0, 0, 0);
+    if (s->ok && s->nextreg > 0) {
+        int hi = s->dirty > s->nextreg ? s->dirty : s->nextreg;
+        emit(s, BC_SETTOP, s->nextreg, hi, 0, 0);
+        s->dirty = s->nextreg;
+    }
 }
 
 static void stmt_do(bcst *s, ex *e) {
@@ -1755,7 +1772,8 @@ L_SETTOP: {
     /* end of a block: drop the dead temporaries so the collector can see that they
      * are unreachable (the whole register window is a root) */
     int a = BC_A(I);
-    int lim = p->maxregs > 256 ? 256 : p->maxregs;
+    int lim = BC_B(I) > 0 ? BC_B(I) : (p->maxregs > 256 ? 256 : p->maxregs);
+    if (lim > 256) lim = 256;
     for (int i = a; i < lim; i++) R[i] = wb_lv_nil();
     NEXT();
 }
