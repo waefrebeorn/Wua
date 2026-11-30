@@ -5357,3 +5357,21 @@ suite requires to PARSE -- fail, because parse_primary already charges one unit 
 then split).
 Suite: AST 21/21, `WUA_VM=1` 21/21.
 
+## 300: a call with 260 arguments is a compile-time failure
+
+errors.lua:661 loads `a = f(x,x,...)` with 260 arguments and expects a load-time message containing
+"too many registers". Wua compiled it and only failed at runtime with "attempt to call a nil value
+(global 'f')".
+
+Both call-argument sites now refuse more than 250 arguments with
+`function or expression needs too many registers`. Measured:
+
+    reference  [string "..."]:1: function or expression needs too many registers near 'x'
+    Wua        [string "..."]:1: function or expression needs too many registers near ')'
+
+The wording and the compile-time behaviour match; the anchored token differs (ours is the token where
+the list ENDED rather than the argument that overflowed) because the check runs after the list is
+parsed. The suite only searches for "too many registers", so this is a known, recorded difference,
+not parity.
+Suite: AST 21/21, `WUA_VM=1` 21/21.
+

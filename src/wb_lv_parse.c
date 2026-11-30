@@ -713,6 +713,10 @@ static ex *parse_prefix(parser *P) {
                 if (tok_is(P, ')')) { call->nlist = 0; call->list = NULL; wb_lv_next_tok(P); }
                 else {
                     int n = 0; call->list = parse_explist(P, &n); call->nlist = n;
+                    /* PUC's register budget: a call with more than ~250 arguments cannot
+                     * be compiled ("function or expression needs too many registers",
+                     * errors.lua:661 uses 260). */
+                    if (n > 250) perr_here(P, "function or expression needs too many registers");
                     if (!P->err) expect(P, ')', "')' expected");
                 }
             } else if (tok_is(P, '{')) {
@@ -734,6 +738,10 @@ static ex *parse_prefix(parser *P) {
                 if (tok_is(P, ')')) { call->nlist = 0; call->list = NULL; wb_lv_next_tok(P); }
                 else {
                     int n = 0; call->list = parse_explist(P, &n); call->nlist = n;
+                    /* PUC's register budget: a call with more than ~250 arguments cannot
+                     * be compiled ("function or expression needs too many registers",
+                     * errors.lua:661 uses 260). */
+                    if (n > 250) perr_here(P, "function or expression needs too many registers");
                     if (!P->err) expect(P, ')', "')' expected");
                 }
             } else if (tok_is(P, '{')) {
