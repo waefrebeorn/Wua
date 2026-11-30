@@ -6373,3 +6373,28 @@ Two honest caveats:
 
 Suite unaffected: 24/24 on both paths.
 
+## 340: getlocal now lists a caller's frame EXACTLY like the reference -- and files.lua still fails
+
+The ordering was the whole of item 339's gap. Open scopes the parent walk cannot reach are now inserted
+at the FRONT of the chain, which the reverse loop emits LAST, so the frame's own scopes come out first:
+
+    isolated replica, inside `for l in io.lines(f)`:
+        Wua  tfile;h;gettoclose;f;(for state);(for state);(for state);(for state)
+        ref  tfile;h;gettoclose;f;(for state);(for state);(for state);(for state)
+    same, loop inside a `do ... end` block: identical listings on both, 4th slot = "file"
+
+Character-for-character equal, and the slot files.lua:428-438 wants is a live file.
+
+files.lua STILL fails at :443, and the measured reason is different from what items 337-339 assumed: with
+a print inserted at :442 in a COPY of files.lua, the listing for level 1 (the chunk itself) is EMPTY:
+
+    ours: DBG 0 |                      <- debug.getlocal(1, k) returns nothing at :442
+    ref:  (never reaches :442 in the copy -- the copy fails earlier, so no comparison there)
+
+An empty listing for a frame that plainly has locals (`file`, `f`, `gettoclose`...) points at
+`L->fenvs[frameno]`: the walk returns 0 immediately when that is NULL, and in a chunk this deep it is
+either stale or never set. That is now the thing to instrument -- print `frameno`, `L->fenvs[frameno]`,
+`fe` and `L->envtop` at :442 for each level the helper asks about.
+
+Suite 24/24 both paths with the getlocal change in place.
+

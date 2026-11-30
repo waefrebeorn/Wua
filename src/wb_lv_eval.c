@@ -2993,6 +2993,24 @@ int wb_lv_debug_local(wb_lv *L, int frameno, int idx, const char **name,
         if (chunkframe || c->fnid == owner) chain[nc++] = c;
         if (c == fe) break;
     }
+    /* A closure's `parent` links lead to the scopes it was DEFINED in, so a query about a
+     * CALLER's frame from inside a callee cannot reach the caller's ACTIVE loop scopes:
+     * `debug.getlocal(2, i)` from a function called inside `for l in io.lines(f)` listed
+     * no "(for state)" slot, and files.lua:428-438 needs the 4th. Open scopes belonging
+     * to the same function are therefore added at the FRONT of the chain, which the
+     * reverse loop below emits LAST -- after the frame's own scopes, PUC's order. */
+    if (L->envst && L->envtop > 0) {
+        for (int i = 0; i < L->envtop && nc < 64; i++) {
+            env *c = L->envst[i];
+            if (!c || c->nord <= 0) continue;
+            if (!(chunkframe || c->fnid == owner)) continue;
+            int dup = 0;
+            for (int k = 0; k < nc; k++) if (chain[k] == c) { dup = 1; break; }
+            if (dup) continue;
+            memmove(&chain[1], &chain[0], (size_t)nc * sizeof(chain[0]));
+            chain[0] = c; nc++;
+        }
+    }
     if (nc == 0) { chain[0] = fe; nc = 1; }
     else {
         /* `fe` is the scope the frame's CALL created; the walk may not have reached it
@@ -3006,31 +3024,6 @@ int wb_lv_debug_local(wb_lv *L, int frameno, int idx, const char **name,
         if (!has && nc < 64) {
             memmove(&chain[1], &chain[0], (size_t)nc * sizeof(chain[0]));
             chain[0] = fe; nc++;
-        }
-    }
-    /* A closure's `parent` links lead to the scopes it was DEFINED in, so a query about
-     * a CALLER's frame from inside a callee cannot reach the caller's ACTIVE loop
-     * scopes: `debug.getlocal(2, i)` from a function called inside
-     * `for l in io.lines(f)` listed no "(for state)" slot, and files.lua:428-438 needs
-     * the 4th. The open-scope stack holds them. They go BEFORE `fe` in the array
-     * because the loop below emits from the END backwards, and the frame's own named
-     * locals must come out first (PUC: locals, then the loop's slots). */
-    if (L->envst && L->envtop > 0) {
-        env *out[64]; int no = 0;
-        for (int i = 0; i < L->envtop && no < 63; i++) {
-            env *c = L->envst[i];
-            if (!c || c->nord <= 0) continue;
-            if (!(chunkframe || c->fnid == owner)) continue;
-            if (c == fe) continue;
-            int dup = 0;
-            for (int k = 0; k < nc; k++) if (chain[k] == c) { dup = 1; break; }
-            for (int k = 0; k < no; k++) if (out[k] == c) { dup = 1; break; }
-            if (!dup) out[no++] = c;
-        }
-        if (no > 0) {
-            out[no++] = fe;                 /* emitted FIRST by the reverse loop below */
-            for (int k = 0; k < no; k++) chain[k] = out[k];
-            nc = no;
         }
     }
     int seen = 0;
