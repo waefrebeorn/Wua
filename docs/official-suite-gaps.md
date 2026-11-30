@@ -6156,3 +6156,32 @@ that allocates a 1-element table 400,000 times:
 About 1% on an allocation-heavy loop -- inside the noise of a single run, and worth re-measuring on a
 call-heavy benchmark before quoting a number.
 
+## 331: db.lua's first failure is the "large gaps in source" line trace (measured)
+
+db.lua dies in its own `test()` helper (db.lua:19-29, the `assert(l == line, "wrong trace!!")` at :25),
+first reached from db.lua:207 inside "testing line info/trace with large gaps in source". Reduced to one
+case (i = j = 1) and compared against the reference:
+
+    chunk: gsub([[
+         local b = {10}
+         a = b[1] X + Y b[1]
+         b = 4
+       ]], "[XY]", {X="\n", Y="\n"})
+
+    reference trace: 11,1,3,4,3,4,5,12
+    Wua trace:       11,1,2,5,6,12
+
+The first and last events agree (the outer `load(s)()` line and the `debug.sethook()` line). Inside the
+loaded chunk we attribute the `local b` statement to line 2 where the reference says 1, and the
+multi-line `a = b[1] + b[1]` statement to lines 5,6 where the reference reports 3,4 twice -- i.e. our
+line attribution over a statement whose source contains substituted newlines is off, and we emit one
+event where the reference emits two.
+
+Related, measured in the same probe: `debug.getinfo(load("a=1\nb=2\nc=3"))` reports
+`lastlinedefined` 3 where the reference reports 0 for a main chunk (a main chunk has no definition
+lines). Line COUNTING itself is right (3 lines for 3 statements), so this is attribution, not the lexer
+dropping or doubling newlines.
+
+files.lua's first failure is unchanged and already recorded: a `debug.getlocal` called from inside a
+`__close` handler.
+
