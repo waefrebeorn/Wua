@@ -1262,6 +1262,27 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
                  * sharing the original closure's scope made a dumped function
                  * still read a = 20 where calls.lua:403 expects nil. */
                 cp->defining = NULL;
+                /* Fresh NIL cells for every upvalue: the copy otherwise kept the
+                 * ORIGINAL closure's boxes, so a reloaded dump still read the
+                 * captured values (calls.lua:399 asserts x() == nil). */
+                if (cp->nup > 0) {
+                    int nu = cp->nup;
+                    cp->upbox = (wb_lv_value **)WB_LV_ALLOCN(wb_lv_value *, (size_t)nu, L);
+                    cp->upboxenv = (env **)WB_LV_ALLOCN(env *, (size_t)nu, L);
+                    cp->upboxidx = (int *)WB_LV_ALLOCN(int, (size_t)nu, L);
+                    cp->nupbox = cp->upbox ? nu : 0;
+                    for (int ui = 0; cp->upbox && ui < nu; ui++) {
+                        wb_lv_value *bx = (wb_lv_value *)WB_LV_ALLOCN(wb_lv_value, 1, L);
+                        if (!bx) { cp->nupbox = ui; break; }
+                        *bx = wb_lv_nil();
+                        if (cp->upname && cp->upname[ui] && !strcmp(cp->upname[ui], "_ENV")) {
+                            bx->t = WB_LV_TABLE; bx->as.tab = L->globals;
+                        }
+                        cp->upbox[ui] = bx;
+                        if (cp->upboxenv) cp->upboxenv[ui] = NULL;
+                        if (cp->upboxidx) cp->upboxidx[ui] = ui;
+                    }
+                }
         if (!memcmp(src, "\x1bWuaDumS", 8)) {     /* dumped with strip=true */
             cp->strip = 1; cp->src = NULL; cp->defline = 0; cp->endline = 0;
         }

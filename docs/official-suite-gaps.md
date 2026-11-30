@@ -4244,3 +4244,27 @@ Still open on calls.lua: after `load(string.dump(f), "", "b", nil)` the loaded c
 upvalues must be NIL except the first (_ENV); ours restores the captured values (x() == 20
 where PUC gives nil), which is what :399 asserts. That is the next concrete step.
 
+## 248: load() gives a reloaded dump NIL cells -- calls.lua :403 passes
+
+The undump path copied the original closure and nulled `defining`, but the closure's reads
+had moved to `fn->upbox` (item 240), so the copy still pointed at the ORIGINAL boxes and a
+reloaded function read the captured values (x() == 20 where :399 asserts nil).
+
+Fix: on load of a dump, allocate FRESH NIL cells for every upvalue, `_ENV` seeded with the
+globals table so the function can run at all; `upbox`/`upboxenv`/`upboxidx` are rebuilt from
+scratch instead of copied.
+
+Measured on calls.lua's own dump/undump block:
+
+    x()        nil      (was 20)
+    setup1     a  hi    setupvalue returns the NAME and the write lands
+    x()        hi
+    setup2     b  13
+    x('set')   nil      a 20  b 30   -- the ORIGINAL closure untouched
+
+calls.lua now fails later, at :415's "many upvalues" test: a chunk with 200 locals, where our
+engine reports `global 'a9'` -- the 9th of 200 locals never became an upvalue of the returned
+function, i.e. a scope/upvalue capacity limit below 200. That is the next concrete step.
+
+Green: AST 20/20, WUA_VM=1 19/20 (locals :576).
+
