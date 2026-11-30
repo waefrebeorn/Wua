@@ -509,6 +509,38 @@ static int expr(bcst *s, ex *e, int dest) {
          * as a temporary and overwrote the loop counter into an infinite loop. */
         int t0 = s->nextreg;
         if (dest >= 0 && dest >= t0) { bc_err(s); return 0; }
+        /* LEFT operand into the destination register when that is safe: it is what
+         * PUC does, so a temporary lands in the slot a debug.getlocal index names
+         * (db.lua:411) and `x = a + b` needs one temp instead of two.
+         * CONCAT is EXCLUDED on purpose: BC_CONCAT takes a RANGE of registers (B..C),
+         * so its operands must be contiguous and must not include the destination.
+         * With this branch it concatenated the wrong registers and `"'"..token.."'"`
+         * produced `'''` for every token (errors.lua:40). */
+        if (e->op != T_CONCAT && le_safe_inplace(e->e1) &&
+            !(e->e1 && e->e1->t == N_NAME && find_local(s, e->e1->name) >= 0)) {
+            int la = expr(s, e->e1, r);
+            int lb = (e->e2 && e->e2->t == N_NAME && find_local(s, e->e2->name) >= 0)
+                   ? find_local(s, e->e2->name) : expr(s, e->e2, -1);
+            int op2 = 0;
+            switch (e->op) {
+            case '+': op2 = BC_ADD; break;  case '-': op2 = BC_SUB; break;
+            case '*': op2 = BC_MUL; break;  case '/': op2 = BC_DIV; break;
+            case '%': op2 = BC_MOD; break;  case '^': op2 = BC_POW; break;
+            case T_IDIV: op2 = BC_IDIV; break;
+            case '&': op2 = BC_BAND; break; case '|': op2 = BC_BOR; break;
+            case '~': op2 = BC_BXOR; break; case T_SHL: op2 = BC_SHL; break;
+            case T_SHR: op2 = BC_SHR; break;
+            case T_EQ: op2 = BC_EQ; break;   case T_NE: op2 = BC_NE; break;
+            case '<': op2 = BC_LT; break;    case '>': op2 = BC_GT; break;
+            case T_LE: op2 = BC_LE; break;   case T_GE: op2 = BC_GE; break;
+            default: break;
+            }
+            if (op2) {
+                emit(s, op2, r, la, lb, 0);
+                s->nextreg = t0 + (dest >= 0 ? 0 : 1);
+                return r;
+            }
+        }
         int a = (e->e1 && e->e1->t == N_NAME && find_local(s, e->e1->name) >= 0)
               ? find_local(s, e->e1->name) : expr(s, e->e1, -1);
         int b = (e->e2 && e->e2->t == N_NAME && find_local(s, e->e2->name) >= 0)

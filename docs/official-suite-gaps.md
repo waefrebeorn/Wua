@@ -7480,3 +7480,26 @@ argument goes.
 
 Reverted the codegen change; kept the error-state clear. Suite 25/25 both executors.
 
+## 386: why dest propagation broke errors.lua -- BC_CONCAT takes a RANGE
+
+The regression was pinned by reproducing it in nine lines: a function with
+`if not string.find(token, "^<%a") and not string.find(token, "^char%(") then token = "'"..token.."'" end`
+returned `'` + `'` + `'` for EVERY token -- `'''` regardless of input. So `"' "..token.."'"` had lost its
+middle operand.
+
+Cause: `BC_CONCAT` is a RANGE operator (PUC's OP_CONCAT A B C concatenates R[B]..R[C]), so its operands must
+be CONTIGUOUS and must not include the destination. Compiling the left operand into the destination register
+(which is exactly what dest propagation does) broke that: the range started at the destination and swept
+registers that had nothing to do with the expression.
+
+Fix: dest propagation skips `T_CONCAT` and falls back to the old path, which allocates both operands in
+order so they stay contiguous.
+
+Now shippable, and it is what db.lua needs (our temporary lands in the slot PUC's index names):
+
+    suite 25/25 on BOTH executors, including errors.lua
+    benchmarks unchanged: binarytrees 12 0.34 s (PUC 0.30), spectralnorm 300 0.62 s,
+    fannkuchredux 9 0.58 s, nbody 0.12 s
+
+db.lua still stops at :411, which needs the frame's ACTIVE TOP (step 2) -- the numbering is right now.
+
