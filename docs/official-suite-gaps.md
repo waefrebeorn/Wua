@@ -6324,3 +6324,28 @@ Next: instrument the loc walk (`wb_lv_eval.c` around the `chain[]` collection) t
 considers with its `fnid`, its owner and its `nord`, for the level-2 query -- the env that gets dropped
 is the bug.
 
+## 338: NEGATIVE RESULT -- the scope-chain union for a caller's frame breaks getlocal entirely
+
+Attempted fix for item 337, and it failed in an instructive way. Two variants, both measured:
+
+  * replace the chain walk with a scan of `L->envst` (every open scope, filtered by `fnid`): the
+    level-2 query returned NO names at all (`names seen:` empty), where it previously returned the
+    frame's four named locals;
+  * keep the chain walk and APPEND open envs belonging to the same function that the walk missed:
+    still no names.
+
+So the last lines of that function are load-bearing in a way that punishes a union:
+
+    if (nc == 0) { chain[0] = fe; nc = 1; }
+    if (nc == 0 || chain[nc - 1] != fe) { nc = 1; chain[0] = fe; }
+
+Any chain whose LAST element is not the frame's first env is discarded down to that one env. Appending
+scopes puts a different env last, so everything before it is thrown away -- which is exactly the empty
+listing observed. A real fix has to place the caller's loop scopes BEFORE `fe` in the chain (or relax
+that truncation), and that ordering interacts with the outermost-first iteration below it
+(`for (int k = nc - 1; k >= 0; k--)`).
+
+Both variants were reverted; the tree is clean and the suite is 24/24 on both paths. This is the state
+the next attempt should start from: change the ORDER (insert the loop scopes in front of `fe`), not the
+selection.
+
