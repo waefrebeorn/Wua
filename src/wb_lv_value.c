@@ -305,6 +305,8 @@ static int num_canon(wb_lv_value k, int64_t *out) {
 static unsigned valhash(wb_lv_value k) {
     /* length-aware: an embedded-NUL key hashes its full bytes */
     if (k.t == WB_LV_STR) return k.slen ? strhash(k.as.s, k.slen) : 2166136261u;
+    if (k.t == WB_LV_INT)                   /* the common case, no canonicalisation */
+        return (unsigned)((unsigned long long)k.as.i * 2654435761u);
     if (k.t == WB_LV_INT || k.t == WB_LV_NUM) {
         int64_t ci;
         if (num_canon(k, &ci)) return (unsigned)((unsigned long long)ci * 2654435761u);
@@ -315,6 +317,7 @@ static unsigned valhash(wb_lv_value k) {
 }
 
 static int keyeq(wb_lv_value a, wb_lv_value b) {
+    if (a.t == WB_LV_INT && b.t == WB_LV_INT) return a.as.i == b.as.i;   /* common case */
     if ((a.t == WB_LV_INT || a.t == WB_LV_NUM) && (b.t == WB_LV_INT || b.t == WB_LV_NUM)) {
         int64_t x, y;
         int ax = num_canon(a, &x), by = num_canon(b, &y);
@@ -353,7 +356,7 @@ static int tgrow(wb_lv *L, wb_lv_table *t) {
 
 static wb_lv_kv *tfind(wb_lv_table *t, wb_lv_value k) {
     if (!t->cap) return NULL;
-    unsigned hi = valhash(k) % t->cap, j = hi;
+    unsigned hi = valhash(k) & (unsigned)(t->cap - 1), j = hi;   /* cap is a power of two */
     /* Bounded: a table whose slots are ALL used (a key inserted and deleted
      * 1000 times fills the array with tombstones) has no empty slot to stop the
      * probe, and the unbounded loop span forever. */
@@ -364,7 +367,7 @@ static wb_lv_kv *tfind(wb_lv_table *t, wb_lv_value k) {
          * deleting the key you are iterating over. Such a slot is never live:
          * its value is nil, so lookups return nil. */
         if ((!t->e[j].tomb || t->e[j].dead) && keyeq(t->e[j].k, k)) return &t->e[j];
-        j = (j + 1) % t->cap;
+        j = (j + 1) & (unsigned)(t->cap - 1);
     }
     return NULL;
 }
@@ -406,18 +409,18 @@ void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
         return;
     }
     if (v.t == WB_LV_NIL) return;              /* nil on an absent key is a no-op */
-    unsigned hi = valhash(k) % t->cap, j = hi;
+    unsigned hi = valhash(k) & (unsigned)(t->cap - 1), j = hi;
     /* Deleted keys stay as tombstones, so a table can be FULL of used-but-dead
      * slots while count is small -- and the probe below then spins forever
      * looking for a free slot. (1000 inserts each followed by a delete did
      * exactly that.) Scan at most cap slots, then rehash into a bigger table. */
     {
         size_t probes = 0;
-        while (t->e[j].used && probes++ < t->cap) j = (j + 1) % t->cap;
+        while (t->e[j].used && probes++ < t->cap) j = (j + 1) & (unsigned)(t->cap - 1);
         if (probes >= t->cap && t->e[j].used) {
             if (!tgrow(L, t)) { wb_lv_error(L, "not enough memory"); return; }
-            hi = valhash(k) % t->cap; j = hi;
-            while (t->e[j].used) j = (j + 1) % t->cap;
+            hi = valhash(k) & (unsigned)(t->cap - 1); j = hi;
+            while (t->e[j].used) j = (j + 1) & (unsigned)(t->cap - 1);
         }
     }
     t->e[j].k = k; t->e[j].v = v; t->e[j].used = 1; t->e[j].tomb = 0; t->e[j].dead = 0; t->count++;

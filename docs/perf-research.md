@@ -112,3 +112,23 @@ Against the original AST baseline (287x-453x on name/call shapes) the VM is now 
      constant operand), i.e. the immediate-operand forms from docs/lilypads.md are not in.
   3. `method` at 4.0x -- the object/self shuffle costs a register copy per call.
 
+## Table lookups: six divisions removed, and where the time actually goes (measured)
+
+VM benchmark (WUA_VM=1, 300k calls / 100k table ops, os.clock), ours vs lua54ref:
+
+    call empty()   0.067 us   (ref 0.010)      add3      0.067  (0.013)
+    t[i] = i       0.120 us   (ref 0.010)      t[i] read 0.070  (0.000)
+    overwrite      0.063 us   (ref 0.007)      bare loop 0.023  (0.003)
+
+`tfind`/`tgrow`/`wb_lv_table_set` all took `% t->cap` (a 32-bit division per probe). `cap` is always a
+power of two (tgrow doubles from 16), so all six sites are now `& (cap-1)`; `valhash`/`keyeq` also got an
+`WB_LV_INT` fast path that skips `num_canon`. Measured effect: t[i]=i 0.140 -> 0.120 us, overwrite
+0.067 -> 0.063, read unchanged at 0.070. Suite 25/25 both executors.
+
+CONCLUSION, so the next attempt does not repeat this: the hash is NOT the bottleneck. A read that is a
+single hash hit costs 0.070 us while the bare loop around it costs 0.023 -- i.e. ~50 ns is spent in the
+VM's dispatch and operand lifting for one instruction, not in the table. The same holds for the call gap
+(0.067 vs 0.010): call overhead is dispatch, not the frame itself. Anything that chases table or hash
+micro-costs further is wasted work; the win has to come from the dispatch loop (specialising the hot
+N_INDEX/N_ASSIGN/N_CALL paths, or a compact opcode stream instead of re-dispatching on AST node types).
+
