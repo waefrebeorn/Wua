@@ -4748,3 +4748,37 @@ nothing. It should either fire or refuse the chunk.
 
 Measured: AST 20/20, `WUA_VM=1` 19/20 (pm.lua:129 only).
 
+## 270: falling off the end of a function returns NO values
+
+`BC_RETURN 255` (the implicit end-of-body return) produced ONE nil. Lua returns **no** values, so
+`if c then return i, f() end` gained a phantom nil at the bottom of every recursion:
+`range(65,70)` handed back 7 values, `string.char(range(65,70))` then raised "bad argument #7".
+It now returns a zero-length MULTI. This single fix moved pm.lua from :129 to :141 and made
+`string.char(range(0,127)) == 256 bytes` true on the VM.
+
+## 271: OPEN -- a captured local's cell is not refreshed per call
+
+Minimal repro (`probes/zz_cell2.lua`):
+
+    local function mk(v)
+      local t = {v=v}
+      local function get() return t.v end
+      return get
+    end
+    local a = mk(1)
+    local b = mk(2)
+    print(a == b, a(), b())      -- AST: false 1 2     VM: false 1 1
+
+Bytecode for mk is `NEWTABLE; GETLOCAL; SETFIELDK; NEWCELL idx=0; CLOSURE bx=0; RETURN`, and
+`L_NEWCELL` does allocate a fresh box per execution (`wb_lv_arena_alloc` + `cells[idx] = cl`),
+`L_CLOSURE` stores `uv[u] = cells[idx]`. So the second call SHOULD hand its closure a new box.
+Both closures are distinct values (`a == b` is false) yet the second reads the first call's `t`,
+which points at the upvalue LOOKUP rather than the allocation: GETUPVAL resolves
+`L->cur_fn->upvals[bx]`, so the suspect is `L->cur_fn` being stale/overwritten on the fast
+VM->VM call path (a closure called through BC_CALLVAR while another closure is current).
+
+This is pm.lua's last blocker (its `strset` builds a fresh `res` table per call and the VM reuses
+the previous one: `strset('[A-Z]')` returned the previous call's string).
+
+Measured after 270: AST 20/20, `WUA_VM=1` 19/20 (pm.lua:141).
+

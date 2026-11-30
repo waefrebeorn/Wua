@@ -1491,7 +1491,14 @@ L_CALL: {
     R[a] = (got0 > 0 && out) ? out[0] : wb_lv_nil();
     NEXT();
 }
-L_RETURN: if (BC_A(I) == 255) { ret = wb_lv_nil(); goto L_RETURN_DONE; } ret = R[BC_A(I)]; goto L_RETURN_DONE;
+L_RETURN: if (BC_A(I) == 255) {
+        /* falling off the end of a function returns NO values, not one nil
+         * (`if c then return i, f() end` gained a phantom nil at the deepest level,
+         * so range(65,70) handed back 7 values instead of 6). */
+        ret = wb_lv_multi_value(L, NULL, 0);
+        goto L_RETURN_DONE;
+    }
+    ret = R[BC_A(I)]; goto L_RETURN_DONE;
 L_CLOSE: NEXT();
 L_SETTOP: NEXT();
 L_NEWTABLE: {
@@ -1635,6 +1642,8 @@ L_CALLVAR: {
     int a = BC_A(I), nfixed = BC_B(I);
     int nres3 = (BC_C(I) == 3) ? BC_BX(I) : 0;
     int n2 = nfixed + (BC_C(I) == 1 ? last_n : va_n);
+    if (getenv("WUA_BCDBG")) fprintf(stderr, "CV a=%d fixed=%d c=%d last_n=%d n2=%d R[a].t=%d\n",
+                                     a, nfixed, BC_C(I), last_n, n2, (int)R[a].t);
     if (nres3 > 0) {
         /* `local a, b = f(x, ...)`: several results AND a vararg tail */
         wb_lv_value *out = NULL;
