@@ -1334,7 +1334,13 @@ static wb_lv_value iter_lines_call(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 1 || a[0].t != WB_LV_TABLE) return wb_lv_nil();
     wb_lv_value fv = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("f"));
-    if (fv.t != WB_LV_INT) return wb_lv_nil();
+    if (fv.t != WB_LV_INT) {
+        /* An exhausted io.lines iterator has closed its file; calling it again is
+         * not "no more lines" but an error -- files.lua:254 checks exactly this. */
+        if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("closed")).t != WB_LV_NIL)
+            wb_lv_error(L, "file is already closed");
+        return wb_lv_nil();
+    }
     FILE *f = (FILE *)(intptr_t)fv.as.i;
     if (!f) return wb_lv_nil();
     /* A LINE of any length: fgets with a fixed buffer returned 4095-byte
@@ -1351,6 +1357,7 @@ static wb_lv_value iter_lines_call(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         free(buf);
         if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t == WB_LV_NIL) { if (filereg_take(L, f)) fclose(f); }
         wb_lv_table_set(L, a[0].as.tab, wb_lv_str("f"), wb_lv_nil());
+        wb_lv_table_set(L, a[0].as.tab, wb_lv_str("closed"), wb_lv_bool(1));
         return wb_lv_nil();
     }
     if (l && buf[l-1] == '\r') l--;              /* text-mode line ending */
@@ -1374,9 +1381,18 @@ static wb_lv_table *line_methods(wb_lv *L) {
 
 static wb_lv_value i_lines(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    FILE *f = stdin;
+    FILE *f = NULL;
     int is_std = 1;
-    if (n >= 1 && a[0].t == WB_LV_STR) {
+    if (n < 1 || a[0].t == WB_LV_NIL) {
+        /* io.lines() with no name reads the CURRENT DEFAULT INPUT, not stdin:
+         * files.lua:277 does io.input(file) then counts 6 lines from io.lines(). */
+        wb_lv_value h = wb_lv_get_global(L, "__wua_stdin");
+        if (h.t == WB_LV_TABLE) {
+            wb_lv_value fv = wb_lv_table_get(L, h.as.tab, wb_lv_str("f"));
+            if (fv.t == WB_LV_INT && fv.as.i) f = (FILE *)(intptr_t)fv.as.i;
+        }
+        if (!f) f = stdin;
+    } else if (n >= 1 && a[0].t == WB_LV_STR) {
         f = fopen(a[0].as.s, "r");
         if (f) filereg_add(L, f);
         if (!f) { wb_lv_error(L, "cannot open file"); return wb_lv_nil(); }
@@ -1482,6 +1498,10 @@ static wb_lv_value f_lines(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         return wb_lv_nil();
     }
     wb_lv_value fv = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("f"));
+    if (fv.t != WB_LV_INT || fv.as.i == 0) {
+        wb_lv_error(L, "attempt to use a closed file");   /* files.lua:271 */
+        return wb_lv_nil();
+    }
     wb_lv_table *t = wb_lv_table_new(L, 0, 4);
     wb_lv_table_set(L, t, wb_lv_str("f"), fv);
     wb_lv_table_set(L, t, wb_lv_str("__std"), wb_lv_bool(1));   /* shared, never closed */

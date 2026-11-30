@@ -2882,3 +2882,34 @@ real failing assert is misattributed and has to be found by bisection, not by th
 message (our error line for an assert inside a nested function is the function's
 definition line -- a separate defect worth its own item).
 
+## 199: assert line attribution, exhausted iterators, io.lines() -- files.lua :22 -> :289
+
+Three distinct defects, all measured against lua54ref:
+
+1. LINE ATTRIBUTION (the one that hid the others). `wb_lv_call_lua_results`
+   deliberately did not restore the caller's curline on return. So a C function called
+   right after a Lua call -- `assert(testerr(...))` -- reported the line where testerr
+   is DEFINED. Measured before/after:
+
+       before:  attr.lua:2: assertion failed!      (testerr's `local function` line)
+       after:   attr.lua:7: assertion failed!      (the assert line, == lua54ref)
+
+   files.lua's failures had all been reported as `files.lua:15` for this reason; the
+   fix made :222, :236, :254, :279 readable one after another. No green-file
+   regressions (18/18, events/tracegc/gengc included).
+
+2. EXHAUSTED io.lines ITERATOR. Calling it after it closed its file returned nil;
+   PUC raises "file is already closed" (files.lua:254-255). The iterator table now
+   carries a `closed` mark set at EOF. Also `f:lines()` on a closed handle now raises
+   "attempt to use a closed file" instead of handing back a dead iterator.
+
+3. io.lines() WITH NO NAME read stdin; it must read the CURRENT DEFAULT INPUT
+   (files.lua:277: io.input(file) then count 6 lines). Measured: 3/3 on a 3-line file,
+   identical to ref.
+
+files.lua now stops at :289: `io.lines(file, table.unpack(t))` with 250 formats must
+return 250 values from ONE iteration, i.e. the iterator has to honour read formats
+rather than always reading lines. That is the next step, and it is a feature, not a
+bug hunt: the format list has to be stored on the iterator and driven through the same
+reader `f:read` uses.
+

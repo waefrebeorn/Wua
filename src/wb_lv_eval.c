@@ -1476,6 +1476,12 @@ int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int narg
     L->cur_fn = save;
     L->chunkname = save_chunk;
     L->hook_lastline = save_ll;
+    /* The caller's line comes back with the caller's frame: a C function called
+     * right after a Lua call must report the CALLER's line, and leaving the
+     * callee's defline in place is what made `assert(testerr(...))` report the
+     * line where testerr is DEFINED instead of the assert line (files.lua's
+     * failures were attributed to line 15, testerr's own `local function`). */
+    L->curline = save_line;
     /* curline is NOT restored: the line hook compares against it, and putting
      * the caller's line back makes its next statement fire a duplicate event */
     (void)save_line;
