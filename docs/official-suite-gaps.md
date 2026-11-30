@@ -4268,3 +4268,23 @@ function, i.e. a scope/upvalue capacity limit below 200. That is the next concre
 
 Green: AST 20/20, WUA_VM=1 19/20 (locals :576).
 
+## 249: the 200-upvalue test exposed a BOX MIXUP in a loop body (repro shrinking)
+
+calls.lua's many-upvalues test fails as `global 'a9'`, but the standalone generator that
+mirrors it fails differently and earlier:
+
+    for k=1,8 do local nup = sizes[k] ... prog[#prog+1]=... end
+    -> zz_many2.lua:4: attempt to index a number value (upvalue 'sizes')
+
+Two things are wrong at once there: `prog` is not a table on the second pass, and the error
+blames `sizes` for it -- so the NAME -> box mapping returned another declaration's box. The
+smaller shapes are all correct (a table local read inside a numeric for, with and without a
+closure capturing it, three variants, byte-identical to PUC), so the trigger needs the body's
+declaration pattern (`local prog={}` plus several `local x` statements, second iteration).
+
+Narrowed repro is the next step: strip zz_many2 until the first divergence, then read the
+cellmap for that env. Not a capacity limit (item 248's guess) -- the chunk never even reaches
+200 locals in the failing run.
+
+State: tree at 8c1882c, green AST 20/20, WUA_VM=1 19/20.
+
