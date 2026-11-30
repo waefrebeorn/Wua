@@ -3159,3 +3159,25 @@ means a regression there costs two minutes to notice, and any timing-sensitive t
 turn into a timeout rather than a failure. Parity work should treat speed as a
 first-class blocker for the remaining files, not as polish.
 
+## 209: cells cannot be keyed by NAME -- one scope may declare the same local twice
+
+Step 1 of docs/plan-variable-cells.md was written and measured: cells created in parallel
+with the name-keyed table on every env_set, with a cross-check on every read. The check
+earned its keep immediately, on math.lua:
+
+    CELLDBG 'x' cell(k=3) table(k=3)      -- same kind, different value
+
+`local x = 1; local x = 2` is legal in ONE block. The scope's table has one 'x' (the
+second declaration won), while a name-keyed cell array has one cell too -- and it holds
+the first declaration's value. Both representations are "right" for their own question
+and neither can be reconciled by name.
+
+That kills the obvious design (one cell per name per scope) before it costs anything:
+cells must be keyed by DECLARATION, and `env` already carries exactly that --
+`decls` maps name to a declaration id for the upvalue work. The parser already assigns
+those ids; step 2 should emit `(depth, decl-id)` and index cells by decl-id, not name.
+
+Step 1's plumbing was reverted rather than left in: it allocated a cell per name and
+could not be validated, so it would have been a wrong foundation for step 3. The plan and
+this constraint stay.
+
