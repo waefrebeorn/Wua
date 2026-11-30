@@ -1393,6 +1393,12 @@ static void note_decl(wb_lv *L, env *en, const char *nm, int decl) {
     wb_lv_table_set(L, en->decls, wb_lv_str(nm), wb_lv_integer(decl));
 }
 static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
+    /* Line events are per LINE OF CODE, not per statement: PUC fires one when
+     * execution reaches an instruction attributed to a new line, so a statement whose
+     * expression continues on later lines reports those lines too, and a table
+     * constructor reports each element's line (measured: `b={\n 1,\n 2}` gives
+     * 2,3,4,5 there and 2,5 here before this). Each node already carries its line. */
+    if ((L->hook_mask & 4) && e && e->line > 0 && !L->in_hook) fire_line_hook(L, e->line);
     if (!e) return wb_lv_nil();
     switch (e->t) {
     case N_CALL: case N_METHOD: {

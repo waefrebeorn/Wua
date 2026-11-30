@@ -6208,3 +6208,21 @@ instead of only at statement boundaries (wb_lv_eval.c's statement-level `fire_li
 is the change db.lua's `test()` compares against, and it is wide enough to need the full 24-file suite
 as the gate.
 
+## 333: line events are per LINE OF CODE now -- all three traces match, db.lua advances 207 -> 134
+
+Item 332 identified the gap: we fired the line hook once per statement, at its start line. `eval_impl`
+now fires it when an expression node begins on a line that has not been reported yet (every AST node
+carries `ex->line`, so this is one condition at the one place all expressions enter).
+
+Measured, the same three chunks as item 332:
+
+    "a=1\nb=2\nc=3\nd=4"        ours 5,1,2,3,4,6   reference 5,1,2,3,4,6   identical (unchanged)
+    "a=1\nb=2+\n  3\nc=4"        ours 5,1,2,3,4,6   reference 5,1,2,3,4,6   now identical
+    "a=1\nb={\n 1,\n 2}\nc=4"    ours 5,1,2,3,4,5,6 reference 5,1,2,3,4,5,6 now identical
+
+db.lua's failure moves from line 207 ("testing line info/trace with large gaps in source") to line 134,
+i.e. that whole block passes now. Nothing else moved: the green set stays **24/24 on both paths**,
+including coroutine.lua, whose 6-event trace assertion is exactly this machinery.
+
+Next db.lua site: line 134.
+
