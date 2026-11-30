@@ -6422,3 +6422,34 @@ So the remaining question is precise: what sets `L->cframes[0]` for a main chunk
 files.lua drives its tests through the T library, i.e. through pcall'd calls, which is the only
 structural difference from the replicas.
 
+## 342: at files.lua:442 the stack holds TWO C frames and no Lua chunk frame
+
+`WUA_TRACE` + `WUA_GLDBG` on the run that raises the assert:
+
+    GL level=2 nframes=2 frameno=-1 fenv=(nil)      <- the query that fails at :442
+
+and the frame dump earlier in the same run shows the stack shape a healthy chunk has:
+
+    ERRV [non-existent-file: ...] at @files.lua:11
+      [4] C ?:0
+      [3] C pcall:11
+      [2] Lua files.lua:11
+      [1] C dofile:2
+      [0] Lua =chunk:2
+
+So a Lua chunk frame DOES exist at the start of the file, and by :442 the two live frames are both C
+(`frameno=-1` at level 1 and 2). Nothing named `files.lua` is on the stack any more: the chunk's frame
+was dropped and later C calls pushed onto the emptied stack.
+
+Reproduction attempt that FAILED to reproduce (recorded so nobody repeats it): a plain chunk that catches
+an error with pcall/xpcall and then counts `debug.getlocal(1, i)` keeps its frame --
+
+    Wua: 2 names before and after pcall(error)/xpcall   ref: 6 names before and after
+
+so it is not the pcall restore by itself. What is left is the io/T-library combination in files.lua
+(`T` drives tests through pcall'd calls, and the block at 425 sits inside one of them).
+
+Next instrumented step: print `L->nframes`, `L->cframes[]`, `L->fnames[]` at each `dofile`/`pcall` return
+inside the copy of files.lua, and diff against the section boundaries the file itself prints -- the
+first place the `files.lua` Lua frame disappears is the bug.
+
