@@ -58,6 +58,11 @@ typedef struct wb_lv_coro {
                                      * scope sat at 1 under the caller's). */
     wb_lv_value *va; int nva;
     int has_err; int has_err_obj; wb_lv_value err_obj;
+    /* debug.sethook(thread, ...): hooks are per THREAD in Lua. They live in L while
+     * a fiber runs, so they must be saved and restored with the rest of the
+     * interpreter state -- leaving them global made sethook on a suspended
+     * coroutine fire nothing (coroutine.lua:339-356 expects 6 events). */
+    wb_lv_value hook_fn; int hook_mask; int hook_lastline;
     int closing;                     /* close() is resuming this fiber to run
                                       * its to-be-closed variables            */
     char err[4096];      /* one per coroutine: big enough for a de-prefixed chain, small
@@ -110,6 +115,17 @@ static int is_main_thread_value(wb_lv *L, wb_lv_value v) {
     return h.t != WB_LV_INT;
 }
 
+static wb_lv_coro *co_from_value(wb_lv *L, wb_lv_value v);   /* fwd */
+
+int wb_lv_co_sethook(wb_lv *L, wb_lv_value thread, wb_lv_value fn, int mask) {
+    wb_lv_coro *co = co_from_value(L, thread);
+    if (!co) return 0;
+    co->hook_fn = fn;
+    co->hook_mask = mask;
+    co->hook_lastline = -1;          /* its first line is an event, not a repeat */
+    return 1;
+}
+
 static wb_lv_coro *co_from_value(wb_lv *L, wb_lv_value v) {
     if (v.t != WB_LV_TABLE) return NULL;
     wb_lv_value h = wb_lv_table_get(L, v.as.tab, wb_lv_str("_co"));
@@ -145,6 +161,8 @@ static void co_save(wb_lv_coro *co, wb_lv *L) {
      * 4 KB coroutine buffer overflowed on the copy back (SIGSEGV in co_restore). */
     copy_err_tail(co->err, sizeof co->err, L->err);
     co->cur_fn = L->cur_fn;
+    co->hook_fn = L->hook_fn; co->hook_mask = L->hook_mask;
+    co->hook_lastline = L->hook_lastline;
 }
 
 static void co_restore(wb_lv_coro *co, wb_lv *L) {
@@ -161,6 +179,8 @@ static void co_restore(wb_lv_coro *co, wb_lv *L) {
     L->err_obj = co->err_obj;
     copy_err_tail(L->err, sizeof L->err, co->err);
     L->cur_fn = co->cur_fn;
+    L->hook_fn = co->hook_fn; L->hook_mask = co->hook_mask;
+    L->hook_lastline = co->hook_lastline;
 }
 
 /* the fiber entry: run the body, then hand control back for good */

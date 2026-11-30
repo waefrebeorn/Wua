@@ -5711,3 +5711,26 @@ Two more segments isolated and measured as failing in the same file (both paths)
 line-number block at 358-380, and the weak-table "access to locals of collected coroutines" block at
 400-418. The 5^4 yield loop (383-397) passes on both.
 
+## 314: debug.sethook(thread, ...) now installs a PER-THREAD hook (0 events -> 12)
+
+Lua's hooks belong to the thread, but `hook_fn`/`hook_mask` lived on `L`, so `sethook(co, ...)` on a
+suspended coroutine stored a hook that nothing ever consulted: coroutine.lua:349 produced 0 events
+where the reference produces 6.
+
+The coroutine now carries `hook_fn`, `hook_mask` and `hook_lastline`, `co_save`/`co_restore` move them
+with the rest of the interpreter state (same mechanism as `cur_fn`), and `d_sethook` routes
+`(thread, fn, mask)` to the coroutine through `wb_lv_co_sethook`. Measured: 0 events -> 12.
+
+The remaining difference is event COMPOSITION, measured side by side:
+
+    reference  n=6   call,line,call,return,line,return
+    Wua        n=12  line,return,line,return,line,line,return,return,line,return,line,line
+
+`call` events are never fired at all: `fire_hook(L, 1, ...)` exists but has no caller, so
+`debug.sethook(f, "c")` is silently a no-op on both paths. The reference's second `call` is
+`coroutine.yield` (a C function) and its first is the body entry, so call events need to be raised at
+both the C-call site in `wb_lv_call_value` and the Lua-function entry in each executor. The extra
+`return`/`line` events in the Wua trace are the same missing symmetry seen from the other side.
+
+Suite unaffected: 23/23 on both paths.
+

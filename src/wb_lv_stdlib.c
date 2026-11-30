@@ -2180,6 +2180,21 @@ static wb_lv_value d_setlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 }
 static wb_lv_value d_sethook(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
+    /* debug.sethook(thread, fn, mask): hooks belong to the THREAD, so the hook in
+     * the second argument and the mask in the third go to that coroutine. */
+    if (n >= 1 && a[0].t == WB_LV_TABLE && a[0].as.tab && a[0].as.tab->is_thread) {
+        wb_lv_value fn = (n >= 2) ? a[1] : wb_lv_nil();
+        int mask = 0;
+        if (n >= 3 && a[2].t == WB_LV_STR && a[2].as.s) {
+            const char *m = a[2].as.s;
+            if (strchr(m, 'c')) mask |= 1;
+            if (strchr(m, 'r')) mask |= 2;
+            if (strchr(m, 'l')) mask |= 4;
+        }
+        if (fn.t != WB_LV_FUNCTION && fn.t != WB_LV_CFUNCTION && fn.t != WB_LV_NIL) fn = wb_lv_nil();
+        wb_lv_co_sethook(L, a[0], fn, mask);
+        return wb_lv_nil();
+    }
     L->hook_mask = 0;
     /* the line the hook is installed on has already been reported: without
      * this the caller's own line is the first event and every expected trace

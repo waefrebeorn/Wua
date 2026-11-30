@@ -526,3 +526,7 @@ size_t wb_lv_gc_pace_bytes(wb_lv *L);
  * onto an env's close list, or run everything pending on it. */
 void wb_lv_close_push(wb_lv *L, env *e, wb_lv_value v);
 void wb_lv_close_run(wb_lv *L, env *e, int has_err, wb_lv_value errv);
+
+/* debug.sethook(thread, fn, mask): install on a suspended coroutine. 0 when the
+ * value is not a thread. */
+int wb_lv_co_sethook(wb_lv *L, wb_lv_value thread, wb_lv_value fn, int mask);
