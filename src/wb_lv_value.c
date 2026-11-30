@@ -381,7 +381,8 @@ void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
     if (L->prof_on) L->prof.ts++;
     t->ver++;                        /* any write invalidates inline caches */ if (k.t == WB_LV_NIL) { wb_lv_error(L, "table index is nil (line %d)", L->curline); return; }
     if (k.t == WB_LV_NUM && isnan(k.as.n)) { wb_lv_error(L, "table index is NaN (line %d)", L->curline); return; }
-    if (t->count * 2 >= t->cap && !tgrow(L, t)) {
+    /* 3/4 load, not 1/2: a table of n dense integer keys allocated 4x the slots it needed */
+    if (t->count * 4 >= t->cap * 3 && !tgrow(L, t)) {
         wb_lv_error(L, "not enough memory");
         return;
     }

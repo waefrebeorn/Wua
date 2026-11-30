@@ -303,8 +303,13 @@ typedef struct istr { char *s; size_t len; unsigned hash; struct istr *next; } i
 
 /* --------------------------------------------------------------- tables */
 
-typedef struct wb_lv_kv { wb_lv_value k, v; int used; int tomb; int cm;
-                          int dead;   /* deleted key kept for next(t, k) */ } wb_lv_kv;
+typedef struct wb_lv_kv {
+    wb_lv_value k, v;
+    /* flags packed into one byte: four ints made the slot 80 bytes, and a table
+     * holds cap(x2 load) x generations of them -- measured 410 bytes per entry in
+     * `t[i]=i` x200k, which is what killed spectralnorm-1000. */
+    unsigned used:1, tomb:1, dead:1, cm:4;
+} wb_lv_kv;
 struct wb_lv_table {
     wb_lv_kv *e; size_t cap, count;
     struct wb_lv_table *meta;

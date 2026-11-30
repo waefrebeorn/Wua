@@ -160,3 +160,18 @@ Next two items, in order of payoff:
      and ~24 B/entry);
   2. the dispatch loop, as recorded above -- it is the same cost that makes calls 6-8x slower.
 
+## Table slots: 80 -> 72 bytes, 50% -> 75% load (measured effects)
+
+`wb_lv_kv` was `wb_lv_value k, v; int used, tomb, cm, dead;` = 80 bytes. The four flags are now one
+packed bitfield (`unsigned used:1, tomb:1, dead:1, cm:4`), 72 bytes, and the grow threshold moved from
+`count*2 >= cap` to `count*4 >= cap*3` (75% load). Measured: `t[i]=i` x200k goes 81,997 KB ->
+73,747 KB of collectgarbage("count"); overwrite 0.063 -> 0.057 us, insert 0.120 us unchanged, read
+0.070 unchanged. Suite 25/25 both executors.
+
+Still OOM: spectralnorm at N=1000 (61 s, "not enough memory") where the reference takes 1.44 s; N=300
+completes in 26.8 s. The remaining exponent is NOT the slot: it is that every growth generation's array
+stays in the arena (sum of generations ~2x the live array) AND every call allocates its frame env
+(env = 120 bytes) from the same arena, which never returns memory. 10^6 calls therefore exhaust it
+regardless of slot size. The fix is frame/env REUSE (a free list per frame shape) plus freeing the old
+table generation, not more slot squeezing -- slot squeezing has now been measured as worth ~10%.
+
