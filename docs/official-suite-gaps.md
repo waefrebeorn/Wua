@@ -6507,3 +6507,27 @@ now passes, which is what items 337-343 were chasing.
 
 Suite unchanged: 24/24 on both paths.
 
+## 345: files.lua:476 -- the third loop variable of an io.lines loop holds a stale 2
+
+After item 344 the next failure is :476, and the instrumented copy names it exactly:
+
+    for a,b,c in io.lines(file, "a", 0, 1) do        -- files.lua:474
+      print(... #a=11 eqz=true b=nil:nil c=number:2)
+      assert(a == "0123456789\n" and not b and not c)
+
+`a` is the whole line (11 bytes, correct) and `b` is nil (correct at EOF); `c` is the NUMBER 2 where
+the reference has nil. 2 is the SECOND FORMAT of the loop just above (`io.lines(file, 1, 2, "a")`), so
+the third control variable was never assigned and kept whatever was in its register -- a stale constant
+from the previous loop's format list.
+
+What is NOT the cause (measured, so nobody repeats it):
+  * `read` itself: `f:read("a",0,1)` at EOF gives line,nil,nil on both engines;
+  * trailing control variables not being cleared in general: a hand-written iterator returning (1,2,3)
+    then (4) prints `1 2 3` then `4 nil nil` on both engines;
+  * the two loops together in a shell script (162 lines of context absent): passes.
+
+So the difference is specific to an io.lines handle whose formats were built by an earlier io.lines in
+the same chunk, i.e. the format list is per-closure but the loop variables aliase registers the earlier
+loop's constants occupied. Next: reproduce with two io.lines loops over the same file where the second
+returns FEWER values than it has variables, then inspect the emitted registers for the third variable.
+
