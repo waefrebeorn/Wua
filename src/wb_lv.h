@@ -77,7 +77,7 @@ void   wb_lv_free(wb_lv *L);
 #define WB_LV_MAXSHORTLEN 40u        /* LUAI_MAXSHORTLEN: strings longer than this
                                       * are heap objects, not interned atoms */
 #endif
-typedef struct { size_t len; unsigned char mark; } lstrhdr;
+typedef struct { size_t len; unsigned char mark; size_t gen; } lstrhdr;
 #define WB_LV_LSTRHDR(s) ((lstrhdr *)((char *)(s) - sizeof(lstrhdr)))
 void wb_lv_lstr_register(wb_lv *L, char *p);
 const char *wb_lv_intern(wb_lv *L, const char *bytes, size_t len);

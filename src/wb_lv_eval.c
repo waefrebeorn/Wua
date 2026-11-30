@@ -2674,6 +2674,7 @@ void wb_lv_gc_collect(wb_lv *L) {
             char *p = L->lstr[i];
             if (!p) continue;
             lstrhdr *hd = WB_LV_LSTRHDR(p);
+            if (hd->gen == L->gc_birth_epoch) { L->lstr[keep++] = p; continue; }  /* born since the last completed cycle */
             int live = 0;
             for (int k = 0; k < g.nstr; k++) if (g.strs[k] == p) { live = 1; break; }
             if (live) { L->lstr[keep++] = p; }
@@ -2692,6 +2693,7 @@ void wb_lv_gc_collect(wb_lv *L) {
             }
         }
         L->nlstr = keep;
+        L->gc_birth_epoch++;      /* from here on, everything in the registry predates a cycle */
     }
 
     /* Weak VALUES are cleared before the finalizers, weak KEYS after them.

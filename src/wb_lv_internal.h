@@ -194,6 +194,11 @@ struct wb_lv {
      * a 2^22-byte weak key must release its 4 MB). The bytes are not returned
      * to the OS (the arena is bump-only); the live-set accounting is what the
      * collector's contract needs. */
+    /* Bumped when a collection COMPLETES: a long string born since then is not
+     * reclaimed by the cycle that is running (PUC protects objects created while
+     * it is marking; without this a 4 MB weak-key string was freed by the very
+     * next allocation and gc.lua's "count after the assignment" read 4 MB short). */
+    size_t gc_birth_epoch;
     char **lstr; int nlstr, clstr;
     char **lstr_dead; int nlstr_dead, clstr_dead;
     size_t str_bytes;                      /* bytes held by interned strings: they

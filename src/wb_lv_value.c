@@ -226,6 +226,12 @@ const char *wb_lv_intern(wb_lv *L, const char *bytes, size_t len) {
         if (!hd) return "";
         hd->len = len;
         hd->mark = 0;
+        /* The cycle this string was born in. A heap object created during a
+         * collection is not reclaimed by that same collection -- without this a
+         * 4 MB string created as a weak-table key was freed by the automatic
+         * collection triggered by the very next allocation, so gc.lua's
+         * "count after the assignment" read 4 MB short. */
+        hd->gen = L->gc_birth_epoch;
         char *p = (char *)(hd + 1);
         memcpy(p, bytes, len);
         p[len] = 0;

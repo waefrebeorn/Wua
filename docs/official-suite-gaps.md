@@ -3364,3 +3364,33 @@ So the remaining step is ordering, not new machinery: a long string held only by
 key must not enter the mark set, or the long-string sweep must run AFTER weak clearing.
 gc.lua:465 is the gate. green 19/19 (gc6.lua included).
 
+## 217: long-string liveness matches ref; gc.lua:465 differs by PACING, not by liveness
+
+Adding a birth epoch (`gc_birth_epoch`, bumped when a collection completes) so a string
+born since the last completed cycle survives the current one fixed the "count after the
+assignment" read:
+
+    isolated block (m sampled fresh)
+      ref   m 20.6  c1 8213.3  c2 4117.2    need c2 in [4116.6, 8212.6)
+      ours  m 92.0  c1 8288.0  c2 4192.0    need c2 in [4188.0, 8284.0)   PASSES
+
+    inside gc.lua (m carries the whole file's history)
+      ref   m 61.4  c1 8254.0  c2 4158.0   entries 1
+      ours  m 6215.0 c1 14411.0 c2 14411.0 entries 1
+
+Both engines clear the dead weak entry (`entries 1 [str#4194304]`), so liveness is right.
+The difference is WHEN each engine collects: ours runs a full mark/sweep at every
+statement boundary once 512 KB of arena growth accumulates, so the 8 MB burst is
+collected in the middle of the block; ref's incremental collector simply had not run yet
+at the `c1` sample. Once the burst is protected by the birth epoch (which is why `c1`
+now reads 14411 = m + 8196, matching ref's shape), the same collect then cannot drop it,
+because that was the first completed cycle since the strings were born.
+
+So :465 is a GC-pacing divergence, measured, not a liveness bug: ref frees the dead key in
+the first collect after the burst, Wua needs one more cycle because it collects earlier.
+Closing it means giving the collector PUC's incremental pacing (or a threshold tied to the
+live set rather than to 512 KB of growth), which is a scheduling change with its own
+regression surface (gc.lua's "pace" loop). Recorded as divergent, not as parity.
+
+green 19/19 (gc6.lua included); gc.lua stops at :465.
+
