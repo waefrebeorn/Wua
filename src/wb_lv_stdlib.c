@@ -2276,6 +2276,11 @@ static wb_lv_value d_upvalueid(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         return light_udata(L, (void *)fn->upvals[idx - 1]);
     }
     if (idx < 1 || idx > fn->nup) return wb_lv_nil();
+    /* now that a captured declaration has a real box, the box address IS the
+     * upvalue identity -- and it follows debug.upvaluejoin, which is exactly
+     * what closure.lua:257-273 checks */
+    if (fn->upbox && fn->nupbox >= idx && fn->upbox[idx - 1])
+        return light_udata(L, (void *)fn->upbox[idx - 1]);
     const char *nm = fn->upname[idx - 1];
     /* A cell is a DECLARATION INSTANCE: every closure that resolves the same
      * `local b` shares it (goto.lua:186), and a block that runs twice gives each
@@ -2325,8 +2330,15 @@ static wb_lv_value d_upvaluejoin(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     }
     if (i1 < 1 || i1 > f1->nup) { wb_lv_error(L, "invalid upvalue index"); return wb_lv_nil(); }
     if (i2 < 1 || i2 > f2->nup) { wb_lv_error(L, "invalid upvalue index"); return wb_lv_nil(); }
-    /* The AST model has no boxes: joining two variables would need real cells
-     * (docs/plan-variable-cells.md); pretending to succeed would be a lie. */
+    /* A REAL join: the first closure's slot now points at the second's box, so
+     * both closures read and write one variable (closure.lua:267). */
+    if (f1->upbox && f2->upbox && f1->nupbox >= i1 && f2->nupbox >= i2 &&
+        f2->upbox[i2 - 1]) {
+        f1->upbox[i1 - 1] = f2->upbox[i2 - 1];
+        if (f1->upboxenv) f1->upboxenv[i1 - 1] = f2->upboxenv ? f2->upboxenv[i2 - 1] : NULL;
+        f1->upboxidx[i1 - 1] = f2->upboxidx ? f2->upboxidx[i2 - 1] : -1;
+        return wb_lv_nil();
+    }
     return wb_lv_nil();
 }
 

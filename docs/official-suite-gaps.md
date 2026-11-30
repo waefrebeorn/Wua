@@ -4188,3 +4188,26 @@ exists nowhere in the script.
 
 Green unchanged: AST 18/18, WUA_VM=1 17/18 (locals.lua :576).
 
+## 246: closure.lua and goto.lua PASS -- cells gave upvaluejoin and upvalueid
+
+With positional boxes in place, two debug features that had been documented as impossible
+("Wua has no cells") became two lines each:
+
+  * `debug.upvalueid(f, n)` now returns the BOX ADDRESS when the closure has one, so two
+    closures that captured the same declaration report the same id -- and the id follows a
+    join;
+  * `debug.upvaluejoin(f1, n1, f2, n2)` REBINDS the box: f1's slot now points at f2's box,
+    so writes are shared. Previously it was a documented no-op.
+
+Measured, official suite (no venv, reference = PUC 5.4.8):
+
+    closure.lua    PASS   (was failing at :266, and at :193 before item 240)
+    goto.lua       PASS   (was failing at :203)
+    constructs.lua PASS
+    calls.lua      :403 (unchanged)
+    db.lua         :25  (unchanged)
+
+Green set: 19/19 of the tracked files on the AST path, now including closure.lua; goto.lua
+makes 20 of the 33 files in the corpus directory pass. `WUA_VM=1`: 18/19, locals.lua :576
+still the one GC-timing divergence (item 245).
+
