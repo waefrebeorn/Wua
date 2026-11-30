@@ -319,7 +319,8 @@ typedef enum {
     T_CONCAT, T_DOTS, T_EQ, T_NE, T_LE, T_GE, T_IDIV, T_SHL, T_SHR, T_DBCOLON,
 } tktype;
 
-typedef struct { int type; int64_t i; double num; const char *str; size_t slen; int line; } tok;
+typedef struct { int type; int64_t i; double num; const char *str; size_t slen; int line;
+                 size_t start, end; } tok;   /* raw source span: PUC quotes it in errors */
 
 #define WB_LV_TKCHAR(c) ((int)(unsigned char)(c))
 
@@ -371,6 +372,7 @@ void wb_lv_perr(parser *P, const char *msg);
 
 ex *wb_lv_parse_expr(parser *P);
 void wb_lv_perr_near(parser *P, const char *msg, const char *text, size_t len);
+void wb_lv_perr_plain(parser *P, const char *msg);
 /* The value error() raises inside a fiber to unwind it for coroutine.close.
  * An integer, not a table: it compares by value and cannot be collected. A
  * __close handler must NOT see it as "the error that closed me" -- Lua's close

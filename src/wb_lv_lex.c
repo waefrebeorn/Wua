@@ -14,6 +14,16 @@
  * (literals.lua's lexerror, attrib.lua's package config checks). */
 static const char *lit_canon(parser *P, const char *b, size_t len);   /* fwd */
 
+/* A message that already carries its own " near '<tok>'" (the parser builds it
+ * from tok_text, which quotes the token exactly as PUC's luaX_token2str does). */
+void wb_lv_perr_plain(parser *P, const char *msg) {
+    if (!P->err) {
+        wb_lv_format_err(P->L->err, sizeof P->L->err, P->L->chunkname, P->line, msg);
+        P->L->has_err = 1;
+        P->err = 1;
+    }
+}
+
 void wb_lv_perr_near(parser *P, const char *msg, const char *text, size_t len) {
     if (!P->err) {
         char buf[512];
@@ -419,13 +429,16 @@ void wb_lv_next_tok(parser *P) {
     }
     tok t; memset(&t, 0, sizeof t);
     t.line = P->line;
-    if (P->p >= n) { t.type = T_EOF; P->cur = t; return; }
+    t.start = P->p;              /* raw span of this token, for error messages */
+    t.end = P->p;
+    if (P->p >= n) { t.type = T_EOF; t.end = P->p; P->cur = t; return; }
     char c = s[P->p];
 
     /* number */
     if (isdig(c) || (c == '.' && P->p + 1 < n && isdig(s[P->p+1]))) {
         lex_number(P);
         if (P->cur.type == T_INT || P->cur.type == T_NUM) P->cur.line = t.line;
+        P->cur.start = t.start; P->cur.end = P->p;   /* raw text, for error messages */
         return;
     }
 
@@ -443,7 +456,7 @@ void wb_lv_next_tok(parser *P) {
         if (kw) t.type = kw;
         else { t.type = T_NAME; t.str = wb_lv_intern(P->L, s + st, wl); }
         t.line = P->line;
-        P->cur = t;
+        t.end = P->p; P->cur = t;
         return;
     }
 
@@ -451,6 +464,7 @@ void wb_lv_next_tok(parser *P) {
     if (c == '"' || c == '\'') {
         if (lex_quoted(P, c) != 0) { P->cur.type = T_EOF; return; }
         P->cur.line = t.line;
+        P->cur.start = t.start; P->cur.end = P->p;
         return;
     }
     if (c == '[') {
@@ -498,7 +512,7 @@ void wb_lv_next_tok(parser *P) {
             t.slen = litsz;
             free(b.p);
             t.line = P->line;
-            P->cur = t;
+            t.end = P->p; P->cur = t;
             return;
         }
     }
@@ -539,5 +553,5 @@ void wb_lv_next_tok(parser *P) {
     default: t.type = WB_LV_TKCHAR(c); break;
     }
     t.line = P->line;
-    P->cur = t;
+    t.end = P->p; P->cur = t;
 }

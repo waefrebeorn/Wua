@@ -5300,3 +5300,31 @@ function does. A non-string value is raised unchanged.
 All six probe cases now match the reference byte for byte (addresses normalised).
 Suite: AST 21/21, `WUA_VM=1` 21/21.
 
+## 297: syntax-error tokens are quoted the way luaX_token2str quotes them
+
+errors.lua:608-620 loads eight one-token chunks and matches the message against
+`^%[string ".*"%]:%d: .- near %s$`. Measured, reference vs Wua (before):
+
+    "syntax error"        syntax error near 'error'                syntax error near unexpected expression near 'error'
+    "1.000"               unexpected symbol near '1.000'           syntax error near unexpected expression near <eof>
+    "[[a]]"               unexpected symbol near '[[a]]'           (same)
+    "'aa'"                unexpected symbol near ''aa''            (same)
+    "while << do end"     unexpected symbol near '<<'              unexpected symbol near <token>
+    "for >> do end"       <name> expected near '>>'                loop variable expected near <token>
+    "a\1a = 1"            syntax error near '<\\1>'                syntax error near '\x01'
+    "\255a = 1"           unexpected symbol near '<\\255>'          unexpected symbol near <token>
+
+Three defects: the parser appended a second "near", the token was never rendered with its raw
+source text, and a broken token came out as `<token>`.
+
+Now: `tok` carries the raw source span (`start`/`end`, set by the lexer for names, numerals, quoted
+and long strings), `tok_text` produces PUC's quoted forms (`'[[a]]'`, `''aa''`, `'1.000'`, `'<<'`,
+`'<\1>'` for control bytes), and `wb_lv_perr_plain` raises a message that already carries its
+"suffix so it is not double-quoted. Statement position now rejects a numeral/string with
+"unexpected symbol" AT the token (PUC reaches statements through suffixedexp, which needs a NAME) --
+but still allows '(', because a parenthesised call is a legal statement and nine conformance files
+depend on it (measured: rejecting '(' broke 9 of the 21 green files).
+
+All eight cases now match the reference byte for byte.
+Suite: AST 21/21, `WUA_VM=1` 21/21.
+

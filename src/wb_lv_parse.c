@@ -42,34 +42,44 @@ static int tok_is(parser *P, int type) { return P->cur.type == type; }
 static const char *tok_text(parser *P, char *buf, size_t cap) {
     int t = P->cur.type;
     if (t == T_EOF) return "<eof>";
-    if (t == T_STR) {
-        const char *v = P->cur.str ? P->cur.str : "";
-        size_t l = P->cur.slen < 40 ? P->cur.slen : 40;
-        snprintf(buf, cap, "\"%.*s\"", (int)l, v);
+    /* PUC's luaX_token2str/txtToken: a name, a string or a numeral is quoted with
+     * its RAW source text ('[[a]]', ''aa'', '1.000'), a single-byte symbol is
+     * quoted as itself ('<<') and a non-printable byte as '<\N>'. */
+    if (t == T_NAME || t == T_STR || t == T_INT || t == T_NUM) {
+        size_t l = (P->cur.end > P->cur.start) ? P->cur.end - P->cur.start : 0;
+        if (l > 60) l = 60;
+        snprintf(buf, cap, "'%.*s'", (int)l, P->src + P->cur.start);
         return buf;
     }
-    if (t == T_NAME) return P->cur.str ? P->cur.str : "?";
-    if (t == T_INT || t == T_NUM) return "<number>";
-    if (t > 0 && t < 256) { buf[0] = (char)t; buf[1] = 0; return buf; }
-    /* keywords and multi-char operators: numbers are not stored, so a small
-     * table covers the ones a syntax error can point at. */
+    if (t > 0 && t < 256) {
+        if (t >= 32 && t < 127) snprintf(buf, cap, "'%c'", (char)t);
+        else snprintf(buf, cap, "'<\\%d>'", t);
+        return buf;
+    }
     switch (t) {
-    case T_AND: return "and"; case T_BREAK: return "break"; case T_DO: return "do";
-    case T_ELSE: return "else"; case T_ELSEIF: return "elseif"; case T_END: return "end";
-    case T_FALSE: return "false"; case T_FOR: return "for"; case T_FUNCTION: return "function";
-    case T_GOTO: return "goto"; case T_IF: return "if"; case T_IN: return "in";
-    case T_LOCAL: return "local"; case T_NIL: return "nil"; case T_NOT: return "not";
-    case T_OR: return "or"; case T_REPEAT: return "repeat"; case T_RETURN: return "return";
-    case T_THEN: return "then"; case T_TRUE: return "true"; case T_UNTIL: return "until";
-    case T_WHILE: return "while";
+    case T_AND: return "'and'"; case T_BREAK: return "'break'"; case T_DO: return "'do'";
+    case T_ELSE: return "'else'"; case T_ELSEIF: return "'elseif'"; case T_END: return "'end'";
+    case T_FALSE: return "'false'"; case T_FOR: return "'for'"; case T_FUNCTION: return "'function'";
+    case T_GOTO: return "'goto'"; case T_IF: return "'if'"; case T_IN: return "'in'";
+    case T_LOCAL: return "'local'"; case T_NIL: return "'nil'"; case T_NOT: return "'not'";
+    case T_OR: return "'or'"; case T_REPEAT: return "'repeat'"; case T_RETURN: return "'return'";
+    case T_THEN: return "'then'"; case T_TRUE: return "'true'"; case T_UNTIL: return "'until'";
+    case T_WHILE: return "'while'";
+    case T_CONCAT: return "'..'"; case T_DOTS: return "'...'"; case T_EQ: return "'=='";
+    case T_NE: return "'~='"; case T_LE: return "'<='"; case T_GE: return "'>='";
+    case T_IDIV: return "'//'"; case T_SHL: return "'<<'"; case T_SHR: return "'>>'";
+    case T_DBCOLON: return "'::'";
     default: return "<token>";
     }
 }
 
 static void perr_here(parser *P, const char *msg) {
-    char tb[64];
+    char tb[96];
     const char *txt = tok_text(P, tb, sizeof tb);
-    wb_lv_perr_near(P, msg, txt, strlen(txt));
+    char full[256];
+    if (txt[0] == '<') snprintf(full, sizeof full, "%s near %s", msg, txt);
+    else snprintf(full, sizeof full, "%s near %s", msg, txt);
+    wb_lv_perr_plain(P, full);
 }
 
 static void expect(parser *P, int type, const char *what) {
@@ -643,7 +653,12 @@ static ex *parse_prefix(parser *P) {
         wb_lv_next_tok(P);
     } else {
         e = parse_simple(P);
-        if (!e && !P->err) { char tb[64]; const char *tx = tok_text(P, tb, sizeof tb); wb_lv_perr_near(P, "unexpected symbol", tx, strlen(tx)); }
+        if (!e && !P->err) {
+            char tb[96]; const char *tx = tok_text(P, tb, sizeof tb);
+            char full[200];
+            snprintf(full, sizeof full, "unexpected symbol near %s", tx);
+            wb_lv_perr_plain(P, full);       /* tx already carries PUC's quoting */
+        }
         return e;
     }
     /* suffixes */
@@ -838,7 +853,7 @@ static ex *parse_stmt(parser *P) {
 
     case T_FOR: {
         wb_lv_next_tok(P);
-        if (!tok_is(P, T_NAME)) { perr_here(P, "loop variable expected"); return s; }
+        if (!tok_is(P, T_NAME)) { perr_here(P, "<name> expected"); return s; }
         const char *v1 = P->cur.str;
         wb_lv_next_tok(P);
         if (tok_is(P, '=')) {
@@ -871,7 +886,7 @@ static ex *parse_stmt(parser *P) {
         names[0] = v1; int nn = 1;
         while (tok_is(P, ',')) {
             wb_lv_next_tok(P);
-            if (!tok_is(P, T_NAME)) { perr_here(P, "loop variable expected"); return s; }
+            if (!tok_is(P, T_NAME)) { perr_here(P, "<name> expected"); return s; }
             names[nn++] = P->cur.str;
             wb_lv_next_tok(P);
         }
@@ -1045,7 +1060,18 @@ static ex *parse_stmt(parser *P) {
     default: break;
     }
 
-    /* assignment or expression statement */
+    /* assignment or expression statement. PUC's statement parser reaches an
+     * expression through suffixedexp, which requires a NAME: a chunk that is just
+     * `1.000` or `'aa'` is "unexpected symbol" AT that token, not a failure at EOF
+     * (errors.lua:609-620 checks the exact wording). */
+    if (!tok_is(P, T_NAME) && !tok_is(P, '(')) {
+        /* '(' is allowed: a parenthesised call is a legal statement
+         * (`(function() end)()`, every conformance file uses it). A numeral or a
+         * string is not -- PUC's primaryexp rejects those outright. */
+        perr_here(P, "unexpected symbol");
+        s->t = N_CALL; s->e1 = NULL;
+        return s;
+    }
     ex *e = parse_prefix(P);
     if (P->err) { s->t = N_CALL; s->e1 = e; return s; }
     if (!e) { perr_here(P, "unexpected symbol"); s->t = N_CALL; s->e1 = NULL; return s; }
@@ -1064,7 +1090,7 @@ static ex *parse_stmt(parser *P) {
          * loads one byte at a time and requires the failure). */
         for (int i = 0; i < nt; i++)
             if (targets[i] && targets[i]->t != N_NAME && targets[i]->t != N_INDEX) {
-                perr_here(P, "unexpected symbol near unexpected expression");
+                perr_here(P, "unexpected symbol");
                 break;
             }
         if (P->err) return s;
@@ -1086,7 +1112,7 @@ static ex *parse_stmt(parser *P) {
     /* expression statement: the expression node IS the statement. Lua only
      * allows a call here; anything else is a syntax error. */
     if (e->t != N_CALL && e->t != N_METHOD) {
-        perr_here(P, "syntax error near unexpected expression");
+        perr_here(P, "syntax error");
     }
     return e;
 }
