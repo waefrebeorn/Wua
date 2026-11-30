@@ -7324,3 +7324,23 @@ a Lua frame, so the name/where/chunk are derivable from `frames[]`. Cost at four
 Known divergence, recorded rather than hidden: in the deep-recursion probe our VM traceback has ONE extra
 outermost row (`...,4,1`) that PUC does not print. Suite 25/25 both executors; `pcall` messages identical.
 
+## Milestone: the bytecode VM now matches the AST on the WHOLE official corpus
+
+Ran all 72 top-level files of lua-5.4.8-tests (all files except `all.lua`, which the reference also fails)
+under both executors with the same binary:
+
+    AST:  70/72      VM (WUA_VM=1):  70/72     -- the SAME pass set
+
+That is new: before this stretch the VM refused `repeat`, nested calls, trailing-call arguments and
+trailing method calls, so large parts of the corpus never reached it.
+
+The two failures are known and unchanged:
+  * `db.lua:403` -- `debug.getlocal(0, 1)` must answer `("(C temporary)", 0)`; ours raises "level out of
+    range". This is the one remaining REAL divergence from the reference in the corpus (PUC passes db.lua).
+  * `big.lua:56` -- "attempt to yield from outside a coroutine": the reference fails identically, so this
+    is a corpus/harness artifact, not a defect.
+
+Per-call cost is the remaining performance gap (call0 0.093 us against PUC's 0.017, i.e. ~45 ns per call);
+ablating the prologue showed the register-window memset is ~10% of that, the vmroot publish ~2%, and the
+frame push nothing measurable, so the rest is spread across the C call itself and argument copying.
+
