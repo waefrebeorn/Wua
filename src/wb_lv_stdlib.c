@@ -13,6 +13,10 @@
 #include <sys/stat.h>
 #include <locale.h>
 
+/* open-stream registry (see filereg below) */
+static void filereg_add(wb_lv *L, FILE *f);
+static int filereg_take(wb_lv *L, FILE *f);
+
 static void arg_type_err(wb_lv *L, int n, const char *fallback, const char *expected,
                          wb_lv_value got);
 
@@ -1039,6 +1043,7 @@ static wb_lv_value i_open(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         out[2] = wb_lv_integer(e);
         return wb_lv_multi_value(L, out, 3);
     }
+    filereg_add(L, f);
     wb_lv_table *t = wb_lv_table_new(L, 0, 4);
     wb_lv_table_set(L, t, wb_lv_str("f"), wb_lv_integer((int64_t)(intptr_t)f));
     wb_lv_table_set(L, t, wb_lv_str("closed"), wb_lv_bool(0));
@@ -1183,6 +1188,36 @@ static wb_lv_value f_read(wb_lv *L, wb_lv_value *a, int n, void *ud) {
  * (files.lua:83 seeks stdin and checks that shape). */
 /* a file handle that becomes garbage is closed by the collector
  * (files.lua:102 opens 600 handles and expects GC to reclaim them) */
+/* A set of the streams WE opened and have not closed yet.
+ *
+ * Without it, a handle table that is collected after its stream was closed by
+ * another path finalizes a FILE* the CRT has since handed to a NEW stream: the
+ * address is reused, so the collector closes a live file. Measured on files.lua:
+ * 1804 finalizations, several of them closing the same address more than once.
+ * Closing is now conditional on the stream still being in this set. */
+static wb_lv_table *filereg(wb_lv *L) {
+    wb_lv_value cur = wb_lv_get_global(L, "__wua_filereg");
+    if (cur.t != WB_LV_TABLE) {
+        cur.t = WB_LV_TABLE; cur.as.tab = wb_lv_table_new(L, 0, 32);
+        if (!cur.as.tab) return NULL;
+        wb_lv_set_global(L, "__wua_filereg", cur);
+    }
+    return cur.as.tab;
+}
+static void filereg_add(wb_lv *L, FILE *f) {
+    wb_lv_table *r = filereg(L);
+    if (r && f) wb_lv_table_set(L, r, wb_lv_integer((int64_t)(intptr_t)f), wb_lv_bool(1));
+}
+/* 1 = the stream is ours and still open (and it is now forgotten) */
+static int filereg_take(wb_lv *L, FILE *f) {
+    wb_lv_table *r = filereg(L);
+    if (!r || !f) return 0;
+    wb_lv_value k = wb_lv_integer((int64_t)(intptr_t)f);
+    if (wb_lv_table_get(L, r, k).t == WB_LV_NIL) return 0;
+    wb_lv_table_set(L, r, k, wb_lv_nil());
+    return 1;
+}
+
 static wb_lv_value f_gc(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)L; (void)ud;
     if (n < 1 || a[0].t != WB_LV_TABLE) return wb_lv_nil();
@@ -1193,7 +1228,8 @@ static wb_lv_value f_gc(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_value cl = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("closed"));
     if (cl.t == WB_LV_BOOL && cl.as.b) return wb_lv_nil();
     wb_lv_value fv = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("f"));
-    if (fv.t == WB_LV_INT && fv.as.i) fclose((FILE *)(intptr_t)fv.as.i);
+    if (fv.t == WB_LV_INT && fv.as.i && filereg_take(L, (FILE *)(intptr_t)fv.as.i))
+        fclose((FILE *)(intptr_t)fv.as.i);
     wb_lv_table_set(L, a[0].as.tab, wb_lv_str("closed"), wb_lv_bool(1));
     wb_lv_table_set(L, a[0].as.tab, wb_lv_str("f"), wb_lv_integer(0));
     return wb_lv_nil();
@@ -1242,7 +1278,7 @@ static wb_lv_value iter_lines(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     line_state *st = (line_state *)ud;
     if (!st || !st->f) return wb_lv_nil();
     char buf[4096];
-    if (!fgets(buf, sizeof buf, st->f)) { fclose(st->f); st->f = NULL; return wb_lv_nil(); }
+    if (!fgets(buf, sizeof buf, st->f)) { if (filereg_take(L, st->f)) fclose(st->f); st->f = NULL; return wb_lv_nil(); }
     size_t l = strlen(buf);
     if (l && buf[l-1] == '\n') buf[--l] = 0;
     return wb_lv_strl(wb_lv_intern(L, buf, l), l);
@@ -1271,7 +1307,7 @@ static wb_lv_value iter_lines_call(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     }
     if (c == EOF && l == 0) {
         free(buf);
-        if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t == WB_LV_NIL) fclose(f);
+        if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t == WB_LV_NIL) { if (filereg_take(L, f)) fclose(f); }
         wb_lv_table_set(L, a[0].as.tab, wb_lv_str("f"), wb_lv_nil());
         return wb_lv_nil();
     }
@@ -1300,6 +1336,7 @@ static wb_lv_value i_lines(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     int is_std = 1;
     if (n >= 1 && a[0].t == WB_LV_STR) {
         f = fopen(a[0].as.s, "r");
+        if (f) filereg_add(L, f);
         if (!f) { wb_lv_error(L, "cannot open file"); return wb_lv_nil(); }
         is_std = 0;
     }

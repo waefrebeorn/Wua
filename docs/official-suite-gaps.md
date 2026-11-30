@@ -2659,3 +2659,21 @@ files.lua moved :138 -> :215, where a handle that io.type reports as OPEN is rej
 as closed by the very next f:write on the same line: the table is finalized while
 still held, i.e. the GC root bug the old files.lua:220 diagnosis pointed at.
 
+## 189: an open-stream registry, because FILE* addresses are recycled
+
+Instrumenting the finalizer on files.lua printed 1804 finalizations, and several of
+them closed the SAME address -- 00000268f9a3ae00 closed over and over. A FILE* is
+freed and handed straight back to the next fopen, so a handle table collected late
+finalizes a stream that now belongs to somebody else: a live file closed from under
+the code using it.
+
+Streams we open are now recorded in a set (__wua_filereg, keyed by address) and both
+f:close and the finalizer close a stream ONLY if it is still in that set, then remove
+it. A collected handle still closes its file (verified: 300 dropped handles followed
+by collectgarbage leaves the process able to open a new one), but a recycled address
+is never closed twice.
+
+files.lua still stops at :215, so a LIVE handle table is still being finalized -- the
+registry only makes the damage conditional, it does not fix the missed root. The
+remaining work is the mark phase, not the finalizer.
+
