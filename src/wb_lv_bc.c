@@ -1,5 +1,6 @@
 /*
- * wb_lv_bc.c -- AST to register bytecode, and the register VM that runs it.
+ * wb_lv_bc.c -- AST to
+#include <math.h> register bytecode, and the register VM that runs it.
  *
  * Scope of this first cut (docs/perf-research.md step 2): the nodes the profile
  * says matter -- numeric for, locals, arithmetic, comparisons, concatenation,
@@ -205,18 +206,15 @@ static int expr(bcst *s, ex *e, int dest) {
         return r;
     }
     case N_NUM: {
-        /* an integral value that fits in the operand is an immediate: no
-         * constant-pool load, no boxed double */
-        if (e->num == (double)(int64_t)e->num) {
-            int iv;
-            if (const_int((int64_t)e->num, &iv) && iv > -32768 && iv < 32768) {
-                emit(s, BC_LOADINT, r, 0, 0, iv);
-                return r;
-            }
-        }
+        /* A FLOAT literal must stay a float: `local x = 2.0` has math.type "float",
+         * and `0.0` vs `-0.0` differ in sign (`1/-0.0` is -inf). Compiling an
+         * integral-looking literal to an integer immediate changed both
+         * (strings.lua:326 and `1/0.0` vs `1/0`). Numbers always go through the
+         * constant pool. */
         emit(s, BC_LOADK, r, 0, 0, addk(s, wb_lv_number(e->num)));
         return r;
     }
+
     case N_STR: emit(s, BC_LOADK, r, 0, 0, addk(s, wb_lv_strl(wb_lv_intern(s->L, e->str, e->slen), e->slen))); return r;
     case N_NAME: {
         int le = find_loce(s, e->name);
@@ -371,41 +369,53 @@ static int expr(bcst *s, ex *e, int dest) {
         s->nextreg = base + 1;
         expr(s, e->e1, base);
         int nargs = 0;
-        int vararg_tail = 0;
+        int tail = 0;
         for (int i = 0; i < e->nlist; i++) {
-            if (e->list[i] && e->list[i]->t == N_VARARG) {
-                /* `f(a, ...)`: the fixed arguments stay put and the varargs are
-                 * copied right after them, so the call has one contiguous vector. */
+            ex *a = e->list[i];
+            if (a && a->t == N_VARARG) {
                 if (!s->p->isvararg || i != e->nlist - 1) { bc_err(s); break; }
-                vararg_tail = 1;
+                tail = 1;
                 continue;
             }
-            if (e->list[i] && (e->list[i]->t == N_CALL || e->list[i]->t == N_METHOD) &&
-                i == e->nlist - 1) {
-                /* the LAST argument is a call: its results expand into the
-                 * argument list (print(f()) must print every value, not one) */
+            if (a && i == e->nlist - 1 && a->t == N_METHOD) { bc_err(s); break; }
+            if (a && i == e->nlist - 1 && a->t == N_CALL) {
+                /* the inner call's own results expand too; a nested expansion is not
+                 * compiled yet, and guessing produced ZERO arguments to print
+                 * (`print(select(2, unpack(a)))` printed nothing). Refuse. */
+                int deep = 0;
+                for (int j2 = 0; j2 < a->nlist; j2++) {
+                    ex *ia = a->list[j2];
+                    if (!ia) continue;
+                    if (ia->t == N_VARARG) deep = 1;
+                    if (j2 == a->nlist - 1 && (ia->t == N_CALL || ia->t == N_METHOD)) deep = 1;
+                }
+                if (deep) { bc_err(s); break; }
                 int ar = newreg(s);
                 int t1 = s->nextreg;
                 s->nextreg = ar + 1;
-                expr(s, e->list[i]->e1, ar);
+                expr(s, a->e1, ar);
                 int n2 = 0;
-                for (int j = 0; j < e->list[i]->nlist; j++) { int aj = newreg(s); expr(s, e->list[i]->list[j], aj); n2++; }
+                for (int j2 = 0; j2 < a->nlist; j2++) {
+                    if (a->list[j2] && a->list[j2]->t == N_VARARG) { bc_err(s); break; }
+                    int aj = newreg(s); expr(s, a->list[j2], aj); n2++;
+                }
+                if (!s->ok) break;
                 emit(s, BC_CALLALL, ar, n2, 0, 0);
                 s->nextreg = t1;
-                vararg_tail = 2;
+                tail = 2;
                 break;
             }
-            int ar = newreg(s);
-            expr(s, e->list[i], ar);
-            nargs++;
+            int ar = newreg(s); expr(s, a, ar); nargs++;
         }
         if (!s->ok) return r;
-        if (vararg_tail) {
-            if (vararg_tail == 1) emit(s, BC_VARARGS, base + 1 + nargs, 0, 0, 0);
-            emit(s, BC_CALLVAR, base, nargs, vararg_tail == 2 ? 1 : 0, 0);
+        if (tail == 1) {
+            emit(s, BC_VARARGS, base + 1 + nargs, 0, 0, 0);
+            emit(s, BC_CALLVAR, base, nargs, 0, 0);
+        } else if (tail == 2) {
+            emit(s, BC_CALLVAR, base, nargs, 1, 0);
         } else
-        emit(s, BC_CALL, base, nargs, 0, 0);
-        s->nextreg = t0;             /* arguments are dead after the call */
+            emit(s, BC_CALL, base, nargs, 0, 0);
+        s->nextreg = t0;
         return r;
     }
     case N_BINOP: {
@@ -456,6 +466,21 @@ static int expr(bcst *s, ex *e, int dest) {
         if (e->op == '-') emit(s, BC_UNM, r, a, 0, 0);
         else if (e->op == T_NOT) emit(s, BC_NOT, r, a, 0, 0);
         else if (e->op == '#') emit(s, BC_LEN, r, a, 0, 0);
+        else if (e->op == '~') {
+            /* `~x` has no opcode of its own yet; a CONSTANT folds exactly, and
+             * anything else is refused rather than compiled as `x ~ -1` (which
+             * would call __bxor where Lua calls __bnot). bitwise.lua:10 is `~0`. */
+            if (e->e1 && e->e1->t == N_INT) {
+                int64_t v = ~e->e1->i;
+                if (v > -32768 && v < 32768) emit(s, BC_LOADINT, r, 0, 0, (int)v);
+                else emit(s, BC_LOADK, r, 0, 0, addk(s, wb_lv_integer(v)));
+                s->nextreg = a;
+                return r;
+            }
+            emit(s, BC_BNOT, r, a, 0, 0);
+            s->nextreg = a;
+            return r;
+        }
         else { bc_err(s); return r; }
         s->nextreg = a;
         return r;
@@ -634,28 +659,26 @@ static void expr_multi(bcst *s, ex *e, int base, int nres) {
     if (!e || !s->ok) return;
     if (e->t == N_VARARG) { bc_err(s); return; }   /* `local a,b = ...`: not compiled yet */
     if (e->t == N_CALL) {
-        /* `local s, err = pcall(f, ...)` -- a multi-value call whose arguments
-         * include the varargs is not compiled yet: refuse rather than pass one
-         * value where the callee expects the whole list (sort.lua:16). */
-        int vtail = 0;
-        for (int i = 0; i < e->nlist; i++)
-            if (e->list[i] && e->list[i]->t == N_VARARG) {
-                if (!s->p->isvararg || i != e->nlist - 1) { bc_err(s); return; }
-                vtail = 1;
-            }
         int t0 = s->nextreg;
         s->nextreg = base + 1;
         expr(s, e->e1, base);
-        int nargs = 0;
+        int nargs = 0, tail = 0;
         for (int i = 0; i < e->nlist; i++) {
-            if (e->list[i] && e->list[i]->t == N_VARARG) continue;
-            int ar = newreg(s); expr(s, e->list[i], ar); nargs++;
+            ex *a = e->list[i];
+            if (a && a->t == N_VARARG) {
+                if (!s->p->isvararg || i != e->nlist - 1) { bc_err(s); return; }
+                tail = 1;
+                continue;
+            }
+            if (a && i == e->nlist - 1 && a->t == N_METHOD) { bc_err(s); return; }
+            int ar = newreg(s); expr(s, a, ar); nargs++;
         }
-        if (vtail) {
-            emit(s, BC_VARARGS, base + 1 + nargs, 0, 0, 0);
+        if (!s->ok) return;
+        if (tail == 1) {
+            emit(s, BC_VARARGS, base + 1 + nargs, 0, 0, 0);   /* copy the varargs after the fixed args */
             emit(s, BC_CALLVAR, base, nargs, 3, nres);
-        } else
-        emit(s, BC_CALL, base, nargs, nres, 0);
+        }
+        else           emit(s, BC_CALL, base, nargs, nres, 0);
         s->nextreg = t0;
         return;
     }
@@ -1132,7 +1155,7 @@ static long bc_probe = -1, bc_probe_ctr = 0;
 static const char *bc_probe_proto = "?";
 static const char *bc_opname[] = { "NOP","LOADK","LOADINT","LOADNIL","LOADBOOL","MOVE",
     "GETLOCAL","SETLOCAL","GETGLOBAL","SETGLOBAL","ADD","SUB","MUL","DIV","MOD",
-    "POW","IDIV","BAND","BOR","BXOR","SHL","SHR","CONCAT","LEN","UNM","NOT",
+    "POW","IDIV","BAND","BOR","BXOR","SHL","SHR","CONCAT","LEN","UNM","NOT","BNOT",
     "EQ","LT","LE","NE","GT","GE","JMP","JMPIF","JMPIFNOT","FORPREP","FORLOOP",
     "CALL","RETURN","CLOSE","SETTOP","NEWTABLE","GETFIELD","GETFIELDK",
     "SETFIELD","SETFIELDK","CLOSURE","NEWCELL","GETCELL","SETCELL","GETUPVAL",
@@ -1234,7 +1257,7 @@ wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
         &&L_GETLOCAL, &&L_SETLOCAL, &&L_GETGLOBAL, &&L_SETGLOBAL,
         &&L_ADD, &&L_SUB, &&L_MUL, &&L_DIV, &&L_MOD, &&L_POW, &&L_IDIV,
         &&L_BAND, &&L_BOR, &&L_BXOR, &&L_SHL, &&L_SHR, &&L_CONCAT, &&L_LEN,
-        &&L_UNM, &&L_NOT,
+        &&L_UNM, &&L_NOT, &&L_BNOT,
         &&L_EQ, &&L_LT, &&L_LE, &&L_NE, &&L_GT, &&L_GE,
         &&L_JMP, &&L_JMPIF, &&L_JMPIFNOT, &&L_FORPREP, &&L_FORLOOP,
         &&L_CALL, &&L_RETURN, &&L_CLOSE, &&L_SETTOP,
@@ -1323,6 +1346,7 @@ L_SHL: R[BC_A(I)] = wb_lv_arith(L, T_SHL, R[BC_B(I)], R[BC_C(I)]); if (L->has_er
 L_SHR: R[BC_A(I)] = wb_lv_arith(L, T_SHR, R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
 L_CONCAT: R[BC_A(I)] = wb_lv_concat(L, R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
 L_LEN: R[BC_A(I)] = wb_lv_len_value(L, R[BC_B(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_BNOT: R[BC_A(I)] = wb_lv_unary_bnot(L, R[BC_B(I)]); if (L->has_err) goto L_ERR; NEXT();
 L_UNM: {
     wb_lv_value v = R[BC_B(I)];
     if (v.t == WB_LV_INT) v.as.i = -v.as.i;
@@ -1520,7 +1544,11 @@ L_CALLALL: {
         wb_lv_value *out = NULL;
         int got = wb_lv_call_value(L, R[a], &R[a + 1], n, &out);
         if (L->has_err) goto L_ERR;
-        if (got > 200) got = 200;
+        /* Results are written to consecutive registers, so a call that returns
+         * more than fit before the vararg area must NOT be truncated -- that made
+         * sort.lua's 2000-element `select(lim, unpack(a))` compare against a
+         * chopped list. Bail out and let the AST run the chunk. */
+        if (a < 0 || a + got > BC_VARBASE) { L->bc_unsupported = 1; goto L_ERR; }
         for (int i = 0; i < got; i++) R[a + i] = out ? out[i] : wb_lv_nil();
         last_n = got;
         NEXT();

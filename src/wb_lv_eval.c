@@ -518,6 +518,27 @@ const char *wb_lv_varinfo(wb_lv *L, int which) {
     return o;
 }
 
+/* `~x` for both evaluators: one definition, so the AST and the VM cannot drift. */
+wb_lv_value wb_lv_unary_bnot(wb_lv *L, wb_lv_value v) {
+    if (v.t == WB_LV_INT) return wb_lv_integer(~v.as.i);
+    if (v.t == WB_LV_NUM || v.t == WB_LV_STR) {
+        int ok; int64_t x = to_int(L, v, &ok);
+        if (ok) return wb_lv_integer(~x);
+        if (v.t == WB_LV_NUM) {
+            wb_lv_error(L, "number%s has no integer representation (line %d)", int_rep_varinfo(L), L->curline);
+            return wb_lv_nil();
+        }
+    }
+    {
+        wb_lv_table *m = wb_lv_getmetatable(L, v);
+        wb_lv_value f = m ? wb_lv_table_get(L, m, wb_lv_str("__bnot")) : wb_lv_nil();
+        if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) return call_meta(L, f, v, v);
+    }
+    wb_lv_error(L, "attempt to perform bitwise operation on a %s value%s (line %d)",
+                wb_lv_type_name_of(v), wb_lv_varinfo(L, 0), L->curline);
+    return wb_lv_nil();
+}
+
 wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
     /* Bitwise operators are integer-only and never coerce strings -- Lua raises
      * "attempt to perform bitwise operation on a string value" for "0x10"|0,

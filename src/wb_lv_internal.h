@@ -447,6 +447,7 @@ env        *wb_lv_env_for_table(wb_lv *L, wb_lv_table *t);
 env        *wb_lv_env_for_value(wb_lv *L, wb_lv_value v);
 
 /* operators with metamethod dispatch */
+wb_lv_value wb_lv_unary_bnot(wb_lv *L, wb_lv_value v);   /* `~x`, shared by AST and VM */
 wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b);
 /* the registered name of a C function value, or NULL (argument errors name it) */
 const char *cfname_lookup(wb_lv *L, wb_lv_value v);

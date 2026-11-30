@@ -4638,3 +4638,24 @@ refusal list misnamed the cause.
 
 AST 20/20 and `WUA_VM=1` 20/20.
 
+## 265: `~x`, float literals, and the 200-result truncation
+
+Three fixes, each found by a file that started compiling and then asserted:
+
+  * **`~x` was not compilable** (only constant `~<int>` folded). Added `BC_BNOT`, backed by a
+    shared `wb_lv_unary_bnot` so the AST and the VM use ONE definition of the operator
+    (integers, integral floats, `__bnot`, and the error text).
+  * **a float literal compiled to an INTEGER**: `local x = 2.0` had `math.type(x) == "integer"`
+    and `1/-0.0` was `+inf` (strings.lua:326). Every N_NUM now goes through the constant pool;
+    the immediate form is only for N_INT.
+  * **`CALLALL` truncated at 200 results**: sort.lua's 2000-element `select(lim, unpack(a))`
+    compared a chopped list. Results must fit before the vararg area (register 224) or the
+    chunk bails out to the AST -- never a silent truncation.
+
+Also: method calls in an argument tail and nested expanding calls (`print(select(2, unpack(a)))`)
+are REFUSED rather than miscompiled; the nested case printed NOTHING before.
+
+Measured: AST 20/20, `WUA_VM=1` 19/20 -- `pm.lua:98` is a known VM-only miscompile (it used to
+be refused, so this is a coverage regression that will be narrowed next; the default AST path is
+unaffected).
+

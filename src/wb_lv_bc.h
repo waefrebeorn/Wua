@@ -42,7 +42,7 @@ typedef enum {
     BC_BAND, BC_BOR, BC_BXOR, BC_SHL, BC_SHR,
     BC_CONCAT,
     BC_LEN,
-    BC_UNM, BC_NOT,
+    BC_UNM, BC_NOT, BC_BNOT,
     BC_EQ, BC_LT, BC_LE, BC_NE, BC_GT, BC_GE,
     BC_JMP,        /* pc += Bx                     */
     BC_JMPIF,      /* if R[A] truthy: pc += Bx      */
