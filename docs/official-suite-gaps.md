@@ -6765,3 +6765,30 @@ string storage, not a change to the collector.
 That is the honest shape of the remaining work: one semantic gap (db.lua's line events), one performance
 gap (constructs.lua), and one accounting gap (the three gc files).
 
+## 358: strings are not weak-collectable -- marking them fixes count()'s magnitude
+
+Item 357 said the gc trio's difference was accounting: ours reported +4 KB where the reference kept
++4096 KB. The cause was in the MARK phase, not in the numbers: a weak `kv` table's entries were traversed
+without ever marking their STRING keys/values, so the sweep freed long strings that the table still
+referenced and `collectgarbage("count")` lost their bytes.
+
+Lua's rule is that strings are never weak-collectable: an entry keyed by a string survives any __mode, and
+an entry that dies takes its string key down with it. Both halves are now implemented (a surviving entry
+marks its string key/value; a dying entry marks neither), which is what makes
+`a[bigstring] = 25` keep its 4 MB and `a[bigstring2] = {}` release its own.
+
+Measured on the isolated sequence from gc.lua:460-466:
+
+    before -> after one collect
+    Wua:  +4100 KB -> +4 KB        (wrong: the surviving key's 4 MB vanished)
+    now:  +8196 KB -> +4100 KB     (reference: +8193 -> +4097)
+
+gengc.lua and gc6.lua stay green, and the 25-file suite is 25/25 on both executors. gc.lua itself still
+stops at :465 -- in the file's context the string born in the current cycle survives ONE MORE cycle than
+the reference's, because the sweep keeps every long string whose `gen == gc_birth_epoch` (the rule added
+for "a string created during a collection is not reclaimed by that collection"). The isolated sequence,
+which reaches the block with a fresh epoch, matches exactly; the file's earlier section leaves the epoch
+in the other state. That one-cycle slack is the remaining difference.
+
+(The GB diagnostic now prints str= as well: `WUA_GB=1`.)
+

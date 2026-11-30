@@ -3071,8 +3071,8 @@ size_t wb_lv_gc_count(wb_lv *L) {
     size_t since = (L->arena_bytes > L->gc_arena_at_collect)
                  ? L->arena_bytes - L->gc_arena_at_collect : 0;
     if (getenv("WUA_GB"))
-        fprintf(stderr, "GB live=%zu since=%zu arena=%zu used=%zu\n",
-                L->gc_live_bytes, since, L->arena_bytes, L->arena_used);
+        fprintf(stderr, "GB live=%zu str=%zu since=%zu arena=%zu used=%zu\n",
+                L->gc_live_bytes, L->str_bytes, since, L->arena_bytes, L->arena_used);
     return (L->gc_live_bytes + L->str_bytes + since) / 1024;
 }
 
@@ -3214,6 +3214,24 @@ void wb_lv_gc_collect(wb_lv *L) {
                 wb_lv_kv *kv = &t->e[j];
                 if (!kv->used || kv->tomb) continue;
                 if (kv->dead) continue;          /* a released key is not a root */
+                /* STRINGS ARE NOT WEAK-COLLECTABLE: an entry whose key or value is a
+                 * string survives the cycle no matter what __mode says, so the string
+                 * must stay alive and keep counting. Without this the sweep freed the
+                 * 2^22-byte string that gc.lua:460-468 keeps as a key with a number
+                 * value, and collectgarbage("count") dropped 4 MB too much. */
+                {
+                    /* An entry survives unless the cycle is about to drop it, and a
+                     * surviving entry keeps its string key/value alive (strings are
+                     * never weak-collectable). When it DOES die, both sides go -- that
+                     * is how `a[bigstring] = {}` releases its 4 MB key in gc.lua:461. */
+                    int dies =
+                        ((weak & GC_WEAK_V) && kv->v.t != WB_LV_STR && gc_dead_this_cycle(L, kv->v)) ||
+                        ((weak & GC_WEAK_K) && kv->k.t != WB_LV_STR && gc_dead_this_cycle(L, kv->k));
+                    if (!dies) {
+                        if (kv->k.t == WB_LV_STR && kv->k.as.s) strset_add(&g, (char *)kv->k.as.s);
+                        if (kv->v.t == WB_LV_STR && kv->v.as.s) strset_add(&g, (char *)kv->v.as.s);
+                    }
+                }
                 if (weak & GC_WEAK_K) {
                     /* the value counts only once the key is alive */
                     if (!(weak & GC_WEAK_V) && kv->k.t != WB_LV_NIL &&
