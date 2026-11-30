@@ -86,6 +86,12 @@ pool *wb_lv_pool_get(wb_lv *L);
 
 struct wb_lv_multi { int n; wb_lv_value v[]; };
 
+typedef struct wb_lv_vmroot {
+    wb_lv_value *r; int n;                 /* register file              */
+    wb_lv_value **cells; int ncells;       /* boxes captured by closures */
+    struct wb_lv_vmroot *prev;
+} wb_lv_vmroot;
+
 struct wb_lv {
     struct anode *root;
     struct istr **buckets; size_t nbuckets;
@@ -200,6 +206,11 @@ struct wb_lv {
      * it is marking; without this a 4 MB weak-key string was freed by the very
      * next allocation and gc.lua's "count after the assignment" read 4 MB short). */
     size_t gc_birth_epoch;
+    /* The register VM's live frames: a register file holds Lua values across
+     * instruction boundaries and across calls, so the collector must see them or
+     * it will free a table that is still in a register. Linked list on the C
+     * stack, one node per active VM invocation. */
+    struct wb_lv_vmroot *vmroots;
     int    bc_unsupported;                 /* the bytecode VM hit something the
                                             * first-cut compiler does not handle:
                                             * the caller falls back to the AST    */

@@ -2647,6 +2647,13 @@ void wb_lv_gc_collect(wb_lv *L) {
         }
     }
     for (int i = 0; i < L->sp && i < L->scap; i++) gcmark(&g, L->stk[i]);
+    /* Bytecode registers and closure boxes: values live there across
+     * instruction boundaries, and a call can collect. Without this the VM could
+     * hold a freed table in a register. */
+    for (wb_lv_vmroot *vr = L->vmroots; vr; vr = vr->prev) {
+        for (int i = 0; i < vr->n; i++) gcmark(&g, vr->r[i]);
+        for (int i = 0; i < vr->ncells; i++) if (vr->cells[i]) gcmark(&g, *vr->cells[i]);
+    }
     for (int i = 0; i < L->nva && L->va; i++) gcmark(&g, L->va[i]);
 
     /* propagate through entries, metatables and function environments.

@@ -3669,3 +3669,34 @@ Recorded because it is the exact failure mode this project keeps meeting: a spee
 that is silent, plausible, and wrong, caught only because a benchmark exercised a shape the
 old ones did not. `tests/bench.lua` gains `global` and `field` cases for it.
 
+## 229: generic for, multi-value results, line tracking -- and the registers were never GC roots
+
+P10 (coverage) landed as three connected pieces:
+
+  * `BC_CALL` with a result count, so a call can expand into N registers; `expr_multi`
+    implements Lua's "last expression expands" rule for `local a, b = f()` and for the
+    generic-for explist.
+  * generic `for`: the iterator triple (f, s, control) lives in registers, each iteration
+    copies it into a call block, calls for `nlist` results, breaks when the first is nil,
+    rebinds the loop variables and jumps back. `for k,v in pairs/ipairs(...)` now runs on
+    the VM -- measured 0.515 s -> 0.055 s (9.4x, PUC 0.012, so 4.6x behind).
+  * per-instruction line numbers (4 bytes per instruction) and a `WUA_BCDUMP=1`
+    disassembler. Line tracking is what turned `gengc.lua:0` into `gengc.lua:122` and made
+    the next bug findable in one look.
+
+AND that bug was serious: **the VM's register file was not a GC root**. Registers hold Lua
+values across instruction boundaries and a call can trigger a collection, so the collector
+could free a table that was still in a register -- a dangling pointer in the fast path. The
+register file and closure boxes are now published to the collector as a linked list of
+frames (`wb_lv_vmroot`, one node on the C stack per invocation) and marked as roots.
+
+The measurable effect is not speed but the suite: `gengc.lua` failed an assertion about a
+weak table being cleared, and with the roots in place it passes **on the VM path**. Green
+set 18/18 with WUA_VM=1, `tests/bench.lua` 19.53 s AST -> 0.35 s VM (55.8x), PUC 0.14 s
+(2.55x behind).
+
+Two bugs found by the disassembly, both now recorded in the code: the generic-for loop wrote
+the first result into the STATE register instead of the CONTROL register (so `next` got a
+string and said "bad argument #1 to 'next'"), and register numbering had to keep the triple
+and the call block disjoint.
+

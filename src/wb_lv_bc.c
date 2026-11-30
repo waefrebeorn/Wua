@@ -61,6 +61,7 @@ static int emit(bcst *s, int op, int a, int b, int c, int bx) {
     p->code[p->ncode].ins = BC_MK(op, a, b, c);
     p->code[p->ncode].bx = bx;
     p->code[p->ncode].ic = -1;
+    p->code[p->ncode].line = s->last_line;
     return p->ncode++;
 }
 
@@ -160,6 +161,7 @@ static int resolve_upval(bcst *s, const char *nm) {
 static int expr(bcst *s, ex *e, int dest);
 static int addkid(bcst *s, ex *fnnode);
 static void block(bcst *s, ex *b);
+static void expr_multi(bcst *s, ex *e, int base, int nres);
 static void patch_here(bcst *s, int at);
 
 static int const_int(int64_t v, int *out) { *out = (int)v; return (int64_t)*out == v; }
@@ -528,6 +530,25 @@ static void block(bcst *s, ex *b) {
     s->nextreg = save_reg;
 }
 
+/* Compile `e` into consecutive registers base..base+nres-1, letting a call expand
+ * into several values (Lua's "last expression expands" rule). Used by generic
+ * for (ipairs(t) supplies f, s, ctl) and by `local a, b = f()`. */
+static void expr_multi(bcst *s, ex *e, int base, int nres) {
+    if (!e || !s->ok) return;
+    if (e->t == N_CALL) {
+        int t0 = s->nextreg;
+        s->nextreg = base + 1;
+        expr(s, e->e1, base);
+        int nargs = 0;
+        for (int i = 0; i < e->nlist; i++) { int ar = newreg(s); expr(s, e->list[i], ar); nargs++; }
+        emit(s, BC_CALL, base, nargs, nres, 0);
+        s->nextreg = t0;
+        return;
+    }
+    expr(s, e, base);
+    for (int i = 1; i < nres; i++) emit(s, BC_LOADNIL, base + i, 0, 0, 0);
+}
+
 static void stmt(bcst *s, ex *e) {
     if (!e || !s->ok) return;
     s->last_t = (int)e->t; s->last_line = e->line;
@@ -540,12 +561,22 @@ static void stmt(bcst *s, ex *e) {
         /* registers are assigned in declaration order; the last initialiser
          * expanding to several values is not supported yet */
         if (nvals > e->nlist) { bc_err(s); return; }
-        if (e->nlist > nvals && nvals > 0 && is_multival(vals[nvals - 1])) { bc_err(s); return; }
         for (int i = 0; i < e->nlist; i++) {
             int slot = newreg(s);
-            if (i < nvals) expr(s, vals[i], slot);
-            else emit(s, BC_LOADNIL, slot, 0, 0, 0);
-            declare(s, e->names[i], slot);
+            if (i < nvals - 1) { expr(s, vals[i], slot); declare(s, e->names[i], slot); }
+            else if (i == nvals - 1) {
+                /* the last initialiser expands into the remaining names */
+                int rest = e->nlist - i;
+                if (is_multival(vals[i]) && rest > 1) {
+                    for (int k = 1; k < rest; k++) newreg(s);   /* reserve */
+                    expr_multi(s, vals[i], slot, rest);
+                    declare(s, e->names[i], slot);
+                    for (int k = 1; k < rest; k++) declare(s, e->names[i + k], slot + k);
+                    return;
+                }
+                expr(s, vals[i], slot);
+                declare(s, e->names[i], slot);
+            } else emit(s, BC_LOADNIL, slot, 0, 0, 0);
         }
         return;
     }
@@ -707,12 +738,59 @@ static void stmt(bcst *s, ex *e) {
     case N_FUNC:
         bc_err(s);
         return;
-    case N_REPEAT: case N_FORIN: case N_GOTO: case N_LABEL: case N_BREAK:
+    case N_FORIN: {
+        /* for k,v in explist do body end
+         *   f,s,ctl in registers; each iteration: copy the triple to a fresh
+         *   call block, CALL it for `nlist` results, break when the first is
+         *   nil, rebind the loop variables, run the body, jump back. */
+        int nv = (int)(intptr_t)e->e4;
+        if (nv < 1 || nv > 3) { bc_err(s); return; }          /* 4th = to-be-closed */
+        int save_nloc = s->nloc, save_reg = s->nextreg;
+        int cf = newreg(s), cs = newreg(s), cc = newreg(s), cb = newreg(s);
+        for (int i = 0; i < e->nlist; i++) newreg(s);          /* the results */
+        /* The LAST expression of the explist expands: `for i,v in ipairs(t)` is a
+         * single call yielding f, s, ctl, and evaluating it for one value left
+         * the state nil ("attempt to index a nil value"). */
+        for (int i = 0; i < nv - 1; i++) expr(s, e->list[i], cf + i);
+        if (is_multival(e->list[nv - 1])) expr_multi(s, e->list[nv - 1], cf + (nv - 1), 4 - nv);
+        else {
+            expr(s, e->list[nv - 1], cf + (nv - 1));
+            for (int i = nv; i < 3; i++) emit(s, BC_LOADNIL, cf + i, 0, 0, 0);
+        }
+        int iter = s->p->ncode;
+        emit(s, BC_MOVE, cb, cf, 0, 0);
+        emit(s, BC_MOVE, cb + 1, cs, 0, 0);
+        emit(s, BC_MOVE, cb + 2, cc, 0, 0);
+        emit(s, BC_CALL, cb, 2, e->nlist, 0);
+        int jout = emit(s, BC_JMPIFNOT, cb, 0, 0, 0);
+        /* CONTROL (cc), not state: the first result becomes the next control, and
+         * the state must survive every iteration. Writing it into cs destroyed
+         * the table and next() got a string: "bad argument #1 to 'next'". */
+        emit(s, BC_MOVE, cc, cb, 0, 0);
+        for (int i = 0; i < e->nlist; i++) {
+            int slot = cb + i;
+            if (name_is_nested(s, e->names[i])) declare(s, e->names[i], slot);
+            else {
+                int vr = newreg(s);
+                emit(s, BC_MOVE, vr, slot, 0, 0);
+                declare(s, e->names[i], vr);
+            }
+        }
+        block(s, e->e1);
+        int back = emit(s, BC_JMP, 0, 0, 0, 0);
+        s->p->code[back].bx = iter - (back + 1);
+        patch_here(s, jout);
+        s->nloc = save_nloc; s->nextreg = save_reg;
+        return;
+    }
+    case N_REPEAT: case N_GOTO: case N_LABEL: case N_BREAK:
         bc_err(s);                   /* not compiled yet: AST path handles it */
         return;
     default: bc_err(s); return;
     }
 }
+
+static void bc_dump(bc_proto *p, int depth);
 
 int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
                      const char *name, bc_proto **out) {
@@ -737,6 +815,7 @@ int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
     p->ncells = s.ncells;
     p->nup = s.nups;
     if (!s.ok) { wb_lv_bc_free(L, p); return 0; }
+    if (getenv("WUA_BCDUMP")) bc_dump(p, 0);
     *out = p;
     return 1;
 }
@@ -750,35 +829,57 @@ int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
  * honest way to rank the next optimisation: count what actually executes. */
 static unsigned long bc_count[64];
 static int bc_prof = -1;
+static const char *bc_opname[] = { "NOP","LOADK","LOADINT","LOADNIL","LOADBOOL","MOVE",
+    "GETLOCAL","SETLOCAL","GETGLOBAL","SETGLOBAL","ADD","SUB","MUL","DIV","MOD",
+    "POW","IDIV","BAND","BOR","BXOR","SHL","SHR","CONCAT","LEN","UNM","NOT",
+    "EQ","LT","LE","NE","GT","GE","JMP","JMPIF","JMPIFNOT","FORPREP","FORLOOP",
+    "CALL","RETURN","CLOSE","SETTOP","NEWTABLE","GETFIELD","GETFIELDK",
+    "SETFIELD","SETFIELDK","CLOSURE","NEWCELL","GETCELL","SETCELL","GETUPVAL",
+    "SETUPVAL" };
+
+/* WUA_BCDUMP=1: disassemble every proto after compilation. The first thing worth
+ * having when a compiled chunk misbehaves -- reading the register numbers beats
+ * guessing at them. */
+static void bc_dump(bc_proto *p, int depth) {
+    if (!p) return;
+    fprintf(stderr, "--- proto %s params=%d maxregs=%d ncells=%d nup=%d ---\n",
+            p->name ? p->name : "?", p->nparams, p->maxregs, p->ncells, p->nup);
+    for (int i = 0; i < p->ncode; i++) {
+        bc_ins *I = &p->code[i];
+        int op = BC_OP(I);
+        fprintf(stderr, "  %3d %-11s a=%d b=%d c=%d bx=%d%s\n", i,
+                (op >= 0 && op < (int)(sizeof bc_opname / sizeof bc_opname[0])) ? bc_opname[op] : "?",
+                BC_A(I), BC_B(I), BC_C(I), BC_BX(I),
+                (op == BC_CALL && BC_C(I) > 0) ? "  (multi)" : "");
+    }
+    for (int k = 0; k < p->nkids; k++) bc_dump(p->kids[k], depth + 1);
+}
+
 static void bc_prof_dump(void) {
     if (bc_prof != 1) return;
-    static const char *nm[] = { "NOP","LOADK","LOADINT","LOADNIL","LOADBOOL","MOVE",
-        "GETLOCAL","SETLOCAL","GETGLOBAL","SETGLOBAL","ADD","SUB","MUL","DIV","MOD",
-        "POW","IDIV","BAND","BOR","BXOR","SHL","SHR","CONCAT","LEN","UNM","NOT",
-        "EQ","LT","LE","NE","GT","GE","JMP","JMPIF","JMPIFNOT","FORPREP","FORLOOP",
-        "CALL","RETURN","CLOSE","SETTOP","NEWTABLE","GETFIELD","GETFIELDK",
-        "SETFIELD","SETFIELDK","CLOSURE","NEWCELL","GETCELL","SETCELL","GETUPVAL",
-        "SETUPVAL" };
     unsigned long tot = 0;
     for (int i = 0; i < 64; i++) tot += bc_count[i];
     fprintf(stderr, "BCPROF total=%lu\n", tot);
-    for (int i = 0; i < 64 && i < (int)(sizeof nm / sizeof nm[0]); i++)
-        if (bc_count[i]) fprintf(stderr, "  %-11s %10lu  %5.1f%%\n", nm[i], bc_count[i], 100.0 * (double)bc_count[i] / (double)(tot ? tot : 1));
+    for (int i = 0; i < 64 && i < (int)(sizeof bc_opname / sizeof bc_opname[0]); i++)
+        if (bc_count[i]) fprintf(stderr, "  %-11s %10lu  %5.1f%%\n", bc_opname[i], bc_count[i], 100.0 * (double)bc_count[i] / (double)(tot ? tot : 1));
 }
 
 
 wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
     wb_lv_value R[256];
     wb_lv_value *cells[256];        /* captured locals: one box per declaration */
+    wb_lv_vmroot root;              /* published to the collector for this frame */
+    int nregs_live = p->maxregs > 256 ? 256 : (p->maxregs > 0 ? p->maxregs : 8);
+    int ncells_live = p->ncells > 256 ? 256 : (p->ncells > 0 ? p->ncells : 0);
+    root.r = R; root.n = nregs_live;
+    root.cells = cells; root.ncells = ncells_live;
+    root.prev = L->vmroots;
+    L->vmroots = &root;
     /* Clear only what this proto can address. memset over the whole 256-register
      * frame is 4 KB + 2 KB of stores on EVERY call -- on a 1M-call benchmark that
      * is 6 GB of stores, and it showed up as most of the remaining gap. */
-    {
-        int nregs = p->maxregs > 256 ? 256 : p->maxregs;
-        int ncl = p->ncells > 256 ? 256 : p->ncells;
-        memset(R, 0, (size_t)(nregs > 0 ? nregs : 8) * sizeof(wb_lv_value));
-        if (ncl > 0) memset(cells, 0, (size_t)ncl * sizeof(wb_lv_value *));
-    }
+    memset(R, 0, (size_t)nregs_live * sizeof(wb_lv_value));
+    if (ncells_live > 0) memset(cells, 0, (size_t)ncells_live * sizeof(wb_lv_value *));
     for (int i = 0; i < p->nparams; i++) R[i] = (i < nargs) ? args[i] : wb_lv_nil();
     bc_ins *code = p->code;
     bc_ins *I = NULL;
@@ -805,7 +906,9 @@ wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
         &&L_CLOSURE, &&L_NEWCELL, &&L_GETCELL, &&L_SETCELL, &&L_GETUPVAL,
         &&L_SETUPVAL
     };
-#define NEXT() do { I = &code[pc++]; if (bc_prof) bc_count[BC_OP(I) & 63]++; goto *tbl[BC_OP(I)]; } while (0)
+#define NEXT() do { I = &code[pc++]; \
+        if (I->line > 0 && I->line != L->curline) L->curline = I->line; \
+        if (bc_prof) bc_count[BC_OP(I) & 63]++; goto *tbl[BC_OP(I)]; } while (0)
 #else
 #define NEXT() do { I = &code[pc++]; switch (BC_OP(I)) { default: goto L_RETURN_DONE;
 #endif
@@ -927,7 +1030,16 @@ L_FORLOOP: {
     NEXT();
 }
 L_CALL: {
-    int a = BC_A(I), n = BC_B(I);
+    int a = BC_A(I), n = BC_B(I), nres = BC_C(I);
+    if (nres > 0) {
+        /* multi-result call (a generic-for iterator, `local a,b = f()`): the
+         * general path can hand back several values, the fast VM path cannot. */
+        wb_lv_value *out = NULL;
+        int got = wb_lv_call_value(L, R[a], &R[a + 1], n, &out);
+        if (L->has_err) goto L_ERR;
+        for (int i = 0; i < nres; i++) R[a + i] = (i < got && out) ? out[i] : wb_lv_nil();
+        NEXT();
+    }
     /* VM -> VM call fast path. The general path goes through
      * wb_lv_call_value, which allocates a result vector and pushes onto the
      * value stack for EVERY call; a bytecode callee needs neither. */
@@ -942,9 +1054,9 @@ L_CALL: {
         NEXT();
     }
     wb_lv_value *out = NULL;
-    int nres = wb_lv_call_value(L, R[a], &R[a + 1], n, &out);
+    int got0 = wb_lv_call_value(L, R[a], &R[a + 1], n, &out);
     if (L->has_err) goto L_ERR;
-    R[a] = (nres > 0 && out) ? out[0] : wb_lv_nil();
+    R[a] = (got0 > 0 && out) ? out[0] : wb_lv_nil();
     NEXT();
 }
 L_RETURN: if (BC_A(I) == 255) { ret = wb_lv_nil(); goto L_RETURN_DONE; } ret = R[BC_A(I)]; goto L_RETURN_DONE;
@@ -1040,6 +1152,7 @@ L_SETUPVAL: {
 
 L_ERR:
 L_RETURN_DONE:
+    L->vmroots = root.prev;         /* the frame is gone: stop rooting it */
     return ret;
 #undef NEXT
 }

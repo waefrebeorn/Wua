@@ -71,6 +71,7 @@ typedef struct {
     uint32_t ins;                 /* op | a<<8 | b<<16 | c<<24            */
     int32_t  bx;                  /* widened operand for K/JMP (unused for most) */
     int32_t  ic;                  /* inline-cache slot, or -1              */
+    int32_t  line;                /* source line: error messages and hooks  */
 } bc_ins;
 
 /* A monomorphic inline cache: the last table a GETGLOBAL/GETFIELDK saw, the
