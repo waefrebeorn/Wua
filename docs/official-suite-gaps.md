@@ -3980,3 +3980,33 @@ box) that `env_get`/`env_assign` consult FIRST for names the closure owns, befor
 chain walk -- the VM's `GETUPVAL`/`SETUPVAL` is the same idea, and it already passes these
 tests.
 
+## 239: positional upvalues wired up; the pin walk still misses a parameter box
+
+Attempt 7 implemented what 238's research prescribed:
+
+  * `wb_lv_func` holds `upboxenv/upboxidx/upbox` -- the boxes it captured, by POSITION;
+  * `N_NAME` resolves an upvalue by DECLARATION ID -> upvalue slot (`fn_upval_index`) and
+    reads the pinned box directly, never walking the scope chain, so a later `local x` in an
+    enclosing scope cannot be mistaken for the captured one;
+  * declarations and parameters allocate a FRESH box per execution (`env_box_new`), and
+    parameter installation now also records the parameter's declaration id (`note_decl`),
+    which the pin walk needs to recognise the frame env as the owner.
+
+Measured: closure.lua still fails at :191 (`nil value (upvalue 'x')`, a parameter);
+goto.lua unchanged at :203; calls.lua improved 405 -> 403; coroutine.lua REGRESSED to
+"cannot resume non-suspended coroutine".
+
+Reverted to the committed :193 state. The wiring is right but the pin is not: for the
+parameter case the walk must be landing on an owner env whose `cellmap` entry is missing, so
+`env_box_get` creates a NEW box seeded from a presence marker (nil) instead of pinning the
+box the parameter already has. That is a two-line diagnostic away -- print (env, name, hit,
+bidx) inside the pin walk for the minimal `local function f(x) return function() return x end
+end` case -- and it should be the FIRST thing the next attempt does, before writing any more
+code. Attempts 233-239 have each ended by discovering that a mechanism I assumed was
+connected was not; one print statement would have shown this one.
+
+coroutine.lua's new failure is also worth noting: the positional path changes what a
+coroutine's frames can see, and a resume state that used to limp along now fails differently
+-- evidence that the change is not local, so it must be reverted (as it was) rather than
+shipped half-connected.
+
