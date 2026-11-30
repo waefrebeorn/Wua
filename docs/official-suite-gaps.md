@@ -3139,3 +3139,23 @@ returns an error instead of corrupting), and constructs.lua takes 119.6s where t
 file under lua54ref is immediate -- a performance profile worth taking before more
 parity work, since a suite that slow hides regression signals.
 
+## 208: the engine is ~90x slower than the reference on loops -- measured
+
+Same machine, same file, warmed by the OS, 2M-iteration loop then 500k calls:
+
+    local s=0 for i=1,2000000 do s=s+1 end     ref 0.02s   Wua 1.82s
+    local function f(a) return a+1 end
+      for i=1,500000 do s=f(s) end             ref 0.02s   Wua 2.26s
+
+That is roughly 90-110x, and it is the reason constructs.lua takes 119.6s where ref
+returns immediately. It is not a micro-inefficiency to tune: Wua executes an AST and
+resolves a variable by NAME through the scope chain on every access, while PUC executes
+register bytecode with upvalues in slots. The two structural items already on the list
+(real upvalue cells, arena reclamation) are what a fix would be built on -- a variable
+that has a cell has an address, and an address can be cached in the AST node.
+
+Recording it because it changes how the suite should be read: a 120-second constructs.lua
+means a regression there costs two minutes to notice, and any timing-sensitive test can
+turn into a timeout rather than a failure. Parity work should treat speed as a
+first-class blocker for the remaining files, not as polish.
+
