@@ -15,6 +15,8 @@
 #include <locale.h>
 
 static void f_close_any(FILE *f);   /* fclose, or _pclose for an io.popen pipe */
+static void handle_register(wb_lv_table *tab, FILE *f);
+static void handle_forget(wb_lv *L, FILE *f);
 /* open-stream registry (see filereg below) */
 static void filereg_add(wb_lv *L, FILE *f);
 static int filereg_take(wb_lv *L, FILE *f);
@@ -1205,6 +1207,7 @@ static wb_lv_value i_open(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_table_set(L, t, wb_lv_str("f"), wb_lv_integer((int64_t)(intptr_t)f));
     wb_lv_table_set(L, t, wb_lv_str("closed"), wb_lv_bool(0));
     wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = t;
+    handle_register(t, f);
     mark_file(L, r, 0);          /* userdata with the shared method table */
     return r;
 }
@@ -1728,6 +1731,9 @@ static wb_lv_value i_write(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         }
     }
     FILE *out = default_out(L);
+    if (getenv("WUA_IODBG"))
+        fprintf(stderr, "WR to=%p n=%d first=%d\n", (void *)out, n,
+                (n > 0 && a[0].t == WB_LV_STR) ? (int)(unsigned char)a[0].as.s[0] : -1);
     for (int i = 0; i < n; i++) {
         wb_lv_value v = a[i];
         if (v.t == WB_LV_STR) fwrite(v.as.s, 1, v.slen, out);
@@ -1940,6 +1946,10 @@ static wb_lv_value i_output(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         if (L->has_err) return wb_lv_nil();
     }
     wb_lv_set_global(L, "__wua_stdout", h);
+    if (getenv("WUA_IODBG")) {
+        wb_lv_value ff = (h.t == WB_LV_TABLE) ? wb_lv_table_get(L, h.as.tab, wb_lv_str("f")) : wb_lv_nil();
+        fprintf(stderr, "OUT set f=%lld\n", (ff.t == WB_LV_INT) ? (long long)ff.as.i : -1LL);
+    }
     return h;
 }
 /* the method and the library function are different in Lua: `f.close()` with no
@@ -1960,8 +1970,12 @@ static wb_lv_value i_close(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         return wb_lv_multi_value(L, all, 2);
     }
     FILE *f = get_file(L, a[0], 1);
+    if (getenv("WUA_IODBG"))
+        fprintf(stderr, "CLOSE f=%p (tab f=%lld)\n", (void *)f,
+                (long long)(wb_lv_table_get(L, a[0].as.tab, wb_lv_str("f")).as.i));
     if (!f) return wb_lv_nil();
     f_close_any(f);
+    handle_forget(L, f);        /* no stale handle may wrap a closed FILE* */
     /* Forget the pointer: the C runtime reuses a freed FILE*, so a table that
      * kept it would close an unrelated handle when the collector finalizes it
      * (files.lua:208 opens a handle that an old table's __gc closed at :220). */
@@ -1999,6 +2013,31 @@ static wb_lv_value i_type(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 }
 /* A pipe from _popen must be closed with _pclose (fclose leaks the child and
  * loses its status), so every close site goes through f_close_any. */
+/* Every open handle table, so a close can INVALIDATE the table that wraps that
+ * FILE*. Without it a closed pointer stays in an old handle, the C runtime hands
+ * the same address to the next io.open, and the stale handle then reads/closes
+ * the NEW stream (measured: files.lua's second binary dump was written to a
+ * handle whose FILE* had already been closed, so the file came back empty). */
+static struct { FILE *f; wb_lv_table *tab; } wua_handles[256];
+static int wua_nhandles;
+static void handle_register(wb_lv_table *tab, FILE *f) {
+    if (!tab || !f) return;
+    for (int i = 0; i < wua_nhandles; i++) if (wua_handles[i].f == f) { wua_handles[i].tab = tab; return; }
+    if (wua_nhandles < 256) { wua_handles[wua_nhandles].f = f; wua_handles[wua_nhandles].tab = tab; wua_nhandles++; }
+}
+static void handle_forget(wb_lv *L, FILE *f) {
+    for (int i = 0; i < wua_nhandles; i++)
+        if (wua_handles[i].f == f) {
+            wb_lv_table *t = wua_handles[i].tab;
+            if (t) {
+                wb_lv_table_set(L, t, wb_lv_str("f"), wb_lv_integer(0));
+                wb_lv_table_set(L, t, wb_lv_str("closed"), wb_lv_bool(1));
+            }
+            wua_handles[i] = wua_handles[--wua_nhandles];
+            return;
+        }
+}
+
 static FILE *wua_pipes[64]; static int wua_npipes;
 static int pipe_close(FILE *f) {
     for (int i = 0; i < wua_npipes; i++)
@@ -2040,6 +2079,7 @@ static wb_lv_value i_popen(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_table_set(L, t, wb_lv_str("closed"), wb_lv_bool(0));
     wb_lv_table_set(L, t, wb_lv_str("__pipe"), wb_lv_bool(1));
     wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = t;
+    handle_register(t, pf);
     mark_file(L, r, 0);
     return r;
 }
@@ -2065,6 +2105,7 @@ static wb_lv_value i_tmpfile(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_table_set(L, t, wb_lv_str("f"), wb_lv_integer((int64_t)(intptr_t)f));
     wb_lv_table_set(L, t, wb_lv_str("closed"), wb_lv_bool(0));
     wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = t;
+    handle_register(t, f);
     mark_file(L, r, 0);
     return r;
 }

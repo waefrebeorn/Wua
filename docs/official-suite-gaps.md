@@ -7293,3 +7293,20 @@ command began with the word "nil" -- `'nil' is not recognized as an internal or 
 scratch runner now sets arg[-1] = its own path, and binary-trees then produces output byte-identical to
 the reference (5 lines, all stages) at 0.63 s against 0.21 s for the reference when forking workers.
 
+## 381: a closed FILE* could be wrapped by a stale handle (use-after-close hardened)
+
+Hunting the bucket-layout failure (docs/perf-research.md) found a real memory-safety hole on its own: a
+handle table keeps `f` as an integer, and NOTHING invalidated that table when the stream was closed by a
+different path. The C runtime hands the same FILE* address to the next io.open, so an old handle then
+reads, writes or closes the NEW stream -- fwrite on an already-freed FILE* silently discards data (which
+is exactly the shape of the failing dump: it was written to the right pointer, closed, and the file came
+back empty).
+
+Now: every handle table is registered when created (`handle_register`, io.open / io.tmpfile / io.popen)
+and unregistered on close (`handle_forget`), which zeroes that table's `f` and sets `closed`. Verified:
+suite 25/25 on both executors with the 16-slot baseline; the WUA_IODBG trace shows `OUT set f=X`,
+`WR to=X`, `CLOSE f=X` consistently.
+
+It does NOT explain the 4-slot bucket failure -- files.lua:567 still fails with 4 slots -- so that
+hypothesis is eliminated too. Kept because the hole was real and unguarded.
+
