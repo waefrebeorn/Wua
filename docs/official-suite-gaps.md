@@ -3816,3 +3816,38 @@ of which local is captured, so attempt 2 should use the parser's declaration ids
 219) to decide boxing statically instead of boxing lazily when a closure happens to be
 created.
 
+## 234: cells attempt 2 -- the presence fix carries it further, then a wrong-env box
+
+Attempt 2 kept attempt 1's design and fixed the flaw that mattered most: a boxed name now
+leaves a PRESENCE MARKER in `e->t`, and every ownership test consults `cellmap` as well as
+`t` (`env_owner_of` is cell-aware). Box seeding also converts the marker back to a real nil,
+and `env_set` does the same on the box path.
+
+Measured (unchanged files, only src/ modified):
+
+    closure.lua     :266 -> :191   much further, new failure
+    goto.lua        :203 -> :203
+    calls.lua       :405 -> :405
+    coroutine.lua   :218 -> :218
+
+The new failure is precise: `closure.lua:191: attempt to perform arithmetic on a table value
+(upvalue 'x')` -- `x` is PARAMETER of `f`, so the box for a parameter was seeded from the
+wrong scope (or with the marker itself) and held a table. Two candidate causes, both
+recorded because both need checking next time:
+
+  * parameter installation probably writes the frame env's table directly rather than through
+    `env_set`, so a box created for a parameter can be seeded from a DIFFERENT scope in the
+    chain -- `env_owner_of`'s `decl >= 0` branch SKIPS scopes whose recorded declaration id
+    does not match, and parameters have no declaration id, so it can walk past the frame that
+    actually holds the value;
+  * every writer of a scope's table must be audited for box awareness, not just
+    `env_set`/`env_assign`/`env_get`: a single direct `wb_lv_table_set` on a boxed name makes
+    the box stale and the scope inconsistent.
+
+Reverted again (`git checkout -- src/`), tree green. The lesson from two attempts is now
+sharp enough to change the approach rather than retry it: boxing cannot be introduced lazily
+at closure creation and discovered by name. It has to be decided where the DECLARATION runs
+-- `N_LOCAL`, parameter installation, loop control -- using the parser's declaration ids
+(items 213/219), exactly as the bytecode compiler does it, with the box created at that
+moment so per-iteration freshness is automatic.
+
