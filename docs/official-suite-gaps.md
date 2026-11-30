@@ -3596,3 +3596,27 @@ patches in labelled steps (each asserting its anchor) rebuilt it; the second cra
 `list[]` is never set. Both are recorded because both are the same lesson: an anchor that
 silently matches a superset deletes code without saying so.
 
+## 226: two cheap VM wins found by measurement, and one silent-wrong-answer bug
+
+Found by looking at the code with "what does every call actually cost?" in mind:
+
+  * `wb_lv_bc_run` cleared the WHOLE 256-register frame plus the cell array on every
+    invocation -- 6 KB of stores per call. Now it clears only `maxregs` registers and
+    `ncells` cells. Measured (min of 3): upvalue bench 1.87x, method 1.48x, calls 1.29x.
+  * VM->VM calls went through `wb_lv_call_value`, which allocates a result vector and
+    pushes onto the value stack for every call. A bytecode callee needs neither: BC_CALL
+    now calls `wb_lv_bc_run` directly when the callee is a bytecode closure. Measured:
+    calls 1.48x, upvalues 1.45x, methods 1.25x.
+
+Aggregate: `tests/bench.lua` -- which now compiles fully -- goes from **16.62 s on the AST
+to 0.43 s on the VM (38.7x), against PUC at 0.15 s (2.9x behind)**. Per bench, min of 3:
+calls 0.052 s vs PUC 0.018 (2.9x), upvalues 0.045 vs 0.017 (2.6x), methods 0.028 vs 0.011
+(2.5x), closures 0.040 vs 0.021 (1.9x).
+
+And a bug the official suite caught, which is exactly why it is run with WUA_VM=1: gengc.lua
+failed with "attempt to call a nil value". The cause was not the suite -- it was
+`local _, f = coroutine.resume(co)`: the compiler took ONE value from a multi-value call and
+filled the second local with nil. A silent wrong answer, the worst failure mode. The compiler
+now refuses `local a, b = f()` (and `return f()`) instead of truncating, so those chunks run on
+the AST. Green set 19/19 with WUA_VM=1.
+

@@ -350,6 +350,14 @@ static int expr(bcst *s, ex *e, int dest) {
 
 static void stmt(bcst *s, ex *e);
 
+/* An expression that can produce more than one value. Where extra values matter
+ * -- `local a, b = f()` and `return f()` -- the compiler must REFUSE rather than
+ * keep the first one: gengc.lua's `local _, f = coroutine.resume(co)` was
+ * silently given nil for `f` and failed at the next call. */
+static int is_multival(ex *e) {
+    return e && (e->t == N_CALL || e->t == N_METHOD || e->t == N_VARARG);
+}
+
 /* Collect every N_NAME inside the nested functions of `body` (recursively): a
  * local with one of these names has to live in a cell so a child can capture it.
  * Name-based and therefore conservative -- shadowing may box a local no closure
@@ -500,6 +508,7 @@ static void stmt(bcst *s, ex *e) {
         /* registers are assigned in declaration order; the last initialiser
          * expanding to several values is not supported yet */
         if (nvals > e->nlist) { bc_err(s); return; }
+        if (e->nlist > nvals && nvals > 0 && is_multival(vals[nvals - 1])) { bc_err(s); return; }
         for (int i = 0; i < e->nlist; i++) {
             int slot = newreg(s);
             if (i < nvals) expr(s, vals[i], slot);
@@ -604,6 +613,7 @@ static void stmt(bcst *s, ex *e) {
     case N_RETURN: {
         if (e->nlist == 0) { emit(s, BC_RETURN, 255, 0, 0, 0); return; }
         if (e->nlist > 1) { bc_err(s); return; }
+        if (is_multival(e->list[0])) { bc_err(s); return; }   /* return f(): all results */
         int r = expr(s, e->list[0], -1);
         emit(s, BC_RETURN, r, 0, 0, 0);
         return;
@@ -704,8 +714,15 @@ int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
 wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
     wb_lv_value R[256];
     wb_lv_value *cells[256];        /* captured locals: one box per declaration */
-    memset(R, 0, sizeof R);
-    memset(cells, 0, sizeof cells);
+    /* Clear only what this proto can address. memset over the whole 256-register
+     * frame is 4 KB + 2 KB of stores on EVERY call -- on a 1M-call benchmark that
+     * is 6 GB of stores, and it showed up as most of the remaining gap. */
+    {
+        int nregs = p->maxregs > 256 ? 256 : p->maxregs;
+        int ncl = p->ncells > 256 ? 256 : p->ncells;
+        memset(R, 0, (size_t)(nregs > 0 ? nregs : 8) * sizeof(wb_lv_value));
+        if (ncl > 0) memset(cells, 0, (size_t)ncl * sizeof(wb_lv_value *));
+    }
     for (int i = 0; i < p->nparams; i++) R[i] = (i < nargs) ? args[i] : wb_lv_nil();
     bc_ins *code = p->code;
     bc_ins *I = NULL;
@@ -815,6 +832,19 @@ L_FORLOOP: {
 }
 L_CALL: {
     int a = BC_A(I), n = BC_B(I);
+    /* VM -> VM call fast path. The general path goes through
+     * wb_lv_call_value, which allocates a result vector and pushes onto the
+     * value stack for EVERY call; a bytecode callee needs neither. */
+    if (R[a].t == WB_LV_FUNCTION && R[a].as.fn->bc) {
+        wb_lv_func *callee = R[a].as.fn;
+        wb_lv_func *save = L->cur_fn;
+        L->cur_fn = callee;
+        wb_lv_value r = wb_lv_bc_run(L, callee->bc, &R[a + 1], n);
+        L->cur_fn = save;
+        if (L->has_err || L->bc_unsupported) goto L_ERR;
+        R[a] = r;
+        NEXT();
+    }
     wb_lv_value *out = NULL;
     int nres = wb_lv_call_value(L, R[a], &R[a + 1], n, &out);
     if (L->has_err) goto L_ERR;
