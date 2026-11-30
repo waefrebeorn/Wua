@@ -4312,5 +4312,30 @@ Measured: 8/16/32/60/64/100/150/200 locals all correct; calls.lua :415 passes an
 process-local blob by design (docs, item 190), so reading a real PUC bytecode chunk is a
 documented gap, not a regression.
 
-Green: 20/20 AST. 
+Green: 20/20 AST.
+
+## 251: db.lua's line-hook tests need INSTRUCTION-level lines -- the VM has them
+
+db.lua:25 (`wrong trace!!`) is `test(s, expected_lines)`: it hooks line events over a snippet
+and compares the exact sequence. Measured scope with a non-asserting copy of the file (asserts
+turned into prints): 55 line events, **3 mismatches**, then the count assert fails. The
+mismatches are extra/merged events -- our AST fires line events at STATEMENTS, PUC fires them
+per bytecode line entry, and those two tables are not the same shape.
+
+The decisive measurement: run the same file with per-function compilation on.
+
+    db.lua, AST               fails at :25   (wrong trace)
+    db.lua, WUA_VM_FUNCS=1    fails at :104  << 79 lines further
+    db.lua, WUA_VM=1          fails at :25   (chunk refused, so the AST runs)
+
+So the VM's per-instruction `line` field already reproduces the line-event sequences the AST
+cannot. db.lua is a VM-coverage problem, not a line-attribution puzzle -- the right work is to
+widen what the VM compiles, not to hand-tune AST line events (which is what every previous
+attempt at db.lua did).
+
+:104 under the hybrid is a different item (`getinfo(1).name/namewhat == "f"/"local"` for a
+function assigned to an existing local, inside a loop with breaks); the isolated shapes match
+PUC, so it depends on carried state and needs the hybrid path traced.
+
+Green unchanged: 20/20 AST.
 
