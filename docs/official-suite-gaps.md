@@ -7453,3 +7453,30 @@ bytecode compiler's `bc_err` path must not scribble on the parser's message.
 
 Reverted; suite 25/25 both executors, tree clean.
 
+## 385: a new chunk starts with a clean error state
+
+`load` installed the new chunkname and parsed, but left the previous error text in `L->err` and
+`L->has_err` in place. Clear them per load. Suite 25/25 both executors; no behaviour change measured on the
+corpus (it is a hygiene fix -- the failure that led here turned out to be something else, see below).
+
+## The dest-propagation codegen corrupts ARGUMENT registers (characterised, not fixed)
+
+Retried the "left operand into the destination register" change on top of the error-state fix and traced
+what `checksyntax` actually receives. The failing call is
+
+    checksyntax("'aa'", "", "'aa'", 1)
+
+and inside the function:
+
+    prog  = "syntax error"      <- the PREVIOUS call's program text
+    token = "'''"              <- mangled
+
+i.e. the callee's ARGUMENTS are stale/mangled, not the error buffer. So the change breaks argument
+register layout for a call whose argument expression needs a temporary -- a real VM codegen bug, and the
+reason errors.lua went red. That is what has to be understood before db.lua's temporary slot indices can be
+pursued: `compile_args` hands every argument its own register from `base+1`, while dest propagation lets a
+nested expression write into the destination register, so the two schemes can disagree about where the next
+argument goes.
+
+Reverted the codegen change; kept the error-state clear. Suite 25/25 both executors.
+

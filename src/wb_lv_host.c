@@ -1721,6 +1721,12 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     }
     const char *save_chunk = L->chunkname;
     L->chunkname = chunkname;
+    /* A NEW chunk starts with a CLEAN error state. Without this, a message left by
+     * an earlier failed load could be returned as THIS chunk's error (a syntax
+     * error reported with the previous program's name and token), which is exactly
+     * what made errors.lua's checksyntax see `[string "syntax error"]` where it
+     * expected `[string "'aa'"]`. */
+    L->err[0] = 0; L->has_err = 0; L->has_err_obj = 0;
     wb_lv_pool_get(L);
     ex *root = NULL;
     const char *err = wb_lv_parse_driver_n(L, src, srclen, L->pool, &root);
