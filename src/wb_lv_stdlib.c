@@ -1825,6 +1825,44 @@ static wb_lv_value d_setupvalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 /* debug.upvalueid(f, n): a value that is equal for two closures sharing the
  * same variable. Wua has no cells, so the identity is the (scope, name) pair,
  * which is exactly one cell per variable in this model. */
+/* A light userdata stands for a pointer: debug.upvalueid hands one out for a cell
+ * and the same cell must give the same value every time (errors.lua, closure.lua).
+ * Identity is cached, one table per pointer. */
+static wb_lv_value light_udata(wb_lv *L, void *ptr) {
+    wb_lv_value reg = wb_lv_get_global(L, "__wua_lightud");
+    if (reg.t != WB_LV_TABLE) {
+        reg.t = WB_LV_TABLE; reg.as.tab = wb_lv_table_new(L, 0, 16);
+        if (!reg.as.tab) return wb_lv_nil();
+        wb_lv_set_global(L, "__wua_lightud", reg);
+    }
+    wb_lv_value key = wb_lv_integer((int64_t)(intptr_t)ptr);
+    wb_lv_value got = wb_lv_table_get(L, reg.as.tab, key);
+    if (got.t == WB_LV_TABLE) return got;
+    wb_lv_table *t = wb_lv_table_new(L, 0, 0);
+    if (!t) return wb_lv_nil();
+    t->is_lightud = 1; t->ud_ptr = ptr;
+    wb_lv_value v; v.t = WB_LV_TABLE; v.as.tab = t;
+    wb_lv_table_set(L, reg.as.tab, key, v);
+    return v;
+}
+
+/* Only a FULL userdata has a uservalue; we have none (file handles carry no
+ * uservalue either), so this always raises -- with PUC's wording. */
+static wb_lv_value d_setuservalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    (void)ud; (void)n;
+    const char *nm = cfname_lookup(L, L->cur_cf);
+    wb_lv_error(L, "bad argument #1 to '%s' (userdata expected, got %s)",
+                nm ? nm : "setuservalue",
+                (a[0].t == WB_LV_TABLE && a[0].as.tab && a[0].as.tab->is_lightud)
+                    ? "light userdata" : wb_lv_type_name_of(a[0]));
+    return wb_lv_nil();
+}
+
+static wb_lv_value d_getuservalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    (void)L; (void)a; (void)n; (void)ud;
+    return wb_lv_nil();
+}
+
 static wb_lv_value d_upvalueid(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     /* A C closure has one upvalue in Lua 5.4 and it has an id (closure.lua:262
@@ -1835,8 +1873,7 @@ static wb_lv_value d_upvalueid(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         char k[96];
         snprintf(k, sizeof k, "cfn|%p|%p", (const void *)a[0].as.cf.f,
                  a[0].as.cf.ud);
-        wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = upvalue_cell(L, k, "1");
-        return r;
+        return light_udata(L, (void *)upvalue_cell(L, k, "1"));
     }
     if (n < 2 || a[0].t != WB_LV_FUNCTION || !a[0].as.fn) return wb_lv_nil();
     wb_lv_func *fn = a[0].as.fn;
@@ -1866,7 +1903,7 @@ static wb_lv_value d_upvalueid(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (!owner) owner = (const void *)fn->defining;
     snprintf(key, sizeof key, "%p|%s|%d", owner, nm, decl);
     wb_lv_table *cell = upvalue_cell(L, key, nm);
-    wb_lv_value r; r.t = WB_LV_TABLE; r.as.tab = cell; return r;
+    return light_udata(L, (void *)cell);
 }
 /* debug.upvaluejoin(f1, n1, f2, n2): make two closures share a variable. In
  * this model a variable IS a (scope, name) slot, so this can only be honoured
@@ -1895,6 +1932,7 @@ void wb_lv_register_debug(wb_lv *L) { cfname_prefix = "debug.";
     D("getmetatable", d_getmetatable); D("setmetatable", d_setmetatable);
     D("getupvalue", d_getupvalue); D("setupvalue", d_setupvalue);
     D("upvalueid", d_upvalueid); D("upvaluejoin", d_upvaluejoin);
+    D("setuservalue", d_setuservalue); D("getuservalue", d_getuservalue);
     D("getregistry", d_getregistry);
 #undef D
     wb_lv_value tv; tv.t = WB_LV_TABLE; tv.as.tab = t;

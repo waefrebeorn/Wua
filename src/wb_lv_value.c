@@ -104,7 +104,7 @@ const char *wb_lv_tostring_intern(wb_lv *L, wb_lv_value v) {
          * metatable __name prints that name instead of "table" (luaL_tolstring:
          * kind = __name or the type name). strings.lua:250 relies on it. */
         const char *kind = (v.as.tab && v.as.tab->is_thread) ? "thread"
-                         : (v.as.tab && v.as.tab->is_userdata) ? "userdata" : "table";
+                         : (v.as.tab && (v.as.tab->is_userdata || v.as.tab->is_lightud)) ? "userdata" : "table";
         wb_lv_table *mt = v.as.tab ? v.as.tab->meta : NULL;
         if (mt) {
             wb_lv_value nm = wb_lv_table_get(L, mt, wb_lv_str("__name"));
@@ -167,6 +167,7 @@ const char *wb_lv_type_name_of(wb_lv_value v) {
     if (v.t == WB_LV_TABLE && v.as.tab && v.as.tab->is_thread) return "thread";
     /* PUC's io handles are userdata whose type NAME is "FILE*", and its messages
      * use that: "bad 'for' initial value (number expected, got FILE*)" */
+    if (v.t == WB_LV_TABLE && v.as.tab && v.as.tab->is_lightud) return "light userdata";
     if (v.t == WB_LV_TABLE && v.as.tab && v.as.tab->is_userdata) return "FILE*";
     return wb_lv_type_name(v.t);
 }

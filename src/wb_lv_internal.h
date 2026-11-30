@@ -220,6 +220,10 @@ struct wb_lv_table {
      * keeps the internal representation and fixes what Lua sees. */
     int is_thread;
     int is_userdata;                 /* a file handle: type(v) == "userdata" */
+    int is_lightud;                  /* a light userdata (debug.upvalueid): type()
+                                      * says "userdata" but messages say
+                                      * "light userdata" and it has no uservalue */
+    void *ud_ptr;                    /* the identity a light userdata stands for */
 };
 
 /* --------------------------------------------------------------- parser */
@@ -329,6 +333,8 @@ typedef struct env { struct env *parent; wb_lv_table *t; wb_lv_table *consts;
                      void *fnid; } env;   /* reused: repeat body scope re-filled per iteration */
 
 struct wb_lv_func {
+    int strip;                 /* dumped without debug info: errors read "?:-1:"
+                                * and name no variables (errors.lua:282) */
     unsigned gcgen;            /* the epoch this closure was last found live:
                                 * weak tables must be able to release a
                                 * function (gc.lua:438-443 stores __gc in a

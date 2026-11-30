@@ -85,6 +85,9 @@ void wb_lv_error(wb_lv *L, const char *fmt, ...) {
                 wb_lv_format_err(L->err, sizeof L->err, L->chunkname, (int)L->flines[k], raw);
             else
                 snprintf(L->err, sizeof L->err, "%s", raw);
+        } else if (L->cur_fn && L->cur_fn->strip) {
+            /* no debug info: PUC reports "?:-1:" and cannot name the variable */
+            wb_lv_format_err(L->err, sizeof L->err, "?", -1, raw);
         } else
             wb_lv_format_err(L->err, sizeof L->err, L->chunkname, L->curline, raw);
         L->has_err = 1;
@@ -407,6 +410,7 @@ static void set_pending_from_node(wb_lv *L, env *en, ex *n) {
 }
 
 const char *wb_lv_varinfo(wb_lv *L, int which) {
+    if (L->cur_fn && L->cur_fn->strip) return "";   /* stripped: no names */
     static char buf[2][96];
     char *o = buf[which ? 1 : 0];
     ex *e = which ? L->cur_right : L->cur_left;

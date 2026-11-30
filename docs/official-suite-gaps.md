@@ -2335,3 +2335,30 @@ errors.lua now has exactly ONE message mismatch left, measured by instrumenting
 checkmessage: the light-userdata case, which needs debug.upvalueid/setuservalue and
 a light-userdata type we do not have at all. Green 19/19.
 
+## 176: light userdata exists, and a stripped dump really is stripped
+
+debug.upvalueid returned one of our internal tables, so type() said "table" where
+PUC says "userdata", and debug.setuservalue did not exist at all. A light userdata
+is now a table with is_lightud and an identity pointer, cached so the same cell
+gives the same value:
+
+    type(x)        -> userdata          (only MESSAGES say "light userdata")
+    tostring(x)    -> userdata: 0x...
+    setuservalue(x, {}) -> bad argument #1 to 'debug.setuservalue'
+                           (userdata expected, got light userdata)
+    getuservalue(x) -> nil
+    upvalueid(f,1) == upvalueid(f,1) -> true
+
+string.dump(f, true) marked nothing, so a reloaded "stripped" function kept its
+source name, its line numbers and its variable names. The blob now carries the strip
+mark; load clears src/defline/endline and sets fn->strip, after which an error reads
+"?:-1:" with no varinfo -- measured identical to lua54ref on all four shapes:
+
+    stripped:    ?:-1: attempt to perform arithmetic on a table value
+    not stripped: st.lua:8: attempt to perform arithmetic on a table value (local 'a')
+
+With both, errors.lua has ZERO message/checkerr mismatches (measured by
+instrumenting both helpers). It now dies of "not enough memory" instead -- deep
+recursion with no call-depth limit, which is the next real gap (cstack.lua wants the
+same "stack overflow").
+

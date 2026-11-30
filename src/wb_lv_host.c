@@ -203,6 +203,10 @@ static wb_lv_value cfn_type(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     /* Lua raises "bad argument #1 to 'type' (value expected)" when called with
      * no argument -- pcall(type) must be false, not return "nil". */
     if (n < 1) { wb_lv_error(L, "bad argument #1 to 'type' (value expected)"); return wb_lv_nil(); }
+    /* type() reports "userdata" for a light userdata too; only MESSAGES say
+     * "light userdata" (luaT_typenames has the long name for errors). */
+    if (args[0].t == WB_LV_TABLE && args[0].as.tab && args[0].as.tab->is_lightud)
+        return wb_lv_str(wb_lv_intern(L, "userdata", 8));
     return wb_lv_str(wb_lv_type_name_of(args[0]));
 }
 
@@ -1184,7 +1188,7 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     int binary = 0;   /* a string.dump() blob: loaded without line info */
     if (args[0].t == WB_LV_STR) {
         src = args[0].as.s; srclen = args[0].slen;
-        if (srclen == 16 && !memcmp(src, "\x1bWuaDump", 8)) {
+        if (srclen == 16 && (!memcmp(src, "\x1bWuaDump", 8) || !memcmp(src, "\x1bWuaDumS", 8))) {
             if (mode && !strchr(mode, 'b'))
                 return load_syntax_error(L, "attempt to load a binary chunk (mode is 't')");
             /* a dump of a Lua function made by THIS process: hand back a copy
@@ -1199,6 +1203,9 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
                  * sharing the original closure's scope made a dumped function
                  * still read a = 20 where calls.lua:403 expects nil. */
                 cp->defining = NULL;
+        if (!memcmp(src, "\x1bWuaDumS", 8)) {     /* dumped with strip=true */
+            cp->strip = 1; cp->src = NULL; cp->defline = 0; cp->endline = 0;
+        }
                 cp->defline = -1; cp->endline = -1;
                 cp->activelines = NULL; cp->nactivelines = 0;
                 cp->src = NULL;
@@ -1206,7 +1213,7 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
                 return rv;
             }
         }
-        if (srclen >= 8 && !memcmp(src, "\x1bWuaDump", 8)) {
+        if (srclen >= 8 && (!memcmp(src, "\x1bWuaDump", 8) || !memcmp(src, "\x1bWuaDumS", 8))) {
             /* Wua has no bytecode: the blob stands in for a chunk that can
              * only be inspected (db.lua loads a dump to look at the
              * activelines, which must be empty). */
@@ -1281,10 +1288,10 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         srclen = len;
         if (mode && !strchr(mode, 't')) {
             /* a reader may also be feeding a dump: only refuse when it is text */
-            int isdump = (srclen == 16 && !memcmp(src, "\x1bWuaDump", 8));
+            int isdump = (srclen == 16 && (!memcmp(src, "\x1bWuaDump", 8) || !memcmp(src, "\x1bWuaDumS", 8)));
             if (!isdump) return load_syntax_error(L, "attempt to load a text chunk (mode is 'b')");
         }
-        if (srclen == 16 && !memcmp(src, "\x1bWuaDump", 8)) {
+        if (srclen == 16 && (!memcmp(src, "\x1bWuaDump", 8) || !memcmp(src, "\x1bWuaDumS", 8))) {
             if (mode && !strchr(mode, 'b')) {
                 free(buf);
                 return load_syntax_error(L, "attempt to load a binary chunk (mode is 't')");

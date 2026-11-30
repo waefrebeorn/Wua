@@ -1633,7 +1633,11 @@ static wb_lv_value cfn_dump(wb_lv *L, wb_lv_value *a, int n, void *ud) {
      * not portable across processes (there is no bytecode), but it round-trips
      * within one, which is what the standard tests exercise. */
     char buf[16];
-    memcpy(buf, "\x1bWuaDump", 8);
+    /* strip=true removes debug info in PUC: the reloaded function has no source
+     * name and no lines, so errors read "?:-1:" and name no variables. We keep
+     * the magic but mark the blob. */
+    int strip = (n >= 2 && wb_lv_truthy(a[1]));
+    memcpy(buf, strip ? "\x1bWuaDumS" : "\x1bWuaDump", 8);
     wb_lv_func *fp = a[0].as.fn;
     memcpy(buf + 8, &fp, sizeof fp);
     wb_lv_value r; r.t = WB_LV_STR;
