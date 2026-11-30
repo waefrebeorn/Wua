@@ -76,9 +76,16 @@ void wb_lv_error(wb_lv *L, const char *fmt, ...) {
         va_end(ap);
         /* PUC's luaL_error adds luaL_where(L,1); for a C function that is the
          * empty string, so "bad argument #1 to 'math.sin'" carries NO position. */
-        if (L->cur_cf.t == WB_LV_CFUNCTION && !strncmp(raw, "bad argument ", 13))
-            snprintf(L->err, sizeof L->err, "%s", raw);
-        else
+        if (L->cur_cf.t == WB_LV_CFUNCTION && !strncmp(raw, "bad argument ", 13)) {
+            /* luaL_where(L,1) is the position of the C function's CALLER: a Lua
+             * caller gives its own line, a C caller (pcall) gives "" */
+            int k = L->nframes - 2;
+            while (k >= 0 && L->cframes[k]) k--;
+            if (k >= 0 && !L->cframes[k])
+                wb_lv_format_err(L->err, sizeof L->err, L->chunkname, (int)L->flines[k], raw);
+            else
+                snprintf(L->err, sizeof L->err, "%s", raw);
+        } else
             wb_lv_format_err(L->err, sizeof L->err, L->chunkname, L->curline, raw);
         L->has_err = 1;
     }

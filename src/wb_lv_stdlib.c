@@ -26,8 +26,8 @@ static int64_t check_int(wb_lv *L, wb_lv_value v, const char *who, int n) {
  * "bad argument #1 to '?'" when the function was passed as a VALUE. Registration
  * records name -> function in one table, and the library prefix is supplied by the
  * registering block. */
-static const char *cfname_prefix = "";
-static void cfname_set2(wb_lv *L, void *f, void *ud, const char *name) {
+const char *cfname_prefix = "";
+void cfname_set2(wb_lv *L, void *f, void *ud, const char *name) {
     wb_lv_value reg = wb_lv_get_global(L, "__wua_cfnname");
     if (reg.t != WB_LV_TABLE) {
         reg.t = WB_LV_TABLE; reg.as.tab = wb_lv_table_new(L, 0, 64);
@@ -41,7 +41,7 @@ static void cfname_set2(wb_lv *L, void *f, void *ud, const char *name) {
     wb_lv_table_set(L, reg.as.tab, wb_lv_str(wb_lv_intern(L, key, strlen(key))),
                     wb_lv_str(wb_lv_intern(L, full, strlen(full))));
 }
-static const char *cfname_lookup(wb_lv *L, wb_lv_value v) {
+const char *cfname_lookup(wb_lv *L, wb_lv_value v) {
     wb_lv_value reg = wb_lv_get_global(L, "__wua_cfnname");
     if (reg.t != WB_LV_TABLE || v.t != WB_LV_CFUNCTION || !v.as.cf.f) return NULL;
     char key[64];

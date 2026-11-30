@@ -361,6 +361,10 @@ env        *wb_lv_env_for_value(wb_lv *L, wb_lv_value v);
 
 /* operators with metamethod dispatch */
 wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b);
+/* the registered name of a C function value, or NULL (argument errors name it) */
+const char *cfname_lookup(wb_lv *L, wb_lv_value v);
+void cfname_set2(wb_lv *L, void *f, void *ud, const char *name);
+extern const char *cfname_prefix;
 wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b);
 int         wb_lv_len(wb_lv *L, wb_lv_value v, size_t *out);
 wb_lv_value wb_lv_len_value(wb_lv *L, wb_lv_value v);

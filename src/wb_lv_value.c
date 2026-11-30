@@ -71,7 +71,10 @@ double wb_lv_tonumber(wb_lv_value v, int *ok) {
 int64_t wb_lv_tointeger(wb_lv_value v, int *ok) {
     if (v.t == WB_LV_INT) { if (ok) *ok = 1; return v.as.i; }
     if (v.t == WB_LV_NUM) {
-        if (v.as.n >= -9.2233720368547758e18 && v.as.n < 9.2233720368547758e18) {
+        /* F2Ieq: only an INTEGRAL float converts. 3.3 has no integer
+         * representation, and string.rep('a', 3.3) must raise (errors.lua). */
+        if (v.as.n >= -9.2233720368547758e18 && v.as.n < 9.2233720368547758e18 &&
+            v.as.n == floor(v.as.n)) {
             if (ok) *ok = 1;
             return (int64_t)v.as.n;
         }

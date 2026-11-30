@@ -2260,3 +2260,26 @@ case (we do not create light userdata at all -- D.setuservalue is absent), "(FIL
 expected, got My Type)" (a typecheck that should raise and does not), and one
 missing "has no integer representation" error.
 
+## 172: integers are integral, and a C-argument error carries its CALLER's position
+
+Two corrections with real semantics behind them:
+
+wb_lv_tointeger accepted any float and truncated it, so string.rep('a', 3.3)
+quietly returned "aaa". PUC's conversion is F2Ieq: only an INTEGRAL float
+converts. Now 3.3 raises "bad argument #2 to 'string.rep' (number has no integer
+representation)" while 3.0 still converts, and string.sub(s, 2.5) raises too.
+
+An argument error's position is the CALLER's, not the callee's: luaL_where(L,1)
+from inside a C function is the Lua frame that called it, and the empty string
+when that caller is C. So
+
+    pcall(math.sin, io.stdin)                     -> bad argument ... (no position)
+    pcall(function() return math.sin(io.stdin) end) -> pf.lua:4: bad argument ...
+
+Both verified against lua54ref. The string library also registers its C
+function names now ('string.rep', 'table.concat') instead of the bare 'rep'.
+
+Green 19/19. errors.lua still :30. Known imperfect: an anonymous-function caller
+reports line 0 in one shape, and check_i says "has no integer representation" where
+PUC says "(number expected, got table)" for a non-number argument.
+

@@ -337,7 +337,8 @@ static wb_lv_value s_len(wb_lv *L, wb_lv_value *a, int n) {
 static int64_t check_i(wb_lv *L, wb_lv_value v, const char *who, int n) {
     int ok;
     int64_t i = wb_lv_tointeger(v, &ok);
-    if (!ok) wb_lv_error(L, "bad argument #%d to '%s' (number has no integer representation)", n, who);
+    if (!ok) wb_lv_error(L, "bad argument #%d to '%s' (number has no integer representation)",
+                         n, cfname_lookup(L, L->cur_cf) ? cfname_lookup(L, L->cur_cf) : who);
     return i;
 }
 
@@ -1632,12 +1633,12 @@ static wb_lv_value cfn_dump(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     return r;
 }
 
-void wb_lv_register_string(wb_lv *L) {
+void wb_lv_register_string(wb_lv *L) { cfname_prefix = "string.";
     wb_lv_table *t = wb_lv_table_new(L, 0, 16);
     wb_lv_set_global(L, "string", (wb_lv_value){.t = WB_LV_TABLE, .as.tab = t});
 
 #define S(name, fn) { wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf.f = fn; v.as.cf.ud = NULL; \
-    wb_lv_table_set(L, t, wb_lv_str(name), v); }
+    wb_lv_table_set(L, t, wb_lv_str(name), v); cfname_set2(L, (void *)(fn), NULL, name); }
     S("len", cfn_len);
     S("sub", cfn_sub);
     S("rep", cfn_rep);
