@@ -135,6 +135,8 @@ struct wb_lv {
                                 /* (flines below is the per-frame current line) */
     unsigned char cframes[512];     /* 1 = this level is a C function */
     unsigned short flines[512];     /* last line executed in that frame */
+    /* the scope each frame's locals live in: debug.getlocal(level) walks this */
+    struct env *fenvs[512];
     /* the tail call in flight keeps its call-site name: the continuation runs in
      * this frame, but the traceback row for it is named like any other call */
     const char *tail_name;
@@ -404,7 +406,11 @@ typedef struct env { struct env *parent; wb_lv_table *t; wb_lv_table *consts;
                       * scopes made outside a call. A name found in a scope with
                       * fnid == the running function is a local; found above it, an
                       * upvalue -- which is what the error messages must say. */
-                     void *fnid; } env;   /* reused: repeat body scope re-filled per iteration */
+                     void *fnid;
+                     /* declaration order of the bindings in THIS scope, so
+                      * debug.getlocal(i) can number them like PUC numbers stack
+                      * slots (params first, then locals as declared) */
+                     const char **ord; int nord, cord; } env;   /* reused: repeat body scope re-filled per iteration */
 
 struct wb_lv_func {
     int strip;                 /* dumped without debug info: errors read "?:-1:"
@@ -447,6 +453,11 @@ env        *wb_lv_env_for_table(wb_lv *L, wb_lv_table *t);
 env        *wb_lv_env_for_value(wb_lv *L, wb_lv_value v);
 
 /* operators with metamethod dispatch */
+/* debug.getlocal/setlocal: number the active bindings of a frame's scopes the way
+ * PUC numbers stack slots. frameno is an index into L->frames; returns 0 when out
+ * of range. Implemented in wb_lv_eval.c, which owns the env internals. */
+int wb_lv_debug_local(wb_lv *L, int frameno, int idx, const char **name,
+                      wb_lv_value *val, int write, wb_lv_value newval);
 wb_lv_value wb_lv_unary_bnot(wb_lv *L, wb_lv_value v);   /* `~x`, shared by AST and VM */
 wb_lv_value wb_lv_arith(wb_lv *L, int op, wb_lv_value a, wb_lv_value b);
 /* the registered name of a C function value, or NULL (argument errors name it) */

@@ -4917,3 +4917,34 @@ suite's own port convention (`if _port then return end`), because the probe harn
 and provides `arg[0..]` the way the interpreter does. That is a SKIP, not a pass, and is recorded
 as such. Everything else in the 21-file set stayed green: AST 21/21, `WUA_VM=1` 21/21.
 
+## 278: debug.getlocal / debug.setlocal implemented (they were stubs)
+
+`d_getlocal` was `return wb_lv_nil();` -- every `debug.getlocal(level, i)` call returned nil, so
+files.lua's `gettoclose` (which walks the loop's locals looking for the to-be-closed file) found
+nothing and every file test past :443 failed. `debug.setlocal` did not exist in the library at all.
+
+Implemented:
+
+  * every scope (`env`) now records its bindings in DECLARATION ORDER (`ord`), filled where a
+    binding is installed: parameters, `local x = ...`, `local x` and `local function x`;
+  * every frame records the scope its call created (`L->fenvs[]`), set right after the call env
+    exists;
+  * `wb_lv_debug_local()` numbers the active bindings of a frame the way PUC numbers stack slots:
+    the frame's own scopes only (`env->fnid` must equal that frame's function -- the callee's scopes
+    are on the same chain and must NOT be reported), outermost first, so parameters come before
+    body locals and block locals;
+  * levels count LUA frames only. The first version used `nframes - level` and landed on C rows
+    (`fenvs[]` NULL, so everything answered nil);
+  * `debug.getlocal(f, i)` returns parameter `i`'s name, and `getlocal(level, 0)` returns no values.
+
+Measured against the reference:
+
+    function f(a, b) local c = 3 ... getlocal(1, i)      ours: 1=a:10 2=b:20 3=c:3   PUC: same
+    caller chain, getlocal(2, i) from a nested function  ours: a=11 b=2 inner=...    PUC: same
+
+Suite unchanged: AST 21/21, `WUA_VM=1` 21/21.
+
+Not done yet: the for-loop's internal "(for state)" variables are not exposed, so files.lua's
+`gettoclose` still cannot find the loop's to-be-closed handle -- that is the next step on that file
+(the closing itself already works: a `for l in io.lines(f)` closes f at loop end, verified).
+

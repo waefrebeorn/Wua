@@ -229,6 +229,22 @@ static void env_set(wb_lv *L, env *e, const char *name, wb_lv_value v) { if (L->
         e->envtbl = v.as.tab;
 }
 
+/* Record a binding in declaration order (debug.getlocal numbers them in this
+ * order: params first, then locals as they are declared). A reused loop scope
+ * re-declares the same names every iteration, so an existing entry is skipped. */
+static void env_ord_add(wb_lv *L, env *e, const char *name) {
+    if (!e || !name) return;
+    for (int i = 0; i < e->nord; i++)
+        if (e->ord[i] && !strcmp(e->ord[i], name)) return;
+    if (e->nord >= e->cord) {
+        int nc = e->cord ? e->cord * 2 : 8;
+        const char **no = (const char **)realloc(e->ord, (size_t)nc * sizeof(*no));
+        if (!no) return;
+        e->ord = no; e->cord = nc;
+    }
+    e->ord[e->nord++] = name;
+}
+
 /* The table unresolved names belong to: the innermost `_ENV` visible in the
  * scope chain. Lua compiles every global access as _ENV.name, so
  * `do local _ENV = mt; A = 1 end` writes mt.A; the implicit per-call _ENV entry
@@ -1748,6 +1764,7 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
             if ((L->hook_mask & 4) && !L->in_hook) L->hook_lastline = -1;   /* not while the hook itself runs */
         }
         env *e = new_env(L, fn->defining);
+        if (L->nframes > 0 && L->nframes <= 512) L->fenvs[L->nframes - 1] = e;
         if (e) e->fnid = fn;              /* this frame's scopes belong to `fn` */
         if (!e) {
             free(pending);
@@ -1784,6 +1801,7 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
         for (int i = 0; i < fn->nparams; i++) {
             if (fn->pdecl) note_decl(L, e, fn->params[i], fn->pdecl[i]);
             if (i < 32 && (fn->parammask & (1u << i))) env_box_new(L, e, fn->params[i]);
+            env_ord_add(L, e, fn->params[i]);
             env_set(L, e, fn->params[i], (i < nargs) ? args[i] : wb_lv_nil());
         }
 
@@ -2117,6 +2135,7 @@ end" -> 3) */
                 if (e->op & 2) env_box_new(L, en, e->names[i]);
                 env_set(L, en, e->names[i], wb_lv_nil());
                 if (e->updecl) note_decl(L, en, e->names[i], e->updecl[i]);
+                env_ord_add(L, en, e->names[i]);
             }
             L->curline = save;
             return wb_lv_nil();
@@ -2163,6 +2182,7 @@ end" -> 3) */
             if (e->op & 2) env_box_new(L, en, e->names[i]);
             env_set(L, en, e->names[i], lv);
             if (e->updecl) note_decl(L, en, e->names[i], e->updecl[i]);
+            env_ord_add(L, en, e->names[i]);
             if (attrs && (attrs[i] & 1) && en->consts)
                 wb_lv_table_set(L, en->consts, wb_lv_str(e->names[i]), wb_lv_bool(1));
             if (attrs && (attrs[i] & 2)) {
@@ -2269,6 +2289,7 @@ end" -> 3) */
     case N_LOCALFUNC: {
         wb_lv_value f = eval(L, e->e1, en);
         env_set(L, en, e->name, f);
+        env_ord_add(L, en, e->name);
         L->curline = save;
         return wb_lv_nil();
     }
@@ -2772,6 +2793,53 @@ static void gcmark(gctx *g, wb_lv_value v) {
     } else if (v.t == WB_LV_MULTI) {
         for (int i = 0; v.as.multi && i < v.as.multi->n; i++) gcmark(g, v.as.multi->v[i]);
     }
+}
+
+/* debug.getlocal / debug.setlocal backend.
+ *
+ * PUC numbers a frame's active bindings as stack slots: parameters first, then the
+ * locals of the body (and of whatever block scopes are open) in declaration order.
+ * Wua keeps bindings in env tables, so each env records its declaration order
+ * (`ord`) and each frame records the scope its call created (`fenvs`).
+ */
+static wb_lv_value env_local_read(wb_lv *L, env *e, const char *name) {
+    int bi = env_boxidx(L, e, name);
+    if (bi >= 0) return *e->boxv[bi];
+    wb_lv_value v = wb_lv_table_get(L, e->t, wb_lv_str(name));
+    if (v.t == WB_LV_TABLE && v.as.tab == L->nil_local) v = wb_lv_nil();
+    return v;
+}
+
+int wb_lv_debug_local(wb_lv *L, int frameno, int idx, const char **name,
+                      wb_lv_value *val, int write, wb_lv_value newval) {
+    if (frameno < 0 || frameno >= L->nframes || frameno >= 512) return 0;
+    env *fe = L->fenvs[frameno];
+    if (!fe) return 0;
+    env *chain[64]; int nc = 0;
+    env *top = (L->envtop > 0) ? L->envst[L->envtop - 1] : fe;
+    void *owner = (void *)L->frames[frameno];
+    for (env *c = top; c && nc < 64; c = c->parent) {
+        /* only scopes that belong to THIS frame: the callee's scopes are on the
+         * same chain, and PUC would not report them for a caller's level */
+        if (c->fnid == owner) chain[nc++] = c;
+        if (c == fe) break;
+    }
+    if (nc == 0) { chain[0] = fe; nc = 1; }
+    if (nc == 0 || chain[nc - 1] != fe) { nc = 1; chain[0] = fe; }
+    int seen = 0;
+    for (int k = nc - 1; k >= 0; k--) {              /* outermost (params) first */
+        env *c = chain[k];
+        for (int j = 0; j < c->nord; j++) {
+            const char *nm = c->ord[j];
+            if (!nm) continue;
+            if (++seen != idx) continue;
+            if (write) { env_set(L, c, nm, newval); return 1; }
+            if (name) *name = nm;
+            if (val) *val = env_local_read(L, c, nm);
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /* The quantity the collector paces on: the same estimate count reports, i.e.
