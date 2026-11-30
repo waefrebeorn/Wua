@@ -358,3 +358,23 @@ CALLALL's count did not chain through two levels of CALLVAR. Reverted; suite 25/
 Next attempt must propagate the inner result count explicitly (fixed args + the inner CALLALL's `last_n`
 must both reach the outer CALLVAR), not rely on a single `last_n` slot.
 
+### Second attempt, and the exact missing piece
+
+Reworked the recursion to pick the right opcode per level (CALLALL when the inner call has no expansion,
+CALLVAR(c=1) when it does). That made t7/t10 compile AND run correctly (1.732050808, matching PUC), so the
+compiler side of the chain is right. It is still wrong for MULTI-VALUE chaining, and the reason is in the
+VM, not the compiler:
+
+    L_CALLVAR: ... vm_unpack(r, &R[a], 1); NEXT();
+
+CALLVAR keeps exactly ONE result and never updates `last_n`, so a second CALLVAR above it reads a STALE
+count. Measured on `f(g(h()))` where h returns 3 and g returns select('#',...): PUC prints 1, this build
+printed 1 1 1, and `(...)(h())` gave 2 against PUC's 3. Silent wrong values -> reverted again; suite
+25/25 both executors, tree clean.
+
+To land this properly, CALLVAR needs an "expand" mode (keep ALL results and publish `last_n`, exactly what
+L_CALLALL does today) and the compiler must emit that mode for every level of the chain. That is a VM
+opcode-semantics change plus a compiler change, which is why it is not being rushed here: the refusal it
+removes is worth 200x on three benchmarks, and shipping it half-right would silently truncate results in
+programs that nobody would think to test.
+
