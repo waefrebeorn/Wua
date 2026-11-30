@@ -6878,3 +6878,30 @@ if its line info mirrored PUC's codegen.
 That is what stands between 65/73 and 68/73 on this corpus; the other two real gaps are speed
 (constructs.lua, item 360) and sub-KB accounting (the gc trio, item 359).
 
+## 362: perf profile of the string-building path -- where the 50-150x actually goes
+
+Item 360 measured the whole workload; this isolates it (50000 iterations each, `WUA_VM=1` vs reference):
+
+    store int  t[i] = i                0.006 s   / 0.000 s
+    store str  t[i] = "x" (constant)   0.006 s   / 0.000 s
+    read+add                           0.008 s   / 0.001 s
+    concat 2 constants  "x" .. "y"     0.002 s   / 0.001 s
+    s:sub(i, i+8)  (unique strings)    0.055 s   / 0.001 s     1.10 us/op
+    {}  (table allocation)             0.046 s   / 0.002 s     0.92 us/op
+    tostring(i)  unique                0.409 s   / 0.006 s
+    tostring(1)  SAME value            0.665 s   / 0.003 s    13.30 us/op   <-- not interning
+    "x" .. i                           0.884 s   / 0.006 s
+    "x" .. f  (float)                  2.815 s   / 0.030 s    56.30 us/op
+
+So table stores, constant-key stores, arithmetic and allocation are all fine (within 6-10x of C). The
+whole gap is ONE call: `tostring()` of a NUMBER costs ~13 us where the reference's costs 0.06 us, and
+that is independent of interning -- `tostring(1)`, the same value 50000 times, is the SLOWEST case.
+String construction itself is cheap by comparison (`s:sub` 1.10 us, which allocates and interns a new
+9-byte string every iteration).
+
+NEGATIVE RESULT (reverted): replacing `snprintf("%lld")` with a hand-rolled digit loop in
+`wb_lv_tostring_intern` changed nothing measurable (3.52 vs 3.60 us per tostring), so number formatting
+is not the cost -- it is the `tostring` CALL path (`cfn_tostring`: getmetatable lookup, then
+`wb_lv_tostring_intern`, then a strlen'd value). The next step is to instrument that function's three
+pieces separately rather than guessing again.
+
