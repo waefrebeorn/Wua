@@ -2927,6 +2927,12 @@ static void gcmark(gctx *g, wb_lv_value v) {
             gcadd(g, v.as.fn->defining->t);
             gcadd(g, v.as.fn->defining->consts);
         }
+        /* A closure's captured boxes are reached through the OPEN SCOPES that own them
+         * (the root scan above), which is where a box is created. Walking the closure's
+         * own upbox/upvals arrays here was measured to blow the C stack in pm.lua under
+         * WUA_VM=1: a bytecode closure's cell array is not the same object as an AST
+         * closure's box array, and treating them alike read past the end. */
+        (void)0;
     } else if (v.t == WB_LV_MULTI) {
         for (int i = 0; v.as.multi && i < v.as.multi->n; i++) gcmark(g, v.as.multi->v[i]);
     }
@@ -3069,6 +3075,15 @@ void wb_lv_gc_collect(wb_lv *L) {
              * mid-statement (files.lua:220's handle, finalized inside the loop
              * that still used it). */
             for (int k = 0; k < L->envst[i]->nclose; k++) gcmark(&g, L->envst[i]->closev[k]);
+            /* BOXES ARE ROOTS. A captured local keeps its value in a box that only the
+             * env and the closures pointing at it reference -- neither of which the
+             * collector walked, so a boxed local's value could be swept while it was
+             * still in scope. Measured: `local C = setmetatable({}, {__mode="kv"})` plus
+             * one closure capturing C left C's weak entries permanently uncleared
+             * (`C[1] == nil` false where the reference says true), because the table had
+             * been collected out from under the box. */
+            for (int k = 0; L->envst[i]->boxv && k < L->envst[i]->nbox; k++)
+                if (L->envst[i]->boxv[k]) gcmark(&g, *L->envst[i]->boxv[k]);
         }
     }
     for (int i = 0; i < L->sp && i < L->scap; i++) gcmark(&g, L->stk[i]);

@@ -6091,3 +6091,36 @@ be used with prints inserted, not retyped.
 Rule for the next attempt: insert prints INTO the real file (copy + patch a line), never retype a block
 from memory of the source listing.
 
+## 329: ROOT CAUSE -- boxes were not GC roots, and coroutine.lua PASSES
+
+The four-line reproduction of the whole coroutine.lua failure:
+
+    local C = setmetatable({}, {__mode="kv"})
+    do local w = function() end; C[1] = w end
+    local zz = function () return C end     -- capturing C puts it in a BOX
+    collectgarbage()
+    print(C[1] == nil)                      -- reference: true   Wua: false
+
+A captured local's value lives in a `wb_lv_value *` box held by `env->boxv[]` and pointed at by
+closures. The collector walked NEITHER: the root scan covered globals, scopes' tables and `<close>`
+lists but never `boxv`, and the closure mark covered `defining` but not its boxes. So a boxed local's
+value could be swept out from under a live scope. For a weak table that shows up as entries that are
+never cleared (the table had been collected, so the weak-clearing pass no longer sees it), and in
+coroutine.lua it surfaced 250 lines away as the testC branch's closure capturing `C`, which boxed the
+weak table and made `assert(C[1] == undef)` fail.
+
+Fix: the root scan now marks `*env->boxv[k]` for every open scope. Boxes are only reachable through
+the scope that owns them (a closure's copy is the same pointer), so that one loop covers both.
+
+Measured: the four-line repro prints true; coroutine.lua exits 0 and prints OK on BOTH paths --
+`coroutine` is the 24th file in the green set: **24/24 on AST and 24/24 under WUA_VM=1**.
+
+Two things recorded rather than hidden:
+  * marking a closure's own `upbox`/`upvals` arrays in the same change blew the C stack in pm.lua
+    under WUA_VM=1 (a bytecode closure's cell array is not an AST closure's box array); that walk was
+    removed, since the scope-rooted marking above already covers boxes. Upvalue CELLS of a bytecode
+    closure are therefore still not marked directly -- they are reachable through the scope that owns
+    them, which is the same invariant, but it needs its own test.
+  * on the VM path the weak-table repro prints false even WITHOUT the capture, so the VM path does not
+    clear weak entries at all. Separate defect, now isolated by the same four lines.
+
