@@ -7310,3 +7310,17 @@ suite 25/25 on both executors with the 16-slot baseline; the WUA_IODBG trace sho
 It does NOT explain the 4-slot bucket failure -- files.lua:567 still fails with 4 slots -- so that
 hypothesis is eliminated too. Kept because the hole was real and unguarded.
 
+## 382: the VM now records call frames (tracebacks had none)
+
+`bc_run_body` never touched `L->frames[]`/`L->cframes[]`/`L->nframes`, so every traceback under `WUA_VM=1`
+was `--- frames (0) ---`: `debug.traceback`, `xpcall` with a handler and error levels all saw an empty
+stack. Measured before/after on a 6-deep recursive error: one frame (`4`) -> `2,2,2,2,2,2,2,2,4`.
+
+Recording all ten metadata slots cost 27% of every call (0.120 -> 0.153 us/call, nbody 0.13 -> 0.18 s), so
+the frame records FOUR stores only -- `cframes`, `frames`, `flines`, `nframes` -- and a VM frame is always
+a Lua frame, so the name/where/chunk are derivable from `frames[]`. Cost at four stores: 0.123 us/call
+(+2.5%), nbody 0.13 s.
+
+Known divergence, recorded rather than hidden: in the deep-recursion probe our VM traceback has ONE extra
+outermost row (`...,4,1`) that PUC does not print. Suite 25/25 both executors; `pcall` messages identical.
+

@@ -1324,6 +1324,25 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
      * epilogue, and a stack-resident root then left the collector walking a dead
      * frame (math.lua / bitwise.lua 0xC0000005). */
     if (L->nvmroots < 64) { rootd = L->nvmroots; L->vmroots[rootd] = root; L->nvmroots = rootd + 1; }
+    /* PUSH A CALL FRAME. The VM never did, so every traceback under WUA_VM=1 was
+     * "--- frames (0) ---" and xpcall error handlers saw no stack at all
+     * (errors.lua:528 scores that; docs/perf-research.md). The AST path pushes the
+     * same set of slots at its call site; the VM has the callee in L->cur_fn. */
+    int vslot = -1;
+    {
+        wb_lv_func *vfn = L->cur_fn;
+        if (L->nframes < 512 && L->nframes >= 0) {
+            vslot = L->nframes;
+            /* FOUR stores, not ten: the metadata arrays are separate cache lines and
+             * writing all of them cost 27% of every call. Only the frame pointer, the
+             * C flag, the line and the count are recorded; the name/where/chunk are
+             * derived from `frames[]` on demand (a VM frame is always a Lua frame). */
+            L->cframes[vslot] = 0;
+            L->frames[vslot] = vfn;
+            L->flines[vslot] = (unsigned short)(L->curline > 0 ? L->curline : (vfn ? vfn->defline : 0));
+            L->nframes = vslot + 1;
+        }
+    }
     /* Clear only what this proto can address. memset over the whole 256-register
      * frame is 4 KB + 2 KB of stores on EVERY call -- on a 1M-call benchmark that
      * is 6 GB of stores, and it showed up as most of the remaining gap. */
@@ -1393,6 +1412,7 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
         I = &code[pc++]; \
         if (I->line > 0 && I->line != L->curline) { \
             L->curline = I->line; \
+            if (vslot >= 0) L->flines[vslot] = (unsigned short)L->curline; \
             if (L->hook_mask & 4) { wb_lv_fire_line_hook(L, L->curline); \
                                     if (L->has_err) goto L_ERR; } } \
         if (bc_prof) bc_count[BC_OP(I) & 63]++; \
@@ -1888,6 +1908,7 @@ L_RETURN_DONE:
      * the whole function and would close everything a second time. */
     if (!L->bc_unsupported) vm_close_slots(L, R, tbc_slot, &ntbc, 0);
     if (rootd >= 0 && L->nvmroots > rootd) L->nvmroots = rootd;   /* the frame is gone */
+    if (vslot >= 0 && L->nframes == vslot + 1) L->nframes = vslot;   /* pop our frame */
     return ret;
 #undef NEXT
 }
