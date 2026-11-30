@@ -7134,3 +7134,24 @@ wrong (it reported 1, not 2). One event away from db.lua.
 
 Suite 25/25 on both executors.
 
+## 372: db.lua's line-trace section PASSES -- the remaining gaps were loop/if/function exit lines
+
+Item 371 left one event missing in `local function foo()\nend`. Chasing it found five separate
+attribution rules the reference applies that we did not, each measured against `lua54ref`:
+
+  * a FUNCTION reports its `end` line for an implicit return -- the gate tested `fn->chunkroot`, which is
+    set for EVERY closure parsed from a chunk (it is how upvalues resolve), so the event fired for none
+    of them. It now tests `defline > 0` (a chunk's is 0). `local function f()\nend\nf()` -> 2,3,2 ✓;
+  * a GLOBAL function statement (`function g() ... end`) reports the `end` line and then the statement's
+    own line (`2,1,3,2`); a LOCAL one reports only the end line (`2,3,2`). Both shapes now match;
+  * an `if` with an ELSE branch did not report the `end` line -- only the then-branch did
+    (db.lua:145 expects {2,5,6});
+  * a WHILE loop reports the `end` line when the condition finally fails (1,2,3,4,3,4,3,5) but NOT when
+    a `break` left it (1,2,3,6);
+  * FOR loops never reported it at all, and the parser never even RECORDED `endline` for them:
+    `parse_loop_body` set `P->endline` and both for-paths dropped it (db.lua:178 and :183 end with it).
+
+Result: db.lua's entire line-trace section -- the block that had blocked the file since item 324 -- now
+passes on both executors, and the file's first failure moves from :25 to :222, which is a different
+feature entirely (not line tracing).
+

@@ -945,6 +945,8 @@ static ex *parse_stmt(parser *P) {
             if (s->pdecl) s->pdecl[0] = P->scdecl[P->nsc - 1];
             if (s->pdecl && s->pdecl[0] >= 0 && s->pdecl[0] < P->cdeclnode && P->declnode) P->declnode[s->pdecl[0]] = s;
             int m = 0; s->e4 = parse_loop_body(P, U_END, &m);
+            s->endline = P->endline;      /* the `end`: the line the hook reports when the
+                                          * loop exits normally (db.lua:178,183) */
             P->nsc = save_var;
             if (!(m & U_END)) perr_here(P, "'end' expected");
             return s;
@@ -974,6 +976,7 @@ static ex *parse_stmt(parser *P) {
             if (s->pdecl && s->pdecl[i] >= 0 && s->pdecl[i] < P->cdeclnode && P->declnode) P->declnode[s->pdecl[i]] = s;
         }
         int m = 0; s->e1 = parse_loop_body(P, U_END, &m);   /* the loop body */
+        s->endline = P->endline;          /* the `end` line, as above */
         P->nsc = save_vars;
         if (!(m & U_END)) perr_here(P, "'end' expected");
         return s;

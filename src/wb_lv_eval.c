@@ -1805,7 +1805,10 @@ int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int narg
      * firing it added a phantom event whenever the source ended with a newline
      * (measured: `local b={10}\na=b[1]+b[1]\nb=4\n` traced 4,1,3,4,3,4,5,6 against the
      * reference's 4,1,3,4,3,4,5 -- db.lua's "large gaps" chunk ends with a blank line). */
-    if (!L->has_err && !body_ret && fn->endline > 0 && (L->hook_mask & 4) && !fn->chunkroot) {
+    /* A function, not a chunk: `chunkroot` is set for EVERY closure parsed from a
+     * chunk (it is how upvalues are resolved), so it cannot tell them apart -- but a
+     * real function always has a `linedefined` >= 1 while a chunk's is 0/-1. */
+    if (!L->has_err && !body_ret && fn->endline > 0 && (L->hook_mask & 4) && fn->defline > 0) {
         const char *kc = L->chunkname;
         if (fn->src) L->chunkname = fn->src;
         fire_line_hook(L, fn->endline);
@@ -2214,7 +2217,13 @@ wb_lv_value wb_lv_exec(wb_lv *L, ex *e, env *en, int *was_return) {
 local function f()
 end" -> 3) */
         case N_LOCALFUNC: if (e->e1) fire_line_hook(L, e->e1->endline); break;
-        case N_FUNCSTAT:  if (e->e2) fire_line_hook(L, e->e2->endline); break;
+        /* `function g() ... end` (a GLOBAL function statement): PUC emits the
+         * function's `end` line, then the statement's own line (the SETTABUP that
+         * stores it), then the call -- measured against the reference:
+         * 2,1,3,2 for a two-line definition. A LOCAL function fires no statement
+         * line (its CLOSURE result IS the local), which is why db.lua:134's chunk
+         * is {2,3,2,...} and this one is {2,1,3,...}. */
+        case N_FUNCSTAT:  if (e->e2) { fire_line_hook(L, e->e2->endline); fire_line_hook(L, e->line); } break;
         case N_FUNC: break;                                              /* its statement owns it */
         case N_DO: break;   /* a do-block's own line is its inner statements' */
         /* An assignment whose value is a binary/logical operator does NOT report
@@ -2477,7 +2486,13 @@ end" -> 3) */
                 L->curline = save; return r;
             }
         }
-        if (e->e3) { wb_lv_value r = exec(L, e->e3, en, was_return); L->curline = save; return r; }
+        if (e->e3) {
+            wb_lv_value r = exec(L, e->e3, en, was_return);
+            /* the ELSE branch reports the `end` line too -- the then-branch above always
+             * did, and db.lua:145's `if nil then a=1 else a=2 end` expects {2,5,6}. */
+            if ((L->hook_mask & 4) && e->endline && !*was_return) fire_line_hook(L, e->endline);
+            L->curline = save; return r;
+        }
         /* the instruction after an if is at the closing 'end', and PUC's line
          * hook reports it (db.lua's {2,3,4,7}) */
         if ((L->hook_mask & 4) && e->endline && !*was_return) fire_line_hook(L, e->endline);
@@ -2485,6 +2500,7 @@ end" -> 3) */
         return wb_lv_nil();
     }
     case N_WHILE: {
+        int broke = 0;
         for (;;) {
             /* the condition line is reported on every test, and again when the
              * test fails (lua54ref: 1,2,3,4,3,4,3,5) */
@@ -2499,10 +2515,14 @@ wb_lv_value r = exec(L, e->e2, en, &wr);
             if (wr) { *was_return = 1; L->curline = save; return r; }
             if (L->has_err) break;
             if (L->has_goto) {
-                if (L->goto_label == NULL) L->has_goto = 0;   /* break */
+                if (L->goto_label == NULL) { L->has_goto = 0; broke = 1; }   /* break */
                 break;
             }
         }
+        /* the `end` line is reported when the loop runs to its natural exit
+         * (lua54ref: 1,2,3,4,3,4,3,5) but NOT when a `break` left it (the same
+         * loop with `if ... then break end` traces 1,2,3,6 and has no end event) */
+        if (!broke && (L->hook_mask & 4) && e->endline) fire_line_hook(L, e->endline);
         L->curline = save;
         return wb_lv_nil();
     }
@@ -2676,6 +2696,9 @@ wb_lv_value r = exec(L, e->e2, en, &wr);
         /* each iteration popped its own scope: no trailing pop, or the
          * ENCLOSING scope is removed and every local of the enclosing block
          * silently stops being a GC root (weak tables then stop being swept). */
+        /* the `end` line at the loop's natural exit (db.lua:178 expects
+         * {1,2,1,2,1,2,1,3}); a `break` reports none, as in WHILE */
+        if ((L->hook_mask & 4) && e->endline && !L->has_goto && !L->has_err) fire_line_hook(L, e->endline);
         L->curline = save;
         return wb_lv_nil();
     }
@@ -2789,6 +2812,9 @@ wb_lv_value r = exec(L, e->e2, en, &wr);
         }
         if (ls) env_run_close(L, ls, L->has_err != 0, L->has_err_obj ? L->err_obj : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err))));
         if (ls) env_pop(L);
+        /* the `end` line at the loop's natural exit (db.lua:183 expects
+         * {1,2,1,2,1,3} -- the last 3 is the `end`) */
+        if ((L->hook_mask & 4) && e->endline) fire_line_hook(L, e->endline);
         L->curline = save;
         return wb_lv_nil();
     }
