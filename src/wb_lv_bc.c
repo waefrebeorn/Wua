@@ -576,6 +576,57 @@ static int is_multival(ex *e) {
  * reaches, which costs a copy and is never wrong. Only fields that really are
  * expression pointers are walked: a blind e1/e2/e3 descent segfaulted with
  * 0xC0000005 because N_LOCAL leaves them unset. */
+/* Does `e` mention the name `nm` ANYWHERE, including inside nested function bodies
+ * (a closure in the body can capture the loop variable)? Used to skip the MOVE that
+ * materialises a for-loop's control variable when the body never reads it. */
+static int uses_name(ex *e, const char *nm) {
+    if (!e || !nm) return 0;
+    if (e->t == N_NAME) return e->name && strcmp(e->name, nm) == 0;
+    switch (e->t) {
+    case N_FUNC: case N_LOCALFUNC: return uses_name(e->e1, nm);
+    case N_FUNCSTAT: return uses_name(e->e2, nm);
+    case N_BLOCK:
+        for (int i = 0; i < e->nlist; i++) if (uses_name(e->list[i], nm)) return 1;
+        return 0;
+    case N_LOCAL: {
+        int nv = (int)(intptr_t)e->e4;
+        ex **vals = (ex **)e->keys;
+        for (int i = 0; i < nv && vals; i++) if (uses_name(vals[i], nm)) return 1;
+        return 0;
+    }
+    case N_ASSIGN: {
+        int nv = (int)(intptr_t)e->e4;
+        ex **vals = (ex **)e->keys;
+        for (int i = 0; i < e->nlist && e->list; i++) if (uses_name(e->list[i], nm)) return 1;
+        for (int i = 0; i < nv && vals; i++) if (uses_name(vals[i], nm)) return 1;
+        return 0;
+    }
+    case N_BINOP: case N_INDEX: case N_AND: case N_OR:
+        return uses_name(e->e1, nm) || uses_name(e->e2, nm);
+    case N_UNARY: case N_PAREN: case N_DO: return uses_name(e->e1, nm);
+    case N_CALL: case N_METHOD:
+        if (uses_name(e->e1, nm)) return 1;
+        for (int i = 0; i < e->nlist; i++) if (uses_name(e->list[i], nm)) return 1;
+        return 0;
+    case N_TABLE:
+        for (int i = 0; i < e->nlist; i++) {
+            if (e->keys && e->keys[i] && uses_name(e->keys[i], nm)) return 1;
+            if (uses_name(e->list[i], nm)) return 1;
+        }
+        return 0;
+    case N_IF: return uses_name(e->e1, nm) || uses_name(e->e2, nm) || uses_name(e->e3, nm);
+    case N_WHILE: case N_REPEAT: return uses_name(e->e1, nm) || uses_name(e->e2, nm);
+    case N_FORNUM:
+        return uses_name(e->e1, nm) || uses_name(e->e2, nm) || uses_name(e->e3, nm) ||
+               uses_name(e->e4, nm);
+    case N_FORIN: return uses_name(e->e1, nm) || uses_name(e->e2, nm);
+    case N_RETURN:
+        for (int i = 0; i < e->nlist; i++) if (uses_name(e->list[i], nm)) return 1;
+        return 0;
+    default: return 0;
+    }
+}
+
 static void collect_nested(ex *e, bcst *s, int inside_fn) {
     if (!e) return;
     if (inside_fn && e->t == N_NAME && e->name) {
@@ -964,7 +1015,13 @@ static void stmt_do(bcst *s, ex *e) {
         /* Declared INSIDE the body: a captured control variable gets a box per
          * iteration (Lua's per-iteration upvalue), filled from the counter. */
         if (name_is_nested(s, e->names[0])) declare(s, e->names[0], a);
-        else { emit(s, BC_MOVE, var, a, 0, 0); declare(s, e->names[0], var); }
+        else if (uses_name(e->e4, e->names[0])) {
+            emit(s, BC_MOVE, var, a, 0, 0); declare(s, e->names[0], var);
+        } else {
+            /* the body never reads the control variable: skip the per-iteration
+             * copy. `for i=1,N do end` was MOVE + SETTOP + FORLOOP per iteration. */
+            declare(s, e->names[0], var);
+        }
         block(s, e->e4);
         /* The back edge carries the `for` statement's line, so a line hook sees the
          * loop line once per iteration again (the body's own line was the last one

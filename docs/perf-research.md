@@ -616,3 +616,19 @@ Cumulative for this stretch (5M iterations, probes/zz_ops.lua): int add 0.094 ->
 Benchmarks (best of 3): binarytrees 12 0.33 s (PUC 0.29), spectralnorm 300 0.66 s (PUC 0.10),
 fannkuchredux 9 0.60 s (PUC 0.10), nbody 10000 0.12 s (PUC 0.02). Suite 25/25 both executors.
 
+## SHIPPED: an unused loop variable costs nothing (empty loop 0.027 -> 0.013 s, PUC 0.009)
+
+`for i=1,N do <body> end` always emitted a MOVE copying the control register into the body's visible
+variable. The compiler now scans the body for that name (AST walk that INCLUDES nested function bodies,
+because a closure can capture the loop variable) and skips the MOVE when nothing reads it.
+
+    empty loop   0.027 -> 0.013 s   (PUC 0.009 -- near parity)
+    two adds     0.032 -> 0.024 s   (PUC 0.014)
+
+Correctness probes against PUC, all identical: `for i` accumulating (55), building a table (1,2,3),
+nested loops (36), break (1), concatenation (123), and closures capturing the counter per iteration
+(`f[1]() f[2]() f[3]()` -> 1 2 3). Suite 25/25 both executors.
+
+Benchmarks (best of 3): binarytrees 12 0.32 s (PUC 0.25), spectralnorm 300 0.66 s, fannkuchredux 9 0.60 s,
+nbody 10000 0.12 s.
+
