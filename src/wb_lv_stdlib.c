@@ -1299,8 +1299,18 @@ static int filereg_take(wb_lv *L, FILE *f) {
 }
 
 static wb_lv_value f_gc(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)ud;
-    if (n < 1 || a[0].t != WB_LV_TABLE) return wb_lv_nil();
+    (void)ud;
+    /* Called from Lua it must type-check its receiver (PUC: "bad argument #1 to
+     * '?' (FILE* expected, got no value)"); called by the collector the argument
+     * is always the handle table. */
+    if (n < 1) {   /* PUC says "got no value" for an ABSENT argument */
+        wb_lv_error(L, "bad argument #%d to '?' (FILE* expected, got no value)", argnum(L, 1));
+        return wb_lv_nil();
+    }
+    if (a[0].t != WB_LV_TABLE || !a[0].as.tab->is_userdata) {
+        arg_type_err(L, 1, "?", "FILE*", a[0]);
+        return wb_lv_nil();
+    }
     if (wb_lv_table_get(L, a[0].as.tab, wb_lv_str("__std")).t != WB_LV_NIL) return wb_lv_nil();
     /* `closed` is created as FALSE, so testing for presence skipped every
      * handle io.open made: 600 opens exhausted the CRT's handle table while
@@ -1615,7 +1625,14 @@ static wb_lv_value io_default(wb_lv *L, const char *name, const char *fallback) 
  * files.lua:131 checks after a <close> variable goes out of scope. */
 static wb_lv_value f_tostring(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    if (n < 1 || a[0].t != WB_LV_TABLE) return wb_lv_str("file (closed)");
+    if (n < 1) {
+        wb_lv_error(L, "bad argument #%d to '?' (FILE* expected, got no value)", argnum(L, 1));
+        return wb_lv_nil();
+    }
+    if (a[0].t != WB_LV_TABLE) {
+        arg_type_err(L, 1, "?", "FILE*", a[0]);
+        return wb_lv_nil();
+    }
     wb_lv_value cl = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("closed"));
     wb_lv_value fv = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("f"));
     if ((cl.t == WB_LV_BOOL && cl.as.b) || fv.t != WB_LV_INT || !fv.as.i)

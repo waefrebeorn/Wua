@@ -3080,3 +3080,37 @@ What is NOT a gap, measured today: big.lua (passes), heavy.lua and verybig.lua (
 nested coroutines, coroutine.wrap inside a coroutine, yielding from a <close>, close from
 inside a coroutine, and the 18 green files.
 
+## 206: table count underflow (the "not enough memory" that was not OOM) + three
+##          message fixes
+
+The "not enough memory" in errors.lua was NOT exhaustion. Instrumented in tgrow:
+
+    TGROW REFUSE cap=134217728 count=18446744073709551615 nc=268435456
+
+count is SIZE_MAX. `t[k] = nil` twice decremented it twice, because tfind() matches an
+already-dead tombstone on purpose (that is what makes next(t, k) work after a delete), so
+the second delete took the `count--` branch again. From then on `count * 2 >= cap` was
+always true, every insert "failed", and the table whose cap was 134M reported out of
+memory. Fixed by only decrementing when the slot was live, plus a `count > 0` floor.
+
+Three message fixes, each measured against lua54ref:
+
+    collectgarbage("nooption")  ref: bad argument #1 to 'collectgarbage'
+                                     (invalid option 'nooption')
+                                ours: returned 0 silently     -- errors.lua:30 caught it
+    collectgarbage(1)           ref: ... (invalid option '1')
+                                ours: (string expected, got number)
+    getmetatable(io.stdin).__gc()      ref: bad argument #1 to '?' (FILE* expected,
+                                             got no value)
+    getmetatable(io.stdin).__tostring() (same)
+
+The __gc/__tostring metamethods now type-check like every other file method, and an
+ABSENT argument reports "got no value" while a wrong-typed one reports its type --
+PUC distinguishes the two.
+
+With those, errors.lua runs far past :30 and now stops on the ARENA (558 MB, a 32-byte
+request failing) followed by an access violation. That is a separate problem with two
+parts worth its own item: the arena has no ceiling so a long message suite walks it into
+the wall, and after a failed allocation something writes through the NULL instead of
+unwinding cleanly.
+

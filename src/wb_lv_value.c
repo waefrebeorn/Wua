@@ -320,7 +320,14 @@ void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
     wb_lv_kv *f = tfind(t, k);
     if (f) {
         if (v.t == WB_LV_NIL) {                /* assigning nil deletes the key */
-            f->used = 1; f->tomb = 1; f->dead = 1; f->v = wb_lv_nil(); t->count--;
+            /* A key deleted TWICE decremented count twice: tfind matches an
+             * already-dead tombstone (that is what makes next(t, k) work), so
+             * `t[k]=nil` twice drove count to SIZE_MAX and every later insert
+             * refused to grow -- errors.lua died with "not enough memory" in a
+             * table whose cap was 134M and whose count was 2^64-1. */
+            int was_live = !(f->tomb && f->dead && f->v.t == WB_LV_NIL);
+            f->used = 1; f->tomb = 1; f->dead = 1; f->v = wb_lv_nil();
+            if (was_live && t->count > 0) t->count--;
         } else {
             /* Re-inserting a deleted key must make the slot LIVE again: leaving
              * tomb set (or forgetting to count it) meant t.a=1; t.a=nil; t.a=2

@@ -452,9 +452,10 @@ static wb_lv_value cfn_assert(wb_lv *L, wb_lv_value *args, int n, void *ud) {
 static wb_lv_value cfn_collectgarbage(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     if (n >= 1 && args[0].t != WB_LV_STR && args[0].t != WB_LV_NIL) {
-        const char *nm = cfname_lookup(L, L->cur_cf);
-        wb_lv_error(L, "bad argument #1 to '%s' (string expected, got %s)",
-                    nm ? nm : "collectgarbage", wb_lv_type_name_of(args[0]));
+        /* PUC does not type-check this argument: it reports it as an invalid
+         * OPTION, numbers included ( "invalid option '1'" ) */
+        wb_lv_error(L, "bad argument #1 to 'collectgarbage' (invalid option '%s')",
+                    wb_lv_tostring_intern(L, args[0]));
     }
     const char *opt = (n >= 1 && args[0].t == WB_LV_STR) ? args[0].as.s : "collect";
     if (!strcmp(opt, "count")) return wb_lv_number((double)wb_lv_gc_count(L));
@@ -472,6 +473,14 @@ static wb_lv_value cfn_collectgarbage(wb_lv *L, wb_lv_value *args, int n, void *
                                      was ? 12 : 11));
     }
     if (!strcmp(opt, "collect")) { wb_lv_gc_collect(L); return wb_lv_integer(0); }
+    if (strcmp(opt, "step") && strcmp(opt, "count") && strcmp(opt, "isrunning") &&
+        strcmp(opt, "stop") && strcmp(opt, "restart") && strcmp(opt, "collect") &&
+        strcmp(opt, "incremental") && strcmp(opt, "generational")) {
+        /* an unknown option is an error, not a silent no-op: errors.lua's
+         * checkmessage("collectgarbage(\"nooption\")") caught the no-op. */
+        wb_lv_error(L, "bad argument #1 to 'collectgarbage' (invalid option '%s')", opt);
+        return wb_lv_nil();
+    }
     if (!strcmp(opt, "step")) {
         int64_t want = (n >= 2) ? wb_lv_tointeger(args[1], NULL) : 0;
         /* step(n) with n == 0 means "do at least one step": scripts rely on it
