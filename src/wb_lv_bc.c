@@ -1175,10 +1175,16 @@ static void stmt_do(bcst *s, ex *e) {
         int nb0 = s->nbrk;
         int save_nloc = s->nloc, save_reg = s->nextreg;
         int top = s->p->ncode;
-        if (e->e1 && e->e1->t == N_BLOCK) {
-            for (int i = 0; i < e->e1->nlist; i++) stmt(s, e->e1->list[i]);
-        } else if (e->e1) stmt(s, e->e1);
-        int cond = expr(s, e->e2, -1);
+        /* The PARSER stores repeat as e2 = body, e1 = the `until` condition
+         * (wb_lv_parse.c:882-883). This case had them swapped, so every
+         * `repeat ... until <cond>` compiled the CONDITION as a statement and was
+         * refused -- which is why no `repeat` loop ever entered the VM at all
+         * (fannkuchredux is built out of them). */
+        ex *rbody = e->e2, *rcond = e->e1;
+        if (rbody && rbody->t == N_BLOCK) {
+            for (int i = 0; i < rbody->nlist; i++) stmt(s, rbody->list[i]);
+        } else if (rbody) stmt(s, rbody);
+        int cond = expr(s, rcond, -1);
         int back = emit(s, BC_JMPIFNOT, cond, 0, 0, 0);
         s->p->code[back].bx = top - (back + 1);
         patch_brks(s, nb0);

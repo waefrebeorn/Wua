@@ -479,3 +479,26 @@ stack-shape one.
 
 Next: fannkuchredux's refusal is a different cause (node 2 = N_FALSE reported at depth 1).
 
+## SHIPPED: `repeat` loops were never compiled at all (fannkuchredux 18.76 s -> 0.92 s)
+
+`N_REPEAT` compiled `e->e1` as the body and `e->e2` as the condition, but the PARSER stores the opposite
+(wb_lv_parse.c:882-883: `e2 = parse_loop_body(...)`, then `e1 = parse_expr()` for the `until`). So the
+compiler tried to compile the CONDITION as a statement, hit `default: bc_err`, and every `repeat` loop in
+existence fell back to the AST. Proof, on the old build: `while i<3 do` compiles (`compile=1`), and
+`repeat i=i+1 until true` / `until i>=3` / `until false` all refuse with the condition's own node type
+(1 / 13 / 2) as the reported cause.
+
+Fixed by reading the fields correctly. Now:
+
+    repeat i=i+1 until true          compile=1  prints 1
+    repeat ... until i>=3            compile=1  prints 3
+    repeat ... break ... until false compile=1  prints 3
+    fannkuchredux 9 (repeat-built)   compile=1  8629 in 0.92 s   (PUC 0.10 s; was 18.76 s)
+
+Suite 25/25 on BOTH executors. External corpus now, all outputs identical to PUC:
+
+    fannkuchredux 9     0.92 s   (PUC 0.10)    was 18.76 s / refused
+    spectralnorm 300    0.71 s   (PUC 0.10)    was 26.19 s
+    binarytrees 12      1.65 s   (PUC 0.34)    still refused at node 7
+    nbody 10000         0.13 s   (PUC 0.02)
+
