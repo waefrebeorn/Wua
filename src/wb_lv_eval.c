@@ -4,6 +4,7 @@
  * See wb_lv_internal.h.
  */
 #include "wb_lv_internal.h"
+#include "wb_lv_bc.h"
 
 #include <errno.h>
 #include <math.h>
@@ -2440,6 +2441,20 @@ env *wb_lv_env_for_table(wb_lv *L, wb_lv_table *t) {
 }
 
 wb_lv_value wb_lv_exec_root(wb_lv *L, ex *root) {
+    /* The bytecode path runs first when asked for and when the whole chunk
+     * compiles; anything it refuses falls through to the AST evaluator, which
+     * stays the oracle (docs/perf-research.md). */
+    if (getenv("WUA_VM")) {
+        bc_proto *p = NULL;
+        int okc = wb_lv_bc_compile(L, root, NULL, 0, "main", &p);
+        if (getenv("WUA_BCDBG")) fprintf(stderr, "BC: compile=%d ncode=%d\n", okc, p ? p->ncode : -1);
+        if (okc && p) {
+            wb_lv_value r = wb_lv_bc_run(L, p, NULL, 0);
+            if (getenv("WUA_BCDBG")) fprintf(stderr, "BC: ran, unsupported=%d\n", L->bc_unsupported);
+            if (!L->bc_unsupported) return r;
+            L->bc_unsupported = 0;      /* the VM bailed: redo it on the AST */
+        }
+    }
     env *top = new_env(L, NULL);
     if (!top) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
     /* The main chunk has an _ENV upvalue too: without the entry, `_ENV = t`

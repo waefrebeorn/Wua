@@ -1,0 +1,475 @@
+/*
+ * wb_lv_bc.c -- AST to register bytecode, and the register VM that runs it.
+ *
+ * Scope of this first cut (docs/perf-research.md step 2): the nodes the profile
+ * says matter -- numeric for, locals, arithmetic, comparisons, concatenation,
+ * calls, if/while, return -- and NOTHING else. `wb_lv_bc_compile` refuses any
+ * node it does not handle (closures, table constructors, upvalues, varargs,
+ * <close>, metatable-heavy paths) and the caller falls back to the AST
+ * evaluator, which stays the conformance oracle.
+ *
+ * Why this is the shape it is, from the measured profile:
+ *   - a local is a REGISTER (one load), not a hash probe through a scope chain;
+ *   - a call does not build an environment: arguments are registers;
+ *   - dispatch is computed goto.
+ */
+#include "wb_lv_bc.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ------------------------------------------------------------------ compile */
+
+typedef struct { const char *name; int slot; } bc_local;
+
+typedef struct {
+    wb_lv *L;
+    bc_proto *p;
+    int last_t;                        /* node type being compiled (debug)  */
+    int last_line;
+    int nextreg;                       /* first free register              */
+    int maxreg;
+    bc_local loc[256];
+    int nloc;
+    int ok;
+} bcst;
+
+static void bc_err(bcst *s) {
+    s->ok = 0;
+    if (getenv("WUA_BCDBG"))
+        fprintf(stderr, "BC: refused node type %d at line %d\n", s->last_t, s->last_line);
+}
+
+static int emit(bcst *s, int op, int a, int b, int c, int bx) {
+    bc_proto *p = s->p;
+    if (p->ncode >= p->ccode) {
+        int nc = p->ccode ? p->ccode * 2 : 64;
+        bc_ins *nn = (bc_ins *)wb_lv_arena_alloc(s->L, (size_t)nc * sizeof(bc_ins));
+        if (!nn) { bc_err(s); return -1; }
+        if (p->ncode) memcpy(nn, p->code, (size_t)p->ncode * sizeof(bc_ins));
+        p->code = nn; p->ccode = nc;
+    }
+    p->code[p->ncode].ins = BC_MK(op, a, b, c);
+    p->code[p->ncode].bx = bx;
+    return p->ncode++;
+}
+
+static int addk(bcst *s, wb_lv_value v) {
+    bc_proto *p = s->p;
+    for (int i = 0; i < p->nk; i++) if (wb_lv_rawequal(p->k[i], v)) return i;
+    if (p->nk >= p->ck) {
+        int nc = p->ck ? p->ck * 2 : 16;
+        wb_lv_value *nn = (wb_lv_value *)wb_lv_arena_alloc(s->L, (size_t)nc * sizeof(wb_lv_value));
+        if (!nn) { bc_err(s); return 0; }
+        if (p->nk) memcpy(nn, p->k, (size_t)p->nk * sizeof(wb_lv_value));
+        p->k = nn; p->ck = nc;
+    }
+    p->k[p->nk] = v;
+    return p->nk++;
+}
+
+static int newreg(bcst *s) {
+    int r = s->nextreg++;
+    if (s->nextreg > s->maxreg) s->maxreg = s->nextreg;
+    if (s->nextreg >= 240) bc_err(s);
+    return r;
+}
+
+static int find_local(bcst *s, const char *nm) {
+    for (int i = s->nloc - 1; i >= 0; i--)
+        if (s->loc[i].name == nm || !strcmp(s->loc[i].name, nm)) return s->loc[i].slot;
+    return -1;
+}
+
+static void declare(bcst *s, const char *nm, int slot) {
+    if (s->nloc >= 256) { bc_err(s); return; }
+    s->loc[s->nloc].name = nm;
+    s->loc[s->nloc].slot = slot;
+    s->nloc++;
+}
+
+static int expr(bcst *s, ex *e, int dest);
+
+static int const_int(int64_t v, int *out) { *out = (int)v; return (int64_t)*out == v; }
+
+/* Compile a value into a fresh (or given) register. */
+static int expr(bcst *s, ex *e, int dest) {
+    if (!e || !s->ok) { bc_err(s); return 0; }
+    s->last_t = (int)e->t; s->last_line = e->line;
+    int r = (dest >= 0) ? dest : newreg(s);
+    switch (e->t) {
+    case N_NIL:  emit(s, BC_LOADNIL, r, 0, 0, 0); return r;
+    case N_TRUE: emit(s, BC_LOADBOOL, r, 1, 0, 0); return r;
+    case N_FALSE:emit(s, BC_LOADBOOL, r, 0, 0, 0); return r;
+    case N_INT: {
+        /* integer literals are their own node type (N_INT), not N_NUM */
+        if (e->i > -32768 && e->i < 32768) { emit(s, BC_LOADINT, r, 0, 0, (int)e->i); return r; }
+        emit(s, BC_LOADK, r, 0, 0, addk(s, wb_lv_integer(e->i)));
+        return r;
+    }
+    case N_NUM: {
+        /* an integral value that fits in the operand is an immediate: no
+         * constant-pool load, no boxed double */
+        if (e->num == (double)(int64_t)e->num) {
+            int iv;
+            if (const_int((int64_t)e->num, &iv) && iv > -32768 && iv < 32768) {
+                emit(s, BC_LOADINT, r, 0, 0, iv);
+                return r;
+            }
+        }
+        emit(s, BC_LOADK, r, 0, 0, addk(s, wb_lv_number(e->num)));
+        return r;
+    }
+    case N_STR: emit(s, BC_LOADK, r, 0, 0, addk(s, wb_lv_strl(wb_lv_intern(s->L, e->str, e->slen), e->slen))); return r;
+    case N_NAME: {
+        int slot = find_local(s, e->name);
+        if (slot >= 0) { emit(s, BC_GETLOCAL, r, slot, 0, 0); return r; }
+        if (e->i >= 0) { bc_err(s); return r; }   /* a local we lost track of */
+        emit(s, BC_GETGLOBAL, r, 0, 0, addk(s, wb_lv_strl(wb_lv_intern(s->L, e->name, strlen(e->name)), strlen(e->name))));
+        return r;
+    }
+    case N_PAREN: return expr(s, e->e1, r);
+    case N_CALL: case N_METHOD: {
+        /* callee in r, arguments in r+1.. */
+        int base = r;
+        int t0 = s->nextreg;
+        s->nextreg = base + 1;
+        if (e->t == N_METHOD) { bc_err(s); s->nextreg = t0; return r; }
+        expr(s, e->e1, base);
+        int nargs = 0;
+        for (int i = 0; i < e->nlist; i++) {
+            int ar = newreg(s);
+            expr(s, e->list[i], ar);
+            nargs++;
+        }
+        emit(s, BC_CALL, base, nargs, 0, 0);
+        s->nextreg = t0;             /* arguments are dead after the call */
+        return r;
+    }
+    case N_BINOP: {
+        int a = expr(s, e->e1, -1);
+        int b = expr(s, e->e2, -1);
+        int op = 0;
+        switch (e->op) {
+        case '+': op = BC_ADD; break;
+        case '-': op = BC_SUB; break;
+        case '*': op = BC_MUL; break;
+        case '/': op = BC_DIV; break;
+        case '%': op = BC_MOD; break;
+        case '^': op = BC_POW; break;
+        case T_IDIV: op = BC_IDIV; break;
+        case '&': op = BC_BAND; break;
+        case '|': op = BC_BOR; break;
+        case '~': op = BC_BXOR; break;
+        case T_SHL: op = BC_SHL; break;
+        case T_SHR: op = BC_SHR; break;
+        case T_CONCAT: op = BC_CONCAT; break;
+        case T_EQ: op = BC_EQ; break;
+        case T_NE: op = BC_NE; break;
+        case '<': op = BC_LT; break;
+        case '>': op = BC_GT; break;
+        case T_LE: op = BC_LE; break;
+        case T_GE: op = BC_GE; break;
+        default: bc_err(s); return r;
+        }
+        emit(s, op, r, a, b, 0);
+        if (a > s->nextreg) s->nextreg = a;
+        if (b > s->nextreg) s->nextreg = b;
+        s->nextreg = (a > b ? b : a);
+        return r;
+    }
+    case N_UNARY: {
+        int a = expr(s, e->e1, -1);
+        if (e->op == '-') emit(s, BC_UNM, r, a, 0, 0);
+        else if (e->op == T_NOT) emit(s, BC_NOT, r, a, 0, 0);
+        else if (e->op == '#') emit(s, BC_LEN, r, a, 0, 0);
+        else { bc_err(s); return r; }
+        s->nextreg = a;
+        return r;
+    }
+    default: bc_err(s); return r;
+    }
+}
+
+static void stmt(bcst *s, ex *e);
+
+/* patch a jump's bx to point at the current end of code */
+static void patch_here(bcst *s, int at) {
+    if (at < 0) return;
+    s->p->code[at].bx = s->p->ncode - (at + 1);
+}
+
+static void block(bcst *s, ex *b) {
+    if (!b || !s->ok) return;
+    int save_nloc = s->nloc, save_reg = s->nextreg;
+    if (b->t == N_BLOCK) {
+        for (int i = 0; i < b->nlist; i++) stmt(s, b->list[i]);
+    } else stmt(s, b);
+    s->nloc = save_nloc;
+    s->nextreg = save_reg;
+}
+
+static void stmt(bcst *s, ex *e) {
+    if (!e || !s->ok) return;
+    s->last_t = (int)e->t; s->last_line = e->line;
+    switch (e->t) {
+    case N_BLOCK: block(s, e); return;
+    case N_DO: block(s, e->e1 ? e->e1 : e); return;
+    case N_LOCAL: {
+        int nvals = (int)(intptr_t)e->e4;
+        ex **vals = (ex **)e->keys;
+        /* registers are assigned in declaration order; the last initialiser
+         * expanding to several values is not supported yet */
+        if (nvals > e->nlist) { bc_err(s); return; }
+        for (int i = 0; i < e->nlist; i++) {
+            int slot = newreg(s);
+            if (i < nvals) expr(s, vals[i], slot);
+            else emit(s, BC_LOADNIL, slot, 0, 0, 0);
+            declare(s, e->names[i], slot);
+        }
+        return;
+    }
+    case N_ASSIGN: {
+        int nt = e->nlist, nv = (int)(intptr_t)e->e4;
+        ex **vals = (ex **)e->keys;
+        if (nt != nv) { bc_err(s); return; }         /* multiple assignment */
+        for (int i = 0; i < nt; i++) {
+            ex *t = e->list[i];
+            if (t->t != N_NAME) { bc_err(s); return; }
+            int rr = expr(s, vals[i], -1);
+            int slot = find_local(s, t->name);
+            if (slot >= 0) emit(s, BC_SETLOCAL, slot, rr, 0, 0);
+            else if (t->i < 0)
+                emit(s, BC_SETGLOBAL, rr, 0, 0, addk(s, wb_lv_strl(wb_lv_intern(s->L, t->name, strlen(t->name)), strlen(t->name))));
+            else { bc_err(s); return; }
+            s->nextreg = rr;
+        }
+        return;
+    }
+    case N_FORNUM: {
+        /* R[A]=init R[A+1]=limit R[A+2]=step ; body ; FORLOOP back */
+        int save_nloc = s->nloc, save_reg = s->nextreg;
+        int a = newreg(s);
+        newreg(s); newreg(s);                        /* limit, step */
+        expr(s, e->e1, a);
+        expr(s, e->e2, a + 1);
+        if (e->e3) expr(s, e->e3, a + 2);
+        else emit(s, BC_LOADINT, a + 2, 0, 0, 1);
+        int prep = emit(s, BC_FORPREP, a, 0, 0, 0);
+        declare(s, e->names[0], a);
+        int body_start = s->p->ncode;
+        block(s, e->e4);
+        int loop = emit(s, BC_FORLOOP, a, 0, 0, 0);
+        /* FORLOOP jumps BACK to the body while the loop continues */
+        s->p->code[loop].bx = body_start - (loop + 1);
+        /* FORPREP jumps FORWARD past the body (and the FORLOOP) when the loop
+         * cannot run at all; skipping to just after FORLOOP is the continuation
+         * point. Getting this wrong made a 10M loop run its body once. */
+        s->p->code[prep].bx = (loop + 1) - (prep + 1);
+        s->nloc = save_nloc; s->nextreg = save_reg;
+        return;
+    }
+    case N_IF: {
+        int c = expr(s, e->e1, -1);
+        int jf = emit(s, BC_JMPIFNOT, c, 0, 0, 0);
+        s->nextreg = c;
+        block(s, e->e2);
+        if (e->nlist > 0 || (e->e3 && e->e3->t != N_BLOCK)) {
+            int jend = emit(s, BC_JMP, 0, 0, 0, 0);
+            patch_here(s, jf);
+            /* elseif chain / else */
+            if (e->nlist > 0) { bc_err(s); return; }
+            block(s, e->e3);
+            patch_here(s, jend);
+        } else {
+            patch_here(s, jf);
+        }
+        return;
+    }
+    case N_WHILE: {
+        int top = s->p->ncode;
+        int c = expr(s, e->e1, -1);
+        int jf = emit(s, BC_JMPIFNOT, c, 0, 0, 0);
+        s->nextreg = c;
+        block(s, e->e2);
+        int back = emit(s, BC_JMP, 0, 0, 0, 0);
+        s->p->code[back].bx = top - (back + 1);
+        patch_here(s, jf);
+        return;
+    }
+    case N_RETURN: {
+        if (e->nlist == 0) { emit(s, BC_RETURN, 255, 0, 0, 0); return; }
+        if (e->nlist > 1) { bc_err(s); return; }
+        int r = expr(s, e->list[0], -1);
+        emit(s, BC_RETURN, r, 0, 0, 0);
+        return;
+    }
+    case N_CALL: case N_METHOD: {
+        int t0 = s->nextreg;
+        expr(s, e, -1);
+        s->nextreg = t0;
+        return;
+    }
+    case N_LOCALFUNC: case N_FUNCSTAT: case N_FUNC:
+    case N_REPEAT: case N_FORIN: case N_GOTO: case N_LABEL:
+        bc_err(s);                   /* not compiled yet: AST path handles it */
+        return;
+    default: bc_err(s); return;
+    }
+}
+
+int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
+                     const char *name, bc_proto **out) {
+    *out = NULL;
+    bc_proto *p = (bc_proto *)wb_lv_arena_alloc(L, sizeof(*p));
+    if (!p) return 0;
+    memset(p, 0, sizeof(*p));
+    p->name = (char *)wb_lv_intern(L, name ? name : "?", name ? strlen(name) : 1);
+    bcst s;
+    memset(&s, 0, sizeof s);
+    s.L = L; s.p = p; s.ok = 1;
+    p->nparams = nparams;
+    for (int i = 0; i < nparams; i++) {
+        int slot = newreg(&s);
+        declare(&s, params[i], slot);
+    }
+    block(&s, body);
+    emit(&s, BC_RETURN, 255, 0, 0, 0);      /* fall-through return */
+    p->maxregs = s.maxreg + 8;
+    if (!s.ok) { wb_lv_bc_free(L, p); return 0; }
+    *out = p;
+    return 1;
+}
+
+/* ---------------------------------------------------------------------- VM */
+
+wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
+    wb_lv_value R[256];
+    memset(R, 0, sizeof R);
+    for (int i = 0; i < p->nparams; i++) R[i] = (i < nargs) ? args[i] : wb_lv_nil();
+    bc_ins *code = p->code;
+    bc_ins *I = NULL;
+    int pc = 0;
+    wb_lv_value ret = wb_lv_nil();
+
+#define VM_DISPATCH
+#if defined(__GNUC__)
+    static const void *tbl[] = {
+        &&L_NOP, &&L_LOADK, &&L_LOADINT, &&L_LOADNIL, &&L_LOADBOOL, &&L_MOVE,
+        &&L_GETLOCAL, &&L_SETLOCAL, &&L_GETGLOBAL, &&L_SETGLOBAL,
+        &&L_ADD, &&L_SUB, &&L_MUL, &&L_DIV, &&L_MOD, &&L_POW, &&L_IDIV,
+        &&L_BAND, &&L_BOR, &&L_BXOR, &&L_SHL, &&L_SHR, &&L_CONCAT, &&L_LEN,
+        &&L_UNM, &&L_NOT,
+        &&L_EQ, &&L_LT, &&L_LE, &&L_NE, &&L_GT, &&L_GE,
+        &&L_JMP, &&L_JMPIF, &&L_JMPIFNOT, &&L_FORPREP, &&L_FORLOOP,
+        &&L_CALL, &&L_RETURN, &&L_CLOSE, &&L_SETTOP
+    };
+#define NEXT() do { I = &code[pc++]; goto *tbl[BC_OP(I)]; } while (0)
+#else
+#define NEXT() do { I = &code[pc++]; switch (BC_OP(I)) { default: goto L_RETURN_DONE;
+#endif
+
+    NEXT();
+L_NOP: NEXT();
+L_LOADK:   R[BC_A(I)] = p->k[BC_BX(I)]; NEXT();
+L_LOADINT: R[BC_A(I)] = wb_lv_integer(BC_BX(I)); NEXT();
+L_LOADNIL: R[BC_A(I)] = wb_lv_nil(); NEXT();
+L_LOADBOOL:R[BC_A(I)] = wb_lv_bool(BC_B(I) != 0); NEXT();
+L_MOVE:    R[BC_A(I)] = R[BC_B(I)]; NEXT();
+L_GETLOCAL:  R[BC_A(I)] = R[BC_B(I)]; NEXT();
+L_SETLOCAL:  R[BC_A(I)] = R[BC_B(I)]; NEXT();
+L_GETGLOBAL: {
+    wb_lv_value k = p->k[BC_BX(I)];
+    R[BC_A(I)] = wb_lv_table_get(L, L->globals, k);
+    if (L->has_err) goto L_ERR;
+    NEXT();
+}
+L_SETGLOBAL: {
+    wb_lv_value k = p->k[BC_BX(I)];
+    wb_lv_table_set(L, L->globals, k, R[BC_A(I)]);
+    if (L->has_err) goto L_ERR;
+    NEXT();
+}
+L_ADD: R[BC_A(I)] = wb_lv_arith(L, '+', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_SUB: R[BC_A(I)] = wb_lv_arith(L, '-', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_MUL: R[BC_A(I)] = wb_lv_arith(L, '*', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_DIV: R[BC_A(I)] = wb_lv_arith(L, '/', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_MOD: R[BC_A(I)] = wb_lv_arith(L, '%', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_POW: R[BC_A(I)] = wb_lv_arith(L, '^', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_IDIV:R[BC_A(I)] = wb_lv_arith(L, T_IDIV, R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_BAND:R[BC_A(I)] = wb_lv_arith(L, '&', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_BOR: R[BC_A(I)] = wb_lv_arith(L, '|', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_BXOR:R[BC_A(I)] = wb_lv_arith(L, '~', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_SHL: R[BC_A(I)] = wb_lv_arith(L, T_SHL, R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_SHR: R[BC_A(I)] = wb_lv_arith(L, T_SHR, R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_CONCAT: R[BC_A(I)] = wb_lv_concat(L, R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_LEN: R[BC_A(I)] = wb_lv_len_value(L, R[BC_B(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_UNM: {
+    wb_lv_value v = R[BC_B(I)];
+    if (v.t == WB_LV_INT) v.as.i = -v.as.i;
+    else if (v.t == WB_LV_NUM) v.as.n = -v.as.n;
+    else v = wb_lv_arith(L, '-', wb_lv_integer(0), v);
+    R[BC_A(I)] = v;
+    if (L->has_err) goto L_ERR;
+    NEXT();
+}
+L_NOT: R[BC_A(I)] = wb_lv_bool(!wb_lv_truthy(R[BC_B(I)])); NEXT();
+L_EQ: R[BC_A(I)] = wb_lv_compare(L, T_EQ, R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_NE: R[BC_A(I)] = wb_lv_compare(L, T_NE, R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_LT: R[BC_A(I)] = wb_lv_compare(L, '<', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_LE: R[BC_A(I)] = wb_lv_compare(L, T_LE, R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_GT: R[BC_A(I)] = wb_lv_compare(L, '>', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_GE: R[BC_A(I)] = wb_lv_compare(L, T_GE, R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_JMP:    pc += BC_BX(I); NEXT();
+L_JMPIF:  { if (wb_lv_truthy(R[BC_A(I)])) pc += BC_BX(I); NEXT(); }
+L_JMPIFNOT: { if (!wb_lv_truthy(R[BC_A(I)])) pc += BC_BX(I); NEXT(); }
+L_FORPREP: {
+    int a = BC_A(I);
+    wb_lv_value init = R[a], limit = R[a + 1], step = R[a + 2];
+    if (init.t == WB_LV_NUM || init.t == WB_LV_STR || limit.t == WB_LV_STR || step.t == WB_LV_STR) {
+        /* the float/coercion path is not compiled yet: bail to the caller */
+        L->bc_unsupported = 1;
+        goto L_ERR;
+    }
+    int64_t i0 = (init.t == WB_LV_INT) ? init.as.i : (int64_t)init.as.n;
+    int64_t lim = (limit.t == WB_LV_INT) ? limit.as.i : (int64_t)limit.as.n;
+    int64_t st = (step.t == WB_LV_INT) ? step.as.i : (int64_t)step.as.n;
+    R[a] = wb_lv_integer(i0);
+    R[a + 1] = wb_lv_integer(lim);
+    R[a + 2] = wb_lv_integer(st);
+    if (st == 0) { L->bc_unsupported = 1; goto L_ERR; }
+    if ((st > 0) ? (i0 > lim) : (i0 < lim)) pc += BC_BX(I) + 1;   /* skip the body */
+    NEXT();
+}
+L_FORLOOP: {
+    int a = BC_A(I);
+    int64_t st = R[a + 2].as.i;
+    int64_t v = R[a].as.i + st;
+    R[a] = wb_lv_integer(v);
+    int64_t lim = R[a + 1].as.i;
+    if ((st > 0) ? (v <= lim) : (v >= lim)) pc += BC_BX(I);
+    NEXT();
+}
+L_CALL: {
+    int a = BC_A(I), n = BC_B(I);
+    wb_lv_value *out = NULL;
+    int nres = wb_lv_call_value(L, R[a], &R[a + 1], n, &out);
+    if (L->has_err) goto L_ERR;
+    R[a] = (nres > 0 && out) ? out[0] : wb_lv_nil();
+    NEXT();
+}
+L_RETURN: if (BC_A(I) == 255) { ret = wb_lv_nil(); goto L_RETURN_DONE; } ret = R[BC_A(I)]; goto L_RETURN_DONE;
+L_CLOSE: NEXT();
+L_SETTOP: NEXT();
+
+L_ERR:
+L_RETURN_DONE:
+    return ret;
+#undef NEXT
+}
+
+void wb_lv_bc_free(wb_lv *L, bc_proto *p) {
+    (void)L;
+    (void)p;                     /* protos live in the arena */
+}

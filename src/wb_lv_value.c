@@ -200,7 +200,6 @@ static unsigned strhash(const char *s, size_t n) {
  * observable through string.format("%p", s) (strings.lua:194). Equality is
  * content-based either way (keyeq/wb_lv_rawequal compare bytes), so the only
  * cost is that long strings are no longer deduplicated. */
-#define WB_LV_MAXSHORTLEN 40
 
 /* Long strings the sweep has to look at. Registration is cheap and the array
  * reuses slots freed in the previous sweep, so a program that allocates and

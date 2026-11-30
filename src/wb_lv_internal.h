@@ -200,6 +200,9 @@ struct wb_lv {
      * it is marking; without this a 4 MB weak-key string was freed by the very
      * next allocation and gc.lua's "count after the assignment" read 4 MB short). */
     size_t gc_birth_epoch;
+    int    bc_unsupported;                 /* the bytecode VM hit something the
+                                            * first-cut compiler does not handle:
+                                            * the caller falls back to the AST    */
     char **lstr; int nlstr, clstr;
     char **lstr_dead; int nlstr_dead, clstr_dead;
     size_t str_bytes;                      /* bytes held by interned strings: they

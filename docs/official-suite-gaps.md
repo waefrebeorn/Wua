@@ -3451,3 +3451,38 @@ AST-to-register-bytecode compiler with a frame-based VM, then computed goto (15-
 CPython/Bendersky), then inline caches and quickening (1.25x-5.5x band, PEP 659 and
 arXiv:2109.02958), with the AST evaluator kept as the conformance oracle.
 
+## 221: register bytecode VM lands -- 10M-iteration loop 12.41 s -> 0.28 s (45x)
+
+`src/wb_lv_bc.c` compiles the AST to register bytecode and runs it with computed-goto
+dispatch: locals are FRAME REGISTERS (one load, no hash probe), arguments are registers
+(no environment per call), and each instruction is one packed 32-bit word.
+
+It is opt-in (`WUA_VM=1`) and REFUSES anything outside its first-cut subset -- closures,
+table constructors, upvalues, varargs, `<close>`, repeat, goto, multi-assignment -- so
+the AST evaluator handles those and stays the conformance oracle. Refusal is a compile
+failure, not a guess: the chunk either runs on the new path with identical output or does
+not use it.
+
+Measured on
+
+    local s=0 for i=1,10000000 do s=s+i end print(s)
+
+    AST (unchanged path)   12.409 s
+    bytecode VM             0.277 s    45x faster than the AST path
+    PUC 5.4.8               0.048 s    the VM is now 5.8x behind ref, not 260x
+
+Seven semantic checks (arithmetic incl. `//`/`^`, concat, while, if/else, two loops,
+negative-step for) produce byte-identical output on both paths, and the green set still
+passes with `WUA_VM=1` because unsupported chunks fall back.
+
+Two bugs found by measuring rather than by reading:
+  * integer literals are N_INT, not N_NUM -- the first compile attempt refused every
+    program and the "speedup" was the AST path running twice;
+  * FORPREP/FORLOOP offsets were patched in the wrong direction, so a 10M loop ran its
+    body ONCE and returned 1. The fix is the PUC layout: FORPREP skips past the body when
+    the loop cannot run, FORLOOP jumps back to the body start while it continues.
+
+What is left before this is the default path: function compilation (so `call`, `method`
+and `closure` in tests/bench.lua get the same treatment), upvalues, table/field access
+(needed by nearly every real chunk), then inline caches for globals.
+

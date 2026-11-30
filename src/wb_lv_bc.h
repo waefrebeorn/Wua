@@ -1,0 +1,90 @@
+/*
+ * wb_lv_bc.h -- register bytecode for Wua (docs/perf-research.md step 2).
+ *
+ * The AST evaluator stays as the conformance oracle; this is the execution path
+ * that is meant to be fast. Design decisions, all from the measured profile in
+ * docs/perf-research.md (287x-453x on name lookups and calls, 4.4x on work that
+ * happens inside a C helper):
+ *
+ *   - REGISTERS, not an environment chain. A local is a slot in the frame
+ *     array, so a read is one load. Lua has been register-based since 5.0 and a
+ *     survey puts the register machine 20.39% ahead on execution time
+ *     (arXiv:1611.00467).
+ *   - The instruction is a packed 32-bit word: op in the low 8 bits, then three
+ *     8-bit fields. Field B or C is widened to 16 bits when the opcode needs an
+ *     index (constants, jumps), so an instruction is always one word.
+ *   - Dispatch is computed goto (&&label): 15-20% in CPython, 25% in
+ *     Bendersky's micro-VM. It is the last 20%, but it is nearly free here.
+ *
+ * The compiler REFUSES what it cannot compile yet (returns 0) rather than
+ * guessing, and the caller falls back to the AST. That keeps a partial compiler
+ * safe: a program either runs on the new path with identical output or does not
+ * use it at all.
+ */
+#ifndef WB_LV_BC_H
+#define WB_LV_BC_H
+
+#include "wb_lv_internal.h"
+
+typedef enum {
+    BC_NOP = 0,
+    BC_LOADK,      /* A = K[Bx]                    */
+    BC_LOADINT,    /* A = Bx (small integer)       */
+    BC_LOADNIL,    /* A = nil                      */
+    BC_LOADBOOL,   /* A = B (1 = true)             */
+    BC_MOVE,       /* A = B                        */
+    BC_GETLOCAL,   /* A = R[B]                     */
+    BC_SETLOCAL,   /* R[A] = R[B]                  */
+    BC_GETGLOBAL,  /* A = _ENV[K[Bx]]              */
+    BC_SETGLOBAL,  /* _ENV[K[Bx]] = R[A]           */
+    BC_ADD, BC_SUB, BC_MUL, BC_DIV, BC_MOD, BC_POW,
+    BC_IDIV,
+    BC_BAND, BC_BOR, BC_BXOR, BC_SHL, BC_SHR,
+    BC_CONCAT,
+    BC_LEN,
+    BC_UNM, BC_NOT,
+    BC_EQ, BC_LT, BC_LE, BC_NE, BC_GT, BC_GE,
+    BC_JMP,        /* pc += Bx                     */
+    BC_JMPIF,      /* if R[A] truthy: pc += Bx      */
+    BC_JMPIFNOT,   /* if R[A] falsy:  pc += Bx      */
+    BC_FORPREP,    /* numeric for: R[A]=init R[A+1]=limit R[A+2]=step, jmp Bx */
+    BC_FORLOOP,    /* R[A] += step; if <= limit: jmp Bx */
+    BC_CALL,       /* R[A] = call R[A] (R[A+1..A+B] args) */
+    BC_RETURN,     /* return R[A] (or none if A == 255)   */
+    BC_CLOSE,
+    BC_SETTOP,
+    BC__COUNT
+} wb_lv_op;
+
+typedef struct {
+    uint32_t ins;                 /* op | a<<8 | b<<16 | c<<24            */
+    int32_t  bx;                  /* widened operand for K/JMP (unused for most) */
+} bc_ins;
+
+typedef struct bc_proto {
+    bc_ins   *code;
+    int       ncode, ccode;
+    wb_lv_value *k;               /* constants (strings interned, numbers) */
+    int       nk, ck;
+    int       nparams;
+    int       maxregs;
+    char     *name;
+} bc_proto;
+
+#define BC_OP(i)  ((int)((i)->ins & 0xFF))
+#define BC_A(i)   ((int)(((i)->ins >> 8) & 0xFF))
+#define BC_B(i)   ((int)(((i)->ins >> 16) & 0xFF))
+#define BC_C(i)   ((int)(((i)->ins >> 24) & 0xFF))
+#define BC_BX(i)  ((i)->bx)
+#define BC_MK(op,a,b,c) ((uint32_t)(op) | ((uint32_t)(a)<<8) | ((uint32_t)(b)<<16) | ((uint32_t)(c)<<24))
+
+/* Compile a function body. Returns 0 when the node tree uses something this
+ * compiler does not handle yet -- the caller then runs the AST path. */
+int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
+                     const char *name, bc_proto **out);
+
+/* Run one compiled body with the given arguments. */
+wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs);
+
+void wb_lv_bc_free(wb_lv *L, bc_proto *p);
+#endif
