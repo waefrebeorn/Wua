@@ -5823,3 +5823,22 @@ Routing through the C-function branch (`wb_lv_call_value`'s existing code) keeps
 
 Suite: 23/23 on both paths.
 
+## 319: debug.getinfo(level).currentline is the FRAME's line, and "what" says "main"
+
+Two bugs in the same table build (wb_lv_stdlib.c):
+
+  * `currentline` used `L->curline`, which is the line the INNERMOST function is executing, so
+    `debug.getinfo(2).currentline` from inside a callee reported the CALLEE's line. Measured with
+    `function foo() getinfo(2) end; function goo() foo() end`: ours said 2, the reference says 7 (the
+    `foo()` line) for a top-level call and 6 (the `goo` line) through a coroutine.wrap. It now reads
+    the per-frame `L->flines[ix]` (which the eval path already maintains per statement), falling back
+    to `L->curline` only when that slot is empty. This is what coroutine.lua:361 asserts.
+  * `what` was "Lua" for the outermost chunk; the reference says "main". Identified the same way the
+    traceback formatter does it -- the chunk's function is named "=chunk".
+
+After: `lvl2 currentline=7 what=main` for the direct call and `currentline=6 what=Lua` through the
+wrap, matching the reference. One difference remains in that probe: we report `name = "=chunk"` where
+the reference reports nil for the main chunk.
+
+Suite 23/23 both paths.
+

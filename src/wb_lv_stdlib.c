@@ -2073,14 +2073,29 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
             else snprintf(sb, sizeof sb, "%s", src ? src : "[string \"\"]");
             wb_lv_table_set(L, t, wb_lv_str("short_src"), wb_lv_str(wb_lv_intern(L, sb, strlen(sb))));
         }
-        wb_lv_table_set(L, t, wb_lv_str("what"), wb_lv_str((fn && !is_c) ? "Lua" : "C"));
+        /* PUC's "main": the outermost chunk is not "Lua" (getinfo(2) from a
+         * top-level call must report what == "main"). The chunk's fn->name is
+         * "=chunk", which is how the traceback formatter identifies it. */
+        wb_lv_table_set(L, t, wb_lv_str("what"),
+                        wb_lv_str(is_c ? "C"
+                                  : (fn && fn->name && !strcmp(fn->name, "=chunk")) ? "main" : "Lua"));
         wb_lv_table_set(L, t, wb_lv_str("linedefined"),
                         wb_lv_integer(fn ? fn->defline : -1));
         wb_lv_table_set(L, t, wb_lv_str("lastlinedefined"),
                         wb_lv_integer(fn ? fn->endline : -1));
     }
-    if (strchr(what, 'l'))
-        wb_lv_table_set(L, t, wb_lv_str("currentline"), wb_lv_integer(fn ? L->curline : -1));
+    if (strchr(what, 'l')) {
+        /* the FRAME's current line, not the innermost one: L->curline is what the
+         * running function is executing, so getinfo(2) reported the CALLEE's line
+         * (measured 2 where the reference says 7 -- coroutine.lua:361). */
+        int cl = -1;
+        if (!is_c) {
+            int ix = (level >= 1) ? (L->nframes - (L->in_hook ? 0 : 1) - (int)level) : -1;
+            if (ix >= 0 && ix < L->nframes && L->flines[ix]) cl = (int)L->flines[ix];
+            else cl = L->curline;
+        }
+        wb_lv_table_set(L, t, wb_lv_str("currentline"), wb_lv_integer(cl));
+    }
     if (strchr(what, 'n')) {
         wb_lv_table_set(L, t, wb_lv_str("name"), nm ? wb_lv_str(nm) : wb_lv_nil());
         {

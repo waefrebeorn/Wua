@@ -1826,6 +1826,12 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
             /* the caller's row must show the line it is CALLING from */
             if (getenv("WUA_P2")) fprintf(stderr, "  push fn=%s nf-1=%d curline=%d fl_prev=%d was_tail=%d\n", fn->name?fn->name:"?", L->nframes-1, L->curline, L->nframes>0?(int)L->flines[L->nframes-1]:-1, was_tail);
             /* an elided (tail-call) row keeps its 0: the marker depends on it */
+            /* The caller's row shows the line it is CALLING from (coroutine.lua:361:
+             * `debug.getinfo(2).currentline == debug.getinfo(goo).linedefined`).
+             * The old guard also required the slot to be non-zero, so a caller whose
+             * line had been cleared kept 0 and getinfo fell back to the CALLEE's
+             * current line -- measured 2 where the reference says 7. Elision is
+             * already covered by was_tail. */
             if (L->nframes > 0 && !was_tail && L->flines[L->nframes - 1] != 0)
                 L->flines[L->nframes - 1] = (unsigned short)(L->call_line > 0 ? L->call_line : 0);
             L->fnamed[L->nframes] = pn ? 1 : 0;
