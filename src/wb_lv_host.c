@@ -1196,6 +1196,9 @@ static char *lv_readfile(const char *path, size_t *n) {
     return b;
 }
 
+/* a string.dump() blob, loaded through the same path as load() */
+static wb_lv_value load_binary_blob(wb_lv *L, const char *src, size_t len);
+
 static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     if (n < 1 || args[0].t != WB_LV_STR) { wb_lv_error(L, "bad argument #1 to 'loadfile' (string expected)"); return wb_lv_nil(); }
@@ -1224,6 +1227,16 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
      * after the BOM, if there is one (files.lua:544 writes "\xEF\xBB\xBF# ..."). */
     if (len > start && src[start] == '#') {
         for (size_t i = start; i < len && src[i] != '\n'; i++) src[i] = ' ';
+    }
+    /* A dumped chunk is BINARY: PUC's luaL_loadfilex checks the signature before
+     * lexing, and files.lua:553-558 loads `string.dump` output from a file and calls
+     * it. Parsing it as text gave "unexpected symbol near '<\27>'". */
+    /* 12 bytes are enough to recognise it -- the 15-byte header's last three
+     * (\x04\x08\x08) are version/format fields that dump_parse validates itself. */
+    if (len >= 12 && !memcmp(src, "\x1bLuaT\x00\x19\x93\r\n\x1a\n", 12)) {
+        wb_lv_value r = load_binary_blob(L, src, len);
+        free(src);
+        return r;
     }
     wb_lv_pool_get(L);
     ex *root = NULL;
@@ -1400,6 +1413,13 @@ void wb_lv_chunk_id(const char *source, char *out, size_t outsz) {
         if (cut) { memcpy(out + k, "...", 3); k += 3; }
         out[k++] = '"'; out[k++] = ']'; out[k] = 0;
     }
+}
+
+static wb_lv_value load_binary_blob(wb_lv *L, const char *src, size_t len) {
+    wb_lv_func *orig = NULL; int stripd = 0; const char *derr = NULL;
+    if (dump_parse(src, len, &orig, &stripd, &derr) != 0)
+        return load_syntax_error(L, derr ? derr : "bad binary chunk");
+    return dump_reload(L, orig, stripd);
 }
 
 static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {

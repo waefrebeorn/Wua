@@ -1088,7 +1088,11 @@ static wb_lv_value f_write(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     for (int i = 1; i < n; i++) {
         wb_lv_value v = a[i];
         int rc = 0;
-        if (v.t == WB_LV_STR) rc = fputs(v.as.s, f);
+        /* NOT fputs: a Lua string may contain NUL bytes, and fputs stops at the
+         * first one. Measured: `h:write(string.dump(f))` wrote 5 of 53 bytes, so
+         * loadfile of the result failed with "unexpected symbol near '<\\27>'" --
+         * the binary-chunk test at files.lua:553-558 and any serialisation. */
+        if (v.t == WB_LV_STR) rc = (fwrite(v.as.s, 1, v.slen, f) == v.slen) ? 0 : EOF;
         else if (v.t == WB_LV_INT || v.t == WB_LV_NUM) rc = fputs(wb_lv_tostring_intern(L, v), f);
         if (rc == EOF) { failed = 1; break; }
     }

@@ -6574,3 +6574,21 @@ offsets and line numbers do not move), and the shebang test looks PAST them, bec
 Measured: the BOM cases load, files.lua's first failure moves from :531 to :557 ("loading binary file",
 i.e. `loadfile` of a `string.dump`ped chunk), and the suite stays 24/24 on both paths.
 
+## 348: loadfile could not load a dumped chunk, and f:write() stopped at the first NUL
+
+files.lua's "loading binary file" section (554-558) writes `string.dump(f)` to a file and loadfile()s it.
+Two separate defects, both measured:
+
+  * `loadfile` had no binary check at all -- it lexed the dump as text and reported "unexpected symbol
+    near '<\27>'". It now recognises the signature's first 12 bytes and goes through the same
+    dump_parse/dump_reload path `load` uses (the 15-byte header's last three bytes are validated there);
+  * `f:write()` used `fputs`, so it stopped at the first NUL: `h:write(string.dump(f))` wrote 5 of 53
+    bytes. Read back and compared: 5 vs 53. It writes with `fwrite` and the string's LENGTH now --
+    anything serialising binary data was silently truncated. (The default-output `io.write` path already
+    did this correctly, which is why only the handle form showed it.)
+
+Measured after: write/read-back is 53/53 identical, loadfile of the dump returns a callable chunk, and
+files.lua's first failure moves from :531 to :577 (past the BOM, shebang and binary sections).
+
+Suite 24/24 on both paths.
+
