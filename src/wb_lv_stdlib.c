@@ -13,6 +13,9 @@
 #include <sys/stat.h>
 #include <locale.h>
 
+static void arg_type_err(wb_lv *L, int n, const char *fallback, const char *expected,
+                         wb_lv_value got);
+
 /* ---------------------------------------------------------------- table */
 
 static int64_t check_int(wb_lv *L, wb_lv_value v, const char *who, int n) {
@@ -121,7 +124,7 @@ static int64_t tlen(wb_lv *L, wb_lv_value tv) {
 
 static wb_lv_value t_insert(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    if (n < 2 || a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'insert' (table expected)"); return wb_lv_nil(); }
+    if (n < 2 || a[0].t != WB_LV_TABLE) { arg_type_err(L, 1, "insert", "table", a[0]); return wb_lv_nil(); }
     wb_lv_table *t = a[0].as.tab;
     /* Lua accepts exactly 2 or 3 arguments; anything else is "wrong number of
      * arguments to 'insert'" BEFORE the position is validated (sort.lua:16
@@ -146,7 +149,7 @@ static wb_lv_value t_insert(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 
 static wb_lv_value t_remove(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    if (n < 1 || a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'remove' (table expected)"); return wb_lv_nil(); }
+    if (n < 1 || a[0].t != WB_LV_TABLE) { arg_type_err(L, 1, "remove", "table", a[0]); return wb_lv_nil(); }
     wb_lv_table *t = a[0].as.tab;
     int64_t len = tlen(L, a[0]);
     /* luaL_optinteger: the position defaults to #t, and an explicit position is
@@ -172,7 +175,7 @@ static wb_lv_value t_remove(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 
 static wb_lv_value t_concat(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    if (n < 1 || a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'concat' (table expected)"); return wb_lv_nil(); }
+    if (n < 1 || a[0].t != WB_LV_TABLE) { arg_type_err(L, 1, "concat", "table", a[0]); return wb_lv_nil(); }
     const char *sep = (n >= 2 && a[1].t == WB_LV_STR) ? a[1].as.s : "";
     size_t sepl = (n >= 2 && a[1].t == WB_LV_STR) ? a[1].slen : 0;   /* NUL-bearing
         * separators are legal: table.concat({'\0'}, '.\0.') keeps every byte
@@ -208,7 +211,7 @@ static wb_lv_value t_concat(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 
 static wb_lv_value t_unpack(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    if (n < 1 || a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'unpack' (table expected)"); return wb_lv_nil(); }
+    if (n < 1 || a[0].t != WB_LV_TABLE) { arg_type_err(L, 1, "unpack", "table", a[0]); return wb_lv_nil(); }
     /* An explicit nil is "argument absent" (luaL_optinteger): vararg.lua calls
      * table.unpack(args, 1, args.n) where args.n may be nil, and Lua treats
      * that as the default rather than raising "number expected". */
@@ -310,7 +313,7 @@ static void auxsort(wb_lv *L, wb_lv_value *a, int64_t lo, int64_t up, wb_lv_valu
 
 static wb_lv_value t_sort(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    if (n < 1 || a[0].t != WB_LV_TABLE) { wb_lv_error(L, "bad argument #1 to 'sort' (table expected)"); return wb_lv_nil(); }
+    if (n < 1 || a[0].t != WB_LV_TABLE) { arg_type_err(L, 1, "sort", "table", a[0]); return wb_lv_nil(); }
     wb_lv_table *t = a[0].as.tab;
     int64_t len = tlen(L, a[0]);
     if (L->has_err) return wb_lv_nil();
@@ -329,7 +332,7 @@ static wb_lv_value t_sort(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 static wb_lv_value t_move(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
     if (n < 3 || a[0].t != WB_LV_TABLE) {
-        wb_lv_error(L, "bad argument #1 to 'move' (table expected)");
+        arg_type_err(L, 1, "move", "table", a[0]);
         return wb_lv_nil();
     }
     int64_t f = check_int(L, a[1], "move", 2);
@@ -340,7 +343,7 @@ static wb_lv_value t_move(wb_lv *L, wb_lv_value *a, int n, void *ud) {
      * (sort.lua:94). */
     int di = (n >= 5 && a[4].t != WB_LV_NIL) ? 4 : 0;
     if (di == 4 && a[4].t != WB_LV_TABLE) {
-        wb_lv_error(L, "bad argument #5 to 'move' (table expected)");
+        arg_type_err(L, 5, "move", "table", a[4]);
         return wb_lv_nil();
     }
     wb_lv_table *src = a[0].as.tab, *dst = a[di].as.tab;
@@ -373,6 +376,15 @@ static wb_lv_value t_move(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         }
     }
     return a[di];
+}
+
+/* PUC words a wrong-type argument as "(%s expected, got %s)" and names the
+ * function by its registered name. */
+static void arg_type_err(wb_lv *L, int n, const char *fallback, const char *expected,
+                         wb_lv_value got) {
+    const char *nm = cfname_lookup(L, L->cur_cf);
+    wb_lv_error(L, "bad argument #%d to '%s' (%s expected, got %s)",
+                n, nm ? nm : fallback, expected, wb_lv_type_name_of(got));
 }
 
 void wb_lv_register_table(wb_lv *L) { cfname_prefix = "table.";

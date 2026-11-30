@@ -2283,3 +2283,26 @@ Green 19/19. errors.lua still :30. Known imperfect: an anonymous-function caller
 reports line 0 in one shape, and check_i says "has no integer representation" where
 PUC says "(number expected, got table)" for a non-number argument.
 
+## 173: "(%s expected, got %s)" for the table library, and a type is named, not counted
+
+arg_type_err() now produces PUC's shape for a wrong-type table argument, with the
+function's registered name and the value's __name:
+
+    pcall(table.concat, 3)        -> bad argument #1 to 'table.concat' (table expected, got number)
+    pcall(table.insert, "x", 1)   -> bad argument #1 to 'table.insert' (table expected, got string)
+
+check_i distinguishes the two cases PUC separates: a NUMBER that is not integral has
+"no integer representation", anything else is the wrong type:
+
+    pcall(string.rep, 'a', {})    -> bad argument #2 to 'string.rep' (number expected, got table)
+    pcall(string.rep, 'a', 3.3)   -> bad argument #2 to 'string.rep' (number has no integer representation)
+    pcall(string.sub, 'abc', "x") -> bad argument #2 to 'string.sub' (number expected, got string)
+
+All five verified identical to lua54ref. Green 19/19.
+
+Still open in errors.lua's message list: comparison between values of DIFFERENT
+types both spelled "table" (ours says "compare two table values" where PUC says
+"compare table with My Type"), the light-userdata case (debug.setuservalue does not
+exist here -- we have no light userdata), and two calls that return false instead of
+raising ('(FILE* expected, got My Type)', io.write, collectgarbage).
+

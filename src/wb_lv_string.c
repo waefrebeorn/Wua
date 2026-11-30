@@ -337,8 +337,16 @@ static wb_lv_value s_len(wb_lv *L, wb_lv_value *a, int n) {
 static int64_t check_i(wb_lv *L, wb_lv_value v, const char *who, int n) {
     int ok;
     int64_t i = wb_lv_tointeger(v, &ok);
-    if (!ok) wb_lv_error(L, "bad argument #%d to '%s' (number has no integer representation)",
-                         n, cfname_lookup(L, L->cur_cf) ? cfname_lookup(L, L->cur_cf) : who);
+    if (!ok) {
+        const char *nm = cfname_lookup(L, L->cur_cf);
+        if (!nm) nm = who;
+        /* a number that is not integral has no integer representation; anything
+         * else is the wrong TYPE, and PUC says so */
+        if (v.t == WB_LV_NUM || v.t == WB_LV_INT)
+            wb_lv_error(L, "bad argument #%d to '%s' (number has no integer representation)", n, nm);
+        wb_lv_error(L, "bad argument #%d to '%s' (number expected, got %s)", n, nm,
+                    wb_lv_type_name_of(v));
+    }
     return i;
 }
 
