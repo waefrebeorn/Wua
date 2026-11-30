@@ -7250,3 +7250,28 @@ the next defect: hooks need their own frame, and then the adjustment must be dro
 
 Suite 25/25 on both executors.
 
+## 379: what getinfo reports inside a hook (and the call hook's callee)
+
+Three separate wrong answers, measured against lua54ref on the same probe:
+
+  * level 1 inside a hook said what="C": the hook's row is reached through the C trampoline that fired
+    it, so `cframes[idx]` was set. It is now described from L->hook_fn (what="Lua" for a Lua hook), which
+    makes the whole level ladder match the reference: L1 Lua/hook, L2 Lua/g, L3 main/chunk;
+  * `func` came back as the HOOK's closure at every level. For a CALL event the callee has no frame yet
+    (the event fires before the push), so L->hooking_fn now carries it and getinfo(2) resolves from
+    there -- and only the ORIGINAL call sets it: the hook's own invocation runs with in_hook set and was
+    overwriting it with the hook. Verified with db.lua:398's own set: `a[assert]`, `a[g]`,
+    `a[debug.getlocal]` truthy, `a[print]` nil -- identical to the reference;
+  * a call to a C function can leave the resolved index below zero, and the callee was resolved AFTER
+    the bounds check, so getinfo(2) returned nil (db.lua:345 "table index is nil"). Resolved first now.
+
+db.lua: 398 -> 403.
+
+BLOCKED, and it is architectural: db.lua:403-413 requires `debug.getlocal(0, i)` to expose PUC's own
+C-stack slots as "(C temporary)" (it asserts v == 0 then v == 2, then `select(2, debug.getlocal(2,3)) ==
+1` for a temporarily-registered C argument). Those are PUC's internal stack slots for the running C
+function; this engine's C functions receive an argument ARRAY and keep no equivalent slot image, so the
+values cannot be reproduced without inventing numbers. Recorded as a divergence, not passed.
+
+Suite 25/25 on both executors.
+

@@ -1128,7 +1128,14 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
     /* debug.sethook(f, "c"): a CALL event for every function, Lua or C. It had no caller
      * at all, so "c" was silently a no-op; coroutine.lua:351 expects the call of the body
      * and of coroutine.yield (a C function) in its 6-event trace. */
+    /* Only the ORIGINAL call sets the callee: the hook's own invocation (and
+     * anything it calls) runs with in_hook set and must not overwrite it, or
+     * getinfo(2) inside the hook describes the hook again (measured: every call
+     * event stored the hook closure as its own callee). */
+    int set_callee = !L->in_hook;
+    if (set_callee) { L->hooking_fn = fn; L->hooking_call = 1; }
     fire_hook(L, 1, NULL);
+    if (set_callee) L->hooking_call = 0;
     if (fn.t == WB_LV_CFUNCTION) {
         wb_lv_value save_cf = L->cur_cf;   /* error messages name the C function */
         L->cur_cf = fn;

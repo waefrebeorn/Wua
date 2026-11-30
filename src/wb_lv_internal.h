@@ -144,6 +144,10 @@ struct wb_lv {
      * list: a normal function called with extras has nva > 0 but no varargs. */
     wb_lv_value *fvas[512]; int fvan[512];
     wb_lv_table *registry;         /* debug.getregistry(): created on first call */
+    /* A CALL hook fires BEFORE the callee's frame is pushed, so getinfo(2) inside
+     * it must describe the CALLEE from here (db.lua:398 tracks functions by
+     * getinfo(2,"f").func). */
+    wb_lv_value hooking_fn; int hooking_call;
     /* Nested resume() depth. Each coroutine gets its own 512 KB fiber, so a
      * body that creates and resumes a coroutine unconditionally (errors.lua's
      * "errors in coroutines" test) exhausts memory unless the chain is capped;

@@ -2171,10 +2171,28 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
          * the hook itself and level 2 is the function the hook fired for (PUC's
          * luaD_hook). Outside a hook, level 1 is the caller. */
         int idx = L->nframes - (L->in_hook ? 0 : 1) - (int)level;
+        /* the callee of a CALL hook has no frame yet, so it must be resolved
+         * BEFORE the bounds check (a call to a C function can leave idx < 0) */
+        if (L->in_hook && L->hooking_call && level == 2) {
+            fn = (L->hooking_fn.t == WB_LV_FUNCTION) ? L->hooking_fn.as.fn : NULL;
+            is_c = (L->hooking_fn.t == WB_LV_CFUNCTION) ? 1 : 0;
+            nm = NULL;
+            goto have_frame;
+        }
         if (idx < 0 || idx >= L->nframes) return wb_lv_nil();
         fn = L->frames[idx];
         is_c = L->cframes[idx] != 0;
         nm = L->fnames[idx];
+        /* Level 1 INSIDE A HOOK is the hook itself. Its row is reached through the
+         * C trampoline that fired it, so the row was flagged as a C frame and
+         * getinfo said what="C" for a Lua hook, with `func` describing that
+         * trampoline instead of the hook (db.lua:398 tracks functions by
+         * getinfo(2,"f").func and every level came back as the hook closure). */
+        if (L->in_hook && level == 1) {
+            fn = (L->hook_fn.t == WB_LV_FUNCTION) ? L->hook_fn.as.fn : NULL;
+            is_c = (L->hook_fn.t == WB_LV_CFUNCTION) ? 1 : 0;
+        }
+        have_frame: ;
     } else if (level < -1) {
         /* getinfo(print): describe the C function itself */
         if (by_value == 2) {
@@ -2317,8 +2335,11 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         }
         wb_lv_table_set(L, t, wb_lv_str("activelines"), av);
     }
-    if (strchr(what, 'f') && fn) {
-        wb_lv_value fv; fv.t = WB_LV_FUNCTION; fv.as.fn = fn;
+    if (strchr(what, 'f') && (fn || (L->in_hook && (level == 1 || L->hooking_call)))) {
+        wb_lv_value fv;
+        if (L->in_hook && level == 1) fv = L->hook_fn;      /* the hook itself */
+        else if (L->in_hook && L->hooking_call && level == 2) fv = L->hooking_fn;
+        else { fv.t = WB_LV_FUNCTION; fv.as.fn = fn; }
         wb_lv_table_set(L, t, wb_lv_str("func"), fv);
     }
     return r;
