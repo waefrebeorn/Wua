@@ -1205,7 +1205,7 @@ static void vm_unpack(wb_lv_value r, wb_lv_value *dst, int nres) {
     for (int i = 1; i < nres; i++) dst[i] = wb_lv_nil();
 }
 
-wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
+static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
     wb_lv_value R[256];
     int va_n = 0;                   /* live varargs: R[BC_VARBASE .. +va_n) */
     int last_n = 0;                 /* result count of the last CALLALL */
@@ -1266,7 +1266,14 @@ wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
         &&L_SETUPVAL,
         &&L_VARARG, &&L_VARARGS, &&L_CALLVAR, &&L_RETVAR, &&L_CALLALL, &&L_SETLIST
     };
-#define NEXT() do { I = &code[pc++]; \
+#define NEXT() do { \
+        if (pc < 0 || pc >= p->ncode) { \
+            /* Ran off the end of the code: reading past it made the dispatch read \
+             * tbl[garbage opcode] and jump into nothing (heavy.lua 0xC0000005 at \
+             * L_SETLOCAL with op=96). Bail to the AST instead of dying. */ \
+            if (getenv("WUA_BCDBG")) fprintf(stderr, "BC: pc runaway at %d/%d (line %d)\n", pc, p->ncode, L->curline); \
+            L->bc_unsupported = 1; goto L_ERR; } \
+        I = &code[pc++]; \
         if (I->line > 0 && I->line != L->curline) L->curline = I->line; \
         if (bc_prof) bc_count[BC_OP(I) & 63]++; \
         if (bc_probe > 0 && ++bc_probe_ctr >= bc_probe) { bc_probe_ctr = 0; \
@@ -1299,6 +1306,7 @@ L_GETGLOBAL: {
     }
     NEXT();
 }
+
 L_SETGLOBAL: {
     wb_lv_value k = p->k[BC_BX(I)];
     wb_lv_table_set(L, L->globals, k, R[BC_A(I)]);
@@ -1369,29 +1377,68 @@ L_JMPIFNOT: { if (!wb_lv_truthy(R[BC_A(I)])) pc += BC_BX(I); NEXT(); }
 L_FORPREP: {
     int a = BC_A(I);
     wb_lv_value init = R[a], limit = R[a + 1], step = R[a + 2];
-    if (init.t == WB_LV_NUM || init.t == WB_LV_STR || limit.t == WB_LV_STR || step.t == WB_LV_STR) {
-        /* the float/coercion path is not compiled yet: bail to the caller */
-        L->bc_unsupported = 1;
-        goto L_ERR;
+    /* PUC's rule: an integer loop only when init, limit and step are ALL integers
+     * (a string that reads as an integer counts); otherwise the three become floats.
+     * `for i = 1, math.huge` is the common non-integer case and used to bail. */
+    {
+        wb_lv_value v3[3]; int isint = 1; int ok = 1;
+        int64_t iv[3]; double dv[3];
+        v3[0] = init; v3[1] = limit; v3[2] = step;
+        for (int q = 0; q < 3; q++) {
+            wb_lv_value v = v3[q];
+            iv[q] = 0; dv[q] = 0;
+            if (v.t == WB_LV_INT) { iv[q] = v.as.i; dv[q] = (double)v.as.i; }
+            else if (v.t == WB_LV_NUM) {
+                dv[q] = v.as.n; isint = 0;
+                if (v.as.n == (double)(int64_t)v.as.n) iv[q] = (int64_t)v.as.n;
+            } else {
+                char *en = NULL;
+                if (v.t == WB_LV_STR && v.as.s) {
+                    long long lv = strtoll(v.as.s, &en, 10);
+                    if (en && en != v.as.s && *en == 0) { iv[q] = (int64_t)lv; dv[q] = (double)lv; }
+                    else {
+                        en = NULL; double d2 = strtod(v.as.s, &en);
+                        if (en && en != v.as.s && *en == 0) { dv[q] = d2; iv[q] = (int64_t)d2; isint = 0; }
+                        else ok = 0;
+                    }
+                } else ok = 0;
+            }
+        }
+        if (!ok) { wb_lv_error(L, "'for' limit must be a number"); goto L_ERR; }
+        if (isint) {
+            if (iv[2] == 0) { wb_lv_error(L, "'for' step is zero"); goto L_ERR; }
+            R[a] = wb_lv_integer(iv[0]);
+            R[a + 1] = wb_lv_integer(iv[1]);
+            R[a + 2] = wb_lv_integer(iv[2]);
+            if ((iv[2] > 0) ? (iv[0] > iv[1]) : (iv[0] < iv[1])) pc += BC_BX(I);
+            NEXT();
+        }
+        if (dv[2] == 0) { wb_lv_error(L, "'for' step is zero"); goto L_ERR; }
+        R[a] = wb_lv_number(dv[0]);
+        R[a + 1] = wb_lv_number(dv[1]);
+        R[a + 2] = wb_lv_number(dv[2]);
+        if ((dv[2] > 0) ? (dv[0] > dv[1]) : (dv[0] < dv[1])) pc += BC_BX(I);
+        NEXT();
     }
-    int64_t i0 = (init.t == WB_LV_INT) ? init.as.i : (int64_t)init.as.n;
-    int64_t lim = (limit.t == WB_LV_INT) ? limit.as.i : (int64_t)limit.as.n;
-    int64_t st = (step.t == WB_LV_INT) ? step.as.i : (int64_t)step.as.n;
-    R[a] = wb_lv_integer(i0);
-    R[a + 1] = wb_lv_integer(lim);
-    R[a + 2] = wb_lv_integer(st);
-    if (st == 0) { L->bc_unsupported = 1; goto L_ERR; }
-    if ((st > 0) ? (i0 > lim) : (i0 < lim)) pc += BC_BX(I) + 1;   /* skip the body */
-    NEXT();
 }
 L_FORLOOP: {
     int a = BC_A(I);
-    int64_t st = R[a + 2].as.i;
-    int64_t v = R[a].as.i + st;
-    R[a] = wb_lv_integer(v);
-    int64_t lim = R[a + 1].as.i;
-    if ((st > 0) ? (v <= lim) : (v >= lim)) pc += BC_BX(I);
-    NEXT();
+    if (R[a].t == WB_LV_NUM) {              /* float loop: control register owns the type */
+        double st = R[a + 2].as.n;
+        double v = R[a].as.n + st;
+        double lim = (R[a + 1].t == WB_LV_NUM) ? R[a + 1].as.n : (double)R[a + 1].as.i;
+        R[a] = wb_lv_number(v);
+        if ((st > 0) ? (v <= lim) : (v >= lim)) pc += BC_BX(I);
+        NEXT();
+    }
+    {
+        int64_t st = R[a + 2].as.i;
+        int64_t v = R[a].as.i + st;
+        R[a] = wb_lv_integer(v);
+        int64_t lim = R[a + 1].as.i;
+        if ((st > 0) ? (v <= lim) : (v >= lim)) pc += BC_BX(I);
+        NEXT();
+    }
 }
 L_CALL: {
     int a = BC_A(I), n = BC_B(I), nres = BC_C(I);
@@ -1635,6 +1682,23 @@ L_RETURN_DONE:
     if (rootd >= 0 && L->nvmroots > rootd) L->nvmroots = rootd;   /* the frame is gone */
     return ret;
 #undef NEXT
+}
+
+/* Every VM frame is a C frame (a 256-register R plus 256 cells on the C stack), so
+ * Lua->Lua recursion in the VM spends REAL stack where PUC spends a heap frame. Without
+ * this counter heavy.lua's deep recursion wrote past the guard page (0xC0000005 in
+ * L_SETLOCAL). The limit is the one the AST already uses, so both paths report the same
+ * "stack overflow" instead of one of them dying. pcall restores L->depth itself.
+ */
+wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
+    if (L->depth >= WB_LV_MAX_CALL) {
+        wb_lv_error(L, "stack overflow");
+        return wb_lv_nil();
+    }
+    L->depth++;
+    wb_lv_value r = bc_run_body(L, p, args, nargs);
+    L->depth--;
+    return r;
 }
 
 void wb_lv_bc_free(wb_lv *L, bc_proto *p) {

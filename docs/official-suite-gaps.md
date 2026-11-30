@@ -4693,3 +4693,27 @@ bisect the last block. That is mechanical and cheap; it just needs the prefix ha
 
 State: AST 20/20, `WUA_VM=1` 19/20 (pm only). Tree at 1af0557 + this note.
 
+## 268: numeric `for` -- an off-by-one skip, and the float loop heavy.lua needed
+
+`FORPREP` skipped the body with `pc += BX + 1`. On entry pc already points PAST the FORPREP, so the
+extra +1 landed ONE PAST the trailing `BC_RETURN`: the VM read past `p->code`, took the garbage
+word as an opcode, indexed the computed-goto table out of range and died in the handler for
+opcode 96 (heavy.lua, 0xC0000005 at `L_SETLOCAL`). Any empty numeric range (`for i=5,1`) took that
+path, so this was latent everywhere, not a heavy.lua quirk.
+
+The same instruction also refused any loop whose limit is not an integer (`for i = 1, math.huge`,
+heavy.lua's `toomanyidx`). FORPREP/FORLOOP now implement PUC's rule: an integer loop only when
+init, limit AND step are all integers (a string reading as an integer counts), otherwise all three
+become floats and FORLOOP switches on the control register's type.
+
+Two safety nets added while finding it:
+  * NEXT() bounds-checks `pc` and bails to the AST instead of indexing the dispatch table out of
+    range -- a runaway is now a fallback, never a crash;
+  * `wb_lv_bc_run` counts `L->depth` (the AST's own limit) so Lua->Lua recursion in the VM reports
+    "stack overflow" instead of writing past the C stack guard page. Each VM frame costs real C
+    stack (~10 KB); that divergence from PUC is the reason the limit exists.
+
+Measured: deep recursion (`pcall(f, 100000)`) reports the same `stack overflow` on both paths.
+heavy.lua no longer crashes; it falls back to the AST and completes (184 s -- it is a stress test
+that allocates until `not enough memory`). AST 20/20, `WUA_VM=1` 19/20 (pm only).
+
