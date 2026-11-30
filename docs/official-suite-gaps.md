@@ -3620,3 +3620,28 @@ filled the second local with nil. A silent wrong answer, the worst failure mode.
 now refuses `local a, b = f()` (and `return f()`) instead of truncating, so those chunks run on
 the AST. Green set 19/19 with WUA_VM=1.
 
+## 227: counting instead of guessing -- 62.7x on the whole bench, 2.71x behind PUC
+
+Added `WUA_BCPROF=1` (opcode histogram, ~20 lines, left in). On the 10M numeric loop:
+GETLOCAL 33.3%, MOVE 16.7%, SETLOCAL 16.7%, ADD 16.7% -- two thirds of executed instructions
+were shuffling registers for a three-register add.
+
+Two changes fell straight out of that:
+
+  * operands read IN PLACE when they are plain locals (a local IS a register), so
+    `s = s + i` is one ADD instead of GETLOCAL/GETLOCAL/ADD/SETLOCAL -- loop 1.40x;
+  * integer fast paths in ADD/SUB/MUL via __builtin_*_overflow, falling back to
+    wb_lv_arith only on overflow/mixed types -- loop 2.06x, upvalues 1.61x, calls 1.55x,
+    methods 1.20x.
+
+`tests/bench.lua`: AST 16.52 s -> VM 0.26 s (62.7x), PUC 0.10 s, so 2.71x behind ref on the
+aggregate. Green set 19/19 with WUA_VM=1.
+
+`docs/lilypads.md` records the method (devil's advocate, the implementation chain
+PUC -> LuaJIT -> Luau -> Ravi -> CPython -> Cacao/Self, one measured step at a time) and the
+pads left, ranked: inline caches for globals/fields (Luau's portable C interpreter matches
+LuaJIT's assembly interpreter on some workloads, and ICs are how), superinstructions (Cacao
+up to 4x), immediate forms + constant folding, then dispatch experiments last -- CPython's
+tail-call 10-15% headline was largely an LLVM 19 artefact (nelhage), the honest gain being
+1-5%.
+

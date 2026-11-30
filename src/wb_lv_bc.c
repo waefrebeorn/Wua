@@ -304,8 +304,14 @@ static int expr(bcst *s, ex *e, int dest) {
         return r;
     }
     case N_BINOP: {
-        int a = expr(s, e->e1, -1);
-        int b = expr(s, e->e2, -1);
+        /* Operands are read IN PLACE when they are plain locals: a local IS a
+         * register, so `s = s + i` becomes one ADD rather than GETLOCAL/GETLOCAL/
+         * ADD/SETLOCAL. The opcode histogram showed GETLOCAL at 33% of all
+         * executed instructions before this. */
+        int a = (e->e1 && e->e1->t == N_NAME && find_local(s, e->e1->name) >= 0)
+              ? find_local(s, e->e1->name) : expr(s, e->e1, -1);
+        int b = (e->e2 && e->e2->t == N_NAME && find_local(s, e->e2->name) >= 0)
+              ? find_local(s, e->e2->name) : expr(s, e->e2, -1);
         int op = 0;
         switch (e->op) {
         case '+': op = BC_ADD; break;
@@ -711,6 +717,30 @@ int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
 
 /* ---------------------------------------------------------------------- VM */
 
+#define BC_ISINT(v) ((v).t == WB_LV_INT)
+
+
+/* Opcode histogram (WUA_BCPROF=1). Cheap enough to leave in and it is the only
+ * honest way to rank the next optimisation: count what actually executes. */
+static unsigned long bc_count[64];
+static int bc_prof = -1;
+static void bc_prof_dump(void) {
+    if (bc_prof != 1) return;
+    static const char *nm[] = { "NOP","LOADK","LOADINT","LOADNIL","LOADBOOL","MOVE",
+        "GETLOCAL","SETLOCAL","GETGLOBAL","SETGLOBAL","ADD","SUB","MUL","DIV","MOD",
+        "POW","IDIV","BAND","BOR","BXOR","SHL","SHR","CONCAT","LEN","UNM","NOT",
+        "EQ","LT","LE","NE","GT","GE","JMP","JMPIF","JMPIFNOT","FORPREP","FORLOOP",
+        "CALL","RETURN","CLOSE","SETTOP","NEWTABLE","GETFIELD","GETFIELDK",
+        "SETFIELD","SETFIELDK","CLOSURE","NEWCELL","GETCELL","SETCELL","GETUPVAL",
+        "SETUPVAL" };
+    unsigned long tot = 0;
+    for (int i = 0; i < 64; i++) tot += bc_count[i];
+    fprintf(stderr, "BCPROF total=%lu\n", tot);
+    for (int i = 0; i < 64 && i < (int)(sizeof nm / sizeof nm[0]); i++)
+        if (bc_count[i]) fprintf(stderr, "  %-11s %10lu  %5.1f%%\n", nm[i], bc_count[i], 100.0 * (double)bc_count[i] / (double)(tot ? tot : 1));
+}
+
+
 wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
     wb_lv_value R[256];
     wb_lv_value *cells[256];        /* captured locals: one box per declaration */
@@ -727,6 +757,11 @@ wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
     bc_ins *code = p->code;
     bc_ins *I = NULL;
     int pc = 0;
+    if (bc_prof < 0) {
+        const char *e = getenv("WUA_BCPROF");
+        bc_prof = (e && *e && *e != '0') ? 1 : 0;
+        if (bc_prof) atexit(bc_prof_dump);
+    }
     wb_lv_value ret = wb_lv_nil();
 
 #define VM_DISPATCH
@@ -744,7 +779,7 @@ wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
         &&L_CLOSURE, &&L_NEWCELL, &&L_GETCELL, &&L_SETCELL, &&L_GETUPVAL,
         &&L_SETUPVAL
     };
-#define NEXT() do { I = &code[pc++]; goto *tbl[BC_OP(I)]; } while (0)
+#define NEXT() do { I = &code[pc++]; if (bc_prof) bc_count[BC_OP(I) & 63]++; goto *tbl[BC_OP(I)]; } while (0)
 #else
 #define NEXT() do { I = &code[pc++]; switch (BC_OP(I)) { default: goto L_RETURN_DONE;
 #endif
@@ -770,9 +805,36 @@ L_SETGLOBAL: {
     if (L->has_err) goto L_ERR;
     NEXT();
 }
-L_ADD: R[BC_A(I)] = wb_lv_arith(L, '+', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
-L_SUB: R[BC_A(I)] = wb_lv_arith(L, '-', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
-L_MUL: R[BC_A(I)] = wb_lv_arith(L, '*', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_ADD: {
+    wb_lv_value x = R[BC_B(I)], y = R[BC_C(I)];
+    if (BC_ISINT(x) && BC_ISINT(y)) {
+        int64_t s64;
+        if (!__builtin_add_overflow(x.as.i, y.as.i, &s64)) {
+            wb_lv_value rv; rv.t = WB_LV_INT; rv.as.i = s64; R[BC_A(I)] = rv; NEXT();
+        }
+    }
+    R[BC_A(I)] = wb_lv_arith(L, '+', x, y); if (L->has_err) goto L_ERR; NEXT();
+}
+L_SUB: {
+    wb_lv_value x = R[BC_B(I)], y = R[BC_C(I)];
+    if (BC_ISINT(x) && BC_ISINT(y)) {
+        int64_t s64;
+        if (!__builtin_sub_overflow(x.as.i, y.as.i, &s64)) {
+            wb_lv_value rv; rv.t = WB_LV_INT; rv.as.i = s64; R[BC_A(I)] = rv; NEXT();
+        }
+    }
+    R[BC_A(I)] = wb_lv_arith(L, '-', x, y); if (L->has_err) goto L_ERR; NEXT();
+}
+L_MUL: {
+    wb_lv_value x = R[BC_B(I)], y = R[BC_C(I)];
+    if (BC_ISINT(x) && BC_ISINT(y)) {
+        int64_t s64;
+        if (!__builtin_mul_overflow(x.as.i, y.as.i, &s64)) {
+            wb_lv_value rv; rv.t = WB_LV_INT; rv.as.i = s64; R[BC_A(I)] = rv; NEXT();
+        }
+    }
+    R[BC_A(I)] = wb_lv_arith(L, '*', x, y); if (L->has_err) goto L_ERR; NEXT();
+}
 L_DIV: R[BC_A(I)] = wb_lv_arith(L, '/', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
 L_MOD: R[BC_A(I)] = wb_lv_arith(L, '%', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
 L_POW: R[BC_A(I)] = wb_lv_arith(L, '^', R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
