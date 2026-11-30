@@ -1530,6 +1530,13 @@ static wb_lv_value d_traceback(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     const char *chunk = (L->chunkname && L->chunkname[0]) ? L->chunkname : "?";
     char buf[2048]; size_t o = 0;
     o += (size_t)snprintf(buf + o, sizeof buf - o, "%s\nstack traceback:", msg);
+    if (getenv("WUA_TBDBG")) {
+        fprintf(stderr, "TB nf=%d\n", L->nframes);
+        for (int z = 0; z < L->nframes; z++)
+            fprintf(stderr, "  [%d] %s name=%s kind=%s line=%d\n", z,
+                    L->cframes[z] ? "C  " : "Lua", L->fnames[z] ? L->fnames[z] : "(null)",
+                    L->fnamek[z] ? L->fnamek[z] : "(null)", L->flines[z]);
+    }
     int start = (n >= 2 && a[1].t == WB_LV_INT) ? (int)a[1].as.i : 1;
     if (start < 1) start = 1;
     for (int lvl = start; lvl < 20 && o < sizeof buf - 96; lvl++) {

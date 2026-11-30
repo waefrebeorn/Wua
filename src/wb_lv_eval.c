@@ -1196,6 +1196,7 @@ static int wb_lv_eval_multi_tail(wb_lv *L, ex *e, env *en) {
     }
     L->curline = e->line;      /* the message must carry the CALL's line: a
                                 * tail call reported ":0" otherwise */
+    L->call_line = e->line;
     L->tail_fn = callee; L->tail_args = args; L->tail_n = na;
     L->tail_name = L->pending_name; L->tail_what = L->pending_what;
     L->tail = 1;
@@ -1453,6 +1454,7 @@ int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int narg
      * for the return path. */
     const char *save_chunk = L->chunkname;
     int save_line = L->curline;
+    L->call_line = L->curline;          /* the call site, before the defline reset */
     if (fn->src) { L->chunkname = fn->src; L->curline = fn->defline; }
     int save_ll = L->hook_lastline;
     /* a new function starts un-traced -- but NOT while a hook is running: the
@@ -1502,6 +1504,7 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
         /* Frame stack for debug.getinfo(level): a tail call reuses the frame, so
          * drop the previous entry before pushing this one. */
         int was_tail = L->tail_push;                 /* the elided row stays */
+        if (getenv("WUA_P2")) fprintf(stderr, "LOOPTOP fn=%s was_tail=%d nf=%d base=%d curline=%d\n", fn->name?fn->name:"?", was_tail, L->nframes, frame_base, L->curline);
         L->tail_push = 0;
         if (!was_tail && L->nframes > frame_base) L->nframes--;
         if (L->nframes < 512) {
@@ -1524,15 +1527,16 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
              * empty): its row prints the definition form, not a name. */
             if (was_tail) { pn = NULL; pk = NULL; }
             /* the caller's row must show the line it is CALLING from */
+            if (getenv("WUA_P2")) fprintf(stderr, "  push fn=%s nf-1=%d curline=%d fl_prev=%d was_tail=%d\n", fn->name?fn->name:"?", L->nframes-1, L->curline, L->nframes>0?(int)L->flines[L->nframes-1]:-1, was_tail);
             /* an elided (tail-call) row keeps its 0: the marker depends on it */
             if (L->nframes > 0 && !was_tail && L->flines[L->nframes - 1] != 0)
-                L->flines[L->nframes - 1] = (unsigned short)(L->curline > 0 ? L->curline : 0);
+                L->flines[L->nframes - 1] = (unsigned short)(L->call_line > 0 ? L->call_line : 0);
             L->fnamed[L->nframes] = pn ? 1 : 0;
             L->fnames[L->nframes] = pn ? pn : fn->name;
             L->fwhats[L->nframes] = pn ? L->pending_what : NULL;
             L->fnamek[L->nframes] = pn ? pk : NULL;
             L->fchunks[L->nframes] = L->chunkname;
-            L->flines[L->nframes] = (unsigned short)L->curline;
+            L->flines[L->nframes] = (unsigned short)(L->call_line > 0 ? L->call_line : L->curline);
             L->nframes++;
             /* a NEW frame's first instruction is always a line event: PUC's
              * traceexec is per frame, while one global last-line could swallow

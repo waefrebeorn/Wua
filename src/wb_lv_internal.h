@@ -124,6 +124,8 @@ struct wb_lv {
      * this frame, but the traceback row for it is named like any other call */
     const char *tail_name;
     const char *tail_what;
+    int call_line;                   /* the CALL's line, before a callee's defline
+                                      * reset it (traceback caller rows use it) */
     int tail_push;                   /* the next frame push is a tail callee: keep
                                       * the elided row above it (traceback marker) */
     int nframes;

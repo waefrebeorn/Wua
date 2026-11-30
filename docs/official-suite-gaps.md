@@ -2536,3 +2536,18 @@ reached through a tail call. Same shape, wrong number.
 
 Green 19/19; db.lua (db.lua:25 wrong trace!!), errors.lua and calls.lua unchanged.
 
+## 183: tracebacks byte-identical on three shapes -- the call site line is not the defline
+
+`wb_lv_call_lua_results` rewrites L->curline to the CALLEE's definition line before
+the frame is pushed, so a caller's row recorded the callee's defline instead of the
+line the call was made from. L->call_line is captured before that reset (and by the
+tail recorder, which sets curline itself) and the frame rows use it.
+
+Result, measured line for line against lua54ref over a bare debug.traceback, a
+`return f()` chain and a named callee inside xpcall: 20 of 20 output lines identical,
+including "in upvalue 'inner'", "in function <tb:2>", "(...tail calls...)",
+"in main chunk" and the trailing "[C]: in ?".
+
+Green 19/19. db.lua still stops at db.lua:25 ("wrong trace!!"), which compares a
+hook-generated trace rather than a traceback.
+
