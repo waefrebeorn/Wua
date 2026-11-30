@@ -4872,3 +4872,30 @@ difference is `collectgarbage("count")` growth (VM allocates protos/MULTI object
 8195 KB). `constructs.lua` likewise prints `math.random(0,1)` at line 348, so its "diff" is a coin
 flip, not a bug.
 
+## 276: coroutine scope stack -- one fix measured, then REVERTED
+
+Every coroutine runs on the SAME `wb_lv`, so `L->envst` (the active-scope stack) is one shared
+array, and `co_save`/`co_restore` only saved and restored the POINTER and `envtop`. `wb_lv_coro`
+already carries per-coroutine `envst`/`envcap` fields (with a comment describing exactly this
+problem) but they were unused: the save assigned `co->envst = L->envst` (an alias).
+
+Attempt: make `co_save` COPY `L->envst[0..envtop)` into the coroutine's own array and `co_restore`
+copy it back. Measured effect:
+
+  * `probes/zz_sieve6.lua` (sieve with pcall) went from `cannot resume non-suspended coroutine` to
+    running (rc 0), though it still stops early (prints `2 3` where PUC prints `2 3 5 7 11`);
+  * the plain sieve and the minimal 3-level chain got no better (one still fails, one hangs);
+  * **locals.lua regressed to 0xC0000005** in "testing errors in __close" -- the copy/restore does
+    not agree with the error-unwinding path, which walks `envst` while scopes are popped.
+
+Reverted (`git checkout src/wb_lv_coro.c src/wb_lv_eval.c`); the suite is back to 21/21 on both
+paths. The real fix has to move ALL per-coroutine interpreter state (values stack `stk/sp`, catches
+`jmp`, scopes `envst`) into the coroutine at once, because they are saved and restored as a unit --
+saving one of the four is what broke locals.lua. Until then the sieve stays divergent and the
+diagnosis above (shared `envst`, captured `g` reading another invocation's scope) is the starting
+point.
+
+Also worth recording: `probes/zz_chain.lua` (three wrapped generators resuming each other) is
+CORRECT on the AST and fails on `WUA_VM=1` -- a VM-side bug in the same area, independent of the
+AST one.
+
