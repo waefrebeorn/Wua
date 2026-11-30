@@ -3940,3 +3940,43 @@ independently -- fresh boxes need closures to hold the box POINTERS themselves (
 going through them, instead of relying on copying a scope's `cellmap`. That is the next
 attempt's shape, and the VM is again the reference implementation.
 
+## 238: how other implementations solve this (research), and what it says about 236/237
+
+Read the canonical sources rather than continuing to guess:
+
+  * **PUC Lua** (`lfunc.c`, `luaF_findupval`/`luaF_close`): an upvalue is a heap object
+    that points INTO THE STACK while its variable is live ("open"), and is CLOSED -- the
+    value is copied into the upvalue -- when the block exits. Every block exit calls
+    `luaF_close`, and that is exactly what makes a loop body's captured local per-iteration.
+  * **gopher-lua** (`function.go`): the same model spelled out in Go --
+    `Upvalue{ reg *registry, index int, value LValue, closed bool }`; while open, reads and
+    writes go through the register, and `Close()` copies the value out.
+  * **Luau** (performance notes, "Optimized upvalue storage"): upvalues are GC objects that
+    point at the thread's stack, or hold the value inline once closed; Luau removes PUC's
+    extra indirection by storing the value inside the upvalue when closed.
+
+The shared rule our AST never had: **capture is positional and closing is a scope-exit
+operation.** The closure does not look its upvalue up BY NAME in the enclosing scope at call
+time (which is what our env chain does); it holds a direct pointer/reference, and the scope
+closes that reference when it dies.
+
+Applied the parts that fit and measured each:
+
+  * close cells when a REUSED scope exits (PUC's `luaF_close` analogue); closing on every
+    scope exit -- not just reused ones -- broke four files (closure :155, calls :241,
+    coroutine :110), because a scope that is still referenced by a closure must keep its
+    map;
+  * with per-iteration boxes + pinned closure pointers + close-on-reuse, closure.lua still
+    sits at :191 (`nil value (upvalue 'x')`, a PARAMETER), which is where it was before.
+
+So the remaining bug is not about closing at all -- it is that our upvalue ACCESS is
+name-based: `env_get` walks the chain and finds `x` wherever it happens to live, including a
+later `local x` at chunk level, instead of going to the closure's own captured slot. PUC,
+gopher-lua and Luau all address upvalues positionally for exactly this reason.
+
+Reverted to the committed :193 state. The next attempt's shape is now forced by the
+reference implementations: give the AST closure a positional upvalue vector (name -> pinned
+box) that `env_get`/`env_assign` consult FIRST for names the closure owns, before the scope
+chain walk -- the VM's `GETUPVAL`/`SETUPVAL` is the same idea, and it already passes these
+tests.
+
