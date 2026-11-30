@@ -7405,3 +7405,24 @@ Next attempt should do it in this order: (1) make debug_local resolve names/valu
 (2) track the frame's active register top so an out-of-range index answers nil, and only then (3) worry
 about matching PUC's exact slot numbering.
 
+## 384: debug.getlocal inside BYTECODE code answered nil for everything
+
+`wb_lv_debug_local` resolved locals by walking the frame's env chain. A bytecode frame has no env -- its
+locals ARE registers -- so `debug.getlocal(1, i)` inside VM code returned `nil` for every index, including
+the function's own parameters:
+
+    local function f(x, y) local z = x + y local out = {} ... getlocal(1, i) ...
+
+    PUC:  x=3 y=4 z=7 out=table ... (for state)=5
+    AST:  x=3 y=4 z=7 out=table ...
+    VM:   nil=nil nil=nil nil=nil nil=nil nil=nil      <- before
+    VM:   x=3 y=4 z=7 out=table ...                    <- now
+
+Now the bytecode branch reads the proto's `rname[]` (slot -> declared name, filled by `declare()`) and the
+frame's register window (`L->fregs[]`), for reads AND for `debug.setlocal`. Bounded by the declared names,
+so an index past the last local still answers nil (PUC reports one extra row for a generic-for's hidden
+state; ours answers nil there, recorded as a divergence).
+
+Suite 25/25 both executors. db.lua still fails at :411, which needs the frame's ACTIVE TOP (next step), not
+names.
+

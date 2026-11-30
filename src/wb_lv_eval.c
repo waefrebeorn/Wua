@@ -3074,6 +3074,22 @@ static wb_lv_value env_local_read(wb_lv *L, env *e, const char *name) {
 int wb_lv_debug_local(wb_lv *L, int frameno, int idx, const char **name,
                       wb_lv_value *val, int write, wb_lv_value newval) {
     if (frameno < 0 || frameno >= L->nframes || frameno >= 512) return 0;
+    /* A BYTECODE frame keeps its locals in REGISTERS, not in an env, so the env
+     * walk below found nothing and `debug.getlocal(1, i)` inside VM code answered
+     * nil for every index -- including its own parameters. The proto's rname[]
+     * maps a slot to its declared name and fregs[] is the live register window. */
+    if (L->fregs[frameno]) {
+        wb_lv_func *fn = L->frames[frameno];
+        bc_proto *bp = (fn && fn->bc) ? fn->bc : NULL;
+        wb_lv_value *regs = L->fregs[frameno];
+        if (!bp || idx < 1 || idx > 256) return 0;
+        const char *nm = ((size_t)(idx - 1) < (size_t)bp->nrname && bp->rname) ? bp->rname[idx - 1] : NULL;
+        if (!nm) return 0;                  /* past the declared locals */
+        if (write) { regs[idx - 1] = newval; if (name) *name = nm; return 1; }
+        if (val) *val = regs[idx - 1];
+        if (name) *name = nm;
+        return 1;
+    }
     env *fe = L->fenvs[frameno];
     /* the top-level chunk does not go through the call path that records fenvs;
      * fall back to the innermost open scope, which IS that frame's (db.lua and
