@@ -1960,7 +1960,10 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (level >= 1) {
         /* getinfo's own frame is the innermost one, so level 0 is it and
          * level 1 is its caller: idx = nframes - 1 - level. */
-        int idx = L->nframes - 1 - (int)level;
+        /* Inside a hook the hook's own frame is the innermost one, so level 1 is
+         * the hook itself and level 2 is the function the hook fired for (PUC's
+         * luaD_hook). Outside a hook, level 1 is the caller. */
+        int idx = L->nframes - (L->in_hook ? 0 : 1) - (int)level;
         if (idx < 0 || idx >= L->nframes) return wb_lv_nil();
         fn = L->frames[idx];
         is_c = L->cframes[idx] != 0;

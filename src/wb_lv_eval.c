@@ -994,18 +994,12 @@ static wb_lv_value eval(wb_lv *L, ex *e, env *en) {
 static void fire_hook(wb_lv *L, int mask_bit, const char *name) {
     if (L->in_hook || L->hook_fn.t == WB_LV_NIL || !(L->hook_mask & mask_bit)) return;
     if (L->has_err) return;
-    int fi = L->nframes;
-    if (fi < 512) {
-        L->frames[fi] = NULL; L->cframes[fi] = 1;
-        L->fnames[fi] = name ? name : "?";
-        L->nframes = fi + 1;
-    }
     L->in_hook = 1;
     wb_lv_value ev = wb_lv_strl(mask_bit == 1 ? "call" : "return", mask_bit == 1 ? 4 : 6);
     wb_lv_value *out = NULL;
     wb_lv_call_value(L, L->hook_fn, &ev, 1, &out);
     L->in_hook = 0;
-    if (L->nframes > fi) L->nframes = fi;
+    (void)name;
 }
 
 /* A line hook fires once per line CHANGE, before the statement runs, with the
@@ -1015,12 +1009,6 @@ static void fire_line_hook(wb_lv *L, int line) {
     if (L->in_hook || L->hook_fn.t == WB_LV_NIL || !(L->hook_mask & 4)) return;
     if (line <= 0 || line == L->hook_lastline) return;
     if (L->has_err) return;
-    int fi = L->nframes;
-    if (fi < 512) {
-        L->frames[fi] = NULL; L->cframes[fi] = 1;
-        L->fnames[fi] = "?";
-        L->nframes = fi + 1;
-    }
     L->in_hook = 1;
     L->hook_lastline = line;
     wb_lv_value ev[2];
@@ -1029,7 +1017,6 @@ static void fire_line_hook(wb_lv *L, int line) {
     wb_lv_value *out = NULL;
     wb_lv_call_value(L, L->hook_fn, ev, 2, &out);
     L->in_hook = 0;
-    if (L->nframes > fi) L->nframes = fi;
 }
 
 int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_lv_value **out) {

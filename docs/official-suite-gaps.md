@@ -4135,3 +4135,30 @@ Instrumentation reverted; tree back to 840d74b. Next step: make that swallowed e
 (the error printer is already gated -- print the message before it writes to stderr) and read
 what it says; that names the actual fault instead of its symptom.
 
+## 244: hook frames fixed -- debug.getinfo level semantics inside a hook
+
+Root cause of 243 was simpler than a swallowed error: fire_hook pushed a SYNTHETIC frame
+for the hook, and the hook is a real Lua function that pushes its own. So inside a hook there
+were two frames where PUC has one, and `debug.getinfo(2)` named the synthetic one -- whose
+name was whatever `pending_name` last pointed at. That is where a frame got called "stderr":
+nothing was calling stderr, the slot was a leftover pending name.
+
+Fix, matching PUC's luaD_hook (the hook runs as an ordinary call; there is no extra frame):
+
+  * fire_hook / fire_line_hook no longer push a synthetic frame;
+  * debug.getinfo's level base shifts by one inside a hook, so getinfo(1) is the hook itself
+    and getinfo(2) is the function the hook fired for: `idx = nframes - (in_hook ? 0 : 1) - level`.
+
+Measured: locals.lua AST rc 0 (passes), and the local trace matches PUC's
+{"return sethook", "return close", "x", "return close", "return foo"}.
+
+Still open, unchanged in nature: with `WUA_VM=1` locals.lua fails at :576 and the hook reports
+a frame named "stderr" (verified by byte dump: 13 bytes `return stderr` vs 12 `return close`,
+`rawequal` false -- a genuine content difference, not a print artifact). The chunk is REFUSED
+by the VM in that run (`compile=0`), and the compile attempt has no visible side effect I can
+find (bc_free is a no-op, no AST writes, allocation offset changes nothing), yet the run
+diverges deterministically. That is now the single narrowest open defect in the suite: a
+compile attempt that changes behaviour without running.
+
+Green: AST 18/18. WUA_VM=1: 17/18 (locals.lua only).
+
