@@ -6531,3 +6531,31 @@ the same chunk, i.e. the format list is per-closure but the loop variables alias
 loop's constants occupied. Next: reproduce with two io.lines loops over the same file where the second
 returns FEWER values than it has variables, then inspect the emitted registers for the third variable.
 
+## 346: generic-for bound only the variables the iterator RETURNED -- the rest resolved to an outer local
+
+The bug behind item 345, in one line of `N_FORIN`:
+
+    for (int i = 0; i < e->nlist && i < nr; i++) {
+        env_set(L, fe, e->names[i], res[i]);
+        env_ord_add(L, fe, e->names[i]);
+    }
+
+Only `nr` (the iterator's returned count) loop variables were declared in the body's scope, so a name
+past that count did not resolve to a nil loop variable -- it resolved to an OUTER local with the same
+name. Minimal case:
+
+    local a, b, c = 7, 8, 9
+    local function it(s, c) n = n + 1 if n > 1 then return nil end return 1, 2 end
+    for a,b,c in it, nil, 0 do print(a, b, c) end
+
+    Wua:  1 2 9      (c is the OUTER c)
+    ref:  1 2 nil
+
+That is files.lua:476's `c` holding 2 (the previous loop's second format) instead of nil. The loop now
+declares every name in `e->nlist`, with the missing ones set to nil.
+
+Measured after: the minimal case prints `1 2 nil` on BOTH the AST and `WUA_VM=1` paths; the whole
+"io.lines with formats" section passes and files.lua's first failure moves from :476 to :531.
+
+Suite: 24/24 on both paths.
+

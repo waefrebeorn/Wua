@@ -2707,8 +2707,14 @@ wb_lv_value r = exec(L, e->e2, en, &wr);
              * loop variable -- the order the reference reports (files.lua:428) */
             env *fe = new_env(L, ls ? ls : en);
             if (!fe) break;
-            for (int i = 0; i < e->nlist && i < nr; i++) {
-                env_set(L, fe, e->names[i], res[i]);
+            /* EVERY loop variable is declared in the body's scope, including the ones
+             * the iterator did not return: binding only i < nr left those names
+             * RESOLVING TO AN OUTER LOCAL of the same name instead of being nil.
+             * Measured: `local a,b,c = 7,8,9` + `for a,b,c in it,...` where the
+             * iterator returns 2 values printed c = 9 (reference: nil), and that is
+             * files.lua:476's `c` holding the previous loop's format constant. */
+            for (int i = 0; i < e->nlist; i++) {
+                env_set(L, fe, e->names[i], (i < nr) ? res[i] : wb_lv_nil());
                 env_ord_add(L, fe, e->names[i]);      /* visible to debug.getlocal */
             }
             /* PUC gives the 4th slot of a generic-for to the to-be-closed value and
