@@ -3780,3 +3780,39 @@ the VM. That is the next piece of structural work, and the VM has already proven
 
 Green 18/18 with WUA_VM=1 after the change.
 
+## 233: cells in the AST, attempt 1 -- implemented, measured, reverted
+
+Started item 122 for real, mirroring what the VM already does: `env` gains a `cellmap`
+(name -> index) and `boxv` (the boxes), `env_get`/`env_set`/`env_assign` prefer a box when one
+exists, `N_FUNC` boxes every captured name at closure creation and records
+`(owner env, box index, box)` per upvalue, and `debug.upvalueid`/`setupvalue`/`upvaluejoin`
+use those boxes.
+
+Measured immediately, on the four files that need it:
+
+    closure.lua     :266 -> :20      REGRESSION ("attempt to index a nil value (upvalue 'B')")
+    goto.lua        :203 -> :194     progress
+    calls.lua       :405 -> :405     unchanged
+    coroutine.lua   :218 -> :218     unchanged
+
+Reverted (`git checkout -- src/`), tree green. Two design flaws found, both recorded here
+because they are what the next attempt must get right:
+
+  1. **A boxed name stops being present in `e->t`.** Ownership tests that ask "is this name
+     declared here?" by looking up `e->t` therefore stop finding boxed variables, and the box
+     gets created in the wrong scope with a nil initial value -- exactly the closure.lua:20
+     failure, where the upvalue `B` was boxed from a scope that did not hold it. Every
+     presence test (`env_owner_of`, the const check, `debug.upvalueid`'s walk) must consult
+     `cellmap` as well as `t`.
+  2. **Per-iteration scopes must reset their boxes.** closure.lua builds 1000 closures over
+     `local y` inside a loop body; if the body's env is reused (it is -- `c->reused`), every
+     iteration's closure would share one box instead of getting its own. The env-reuse path
+     must clear `cellmap`/`boxv`, which is the AST equivalent of the VM creating its cell
+     where the declaration executes.
+
+The VM remains the reference for the design: box per declaration, created where the
+declaration executes, per-iteration freshness. The AST lacks the VM's compile-time knowledge
+of which local is captured, so attempt 2 should use the parser's declaration ids (item 213,
+219) to decide boxing statically instead of boxing lazily when a closure happens to be
+created.
+
