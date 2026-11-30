@@ -915,9 +915,29 @@ static void stmt(bcst *s, ex *e) {
             return;
         }
         if (e->nlist > 1) {
-            /* several plain values: one contiguous vector, then RETVAR (which
-             * appends nothing when the frame has no varargs) */
+            /* several values: one contiguous vector, then RETVAR. A TRAILING call
+             * expands to all of its results (`return i, range(i+1, j)` -- pm.lua's
+             * range() came back with 2 values instead of 128), so it is compiled
+             * with CALLALL and RETVAR appends that count (C == 2). */
             int base = s->nextreg;
+            int nfx = e->nlist - 1;
+            ex *tailcall = e->list[nfx];
+            if (tailcall && tailcall->t == N_METHOD) { bc_err(s); return; }
+            if (tailcall && tailcall->t == N_CALL) {
+                for (int i = 0; i < nfx; i++) { int rr = newreg(s); expr(s, e->list[i], rr); }
+                int fnr = newreg(s);
+                expr(s, tailcall->e1, fnr);
+                int n2a = 0;
+                for (int i = 0; i < tailcall->nlist; i++) {
+                    ex *a = tailcall->list[i];
+                    if (a && a->t == N_VARARG) { bc_err(s); return; }
+                    int ar = newreg(s); expr(s, a, ar); n2a++;
+                }
+                if (!s->ok) return;
+                emit(s, BC_CALLALL, fnr, n2a, 0, 0);
+                emit(s, BC_RETVAR, base, nfx, 2, 0);
+                return;
+            }
             for (int i = 0; i < e->nlist; i++) { int rr = newreg(s); expr(s, e->list[i], rr); }
             emit(s, BC_RETVAR, base, e->nlist, 0, 0);
             return;
@@ -1209,6 +1229,7 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
     wb_lv_value R[256];
     int va_n = 0;                   /* live varargs: R[BC_VARBASE .. +va_n) */
     int last_n = 0;                 /* result count of the last CALLALL */
+    int last_multi = 0;             /* last CALLALL kept its results as ONE MULTI */
     wb_lv_value *cells[256];        /* captured locals: one box per declaration */
     wb_lv_vmroot root;              /* published to the collector for this frame */
     int rootd = -1;
@@ -1595,7 +1616,16 @@ L_CALLALL: {
          * more than fit before the vararg area must NOT be truncated -- that made
          * sort.lua's 2000-element `select(lim, unpack(a))` compare against a
          * chopped list. Bail out and let the AST run the chunk. */
-        if (a < 0 || a + got > BC_VARBASE) { L->bc_unsupported = 1; goto L_ERR; }
+        if (a < 0) { L->bc_unsupported = 1; goto L_ERR; }
+        if (a + got > BC_VARBASE) {
+            /* More results than the register window holds (`string.char(range(0,255))`:
+             * 256 of them). Keep them as ONE MULTI in R[a] -- truncating to the window
+             * gave 40 values, and bailing poisoned the caller. */
+            R[a] = wb_lv_multi_value(L, out, got);
+            last_n = got; last_multi = 1;
+            NEXT();
+        }
+        last_multi = 0;
         for (int i = 0; i < got; i++) R[a + i] = out ? out[i] : wb_lv_nil();
         last_n = got;
         NEXT();
@@ -1622,7 +1652,10 @@ L_CALLVAR: {
         wb_lv_value r = wb_lv_bc_run(L, callee->bc, &R[a + 1], n2);
         L->cur_fn = save;
         if (L->has_err || L->bc_unsupported) goto L_ERR;
-        R[a] = r;
+        /* A VM callee hands back its results as ONE MULTI value: `local a = f(...)`
+         * stored the MULTI object itself (printed "(multi)"). Take the first value,
+         * with nils for the rest. */
+        vm_unpack(r, &R[a], 1);
         NEXT();
     }
     {
@@ -1638,9 +1671,34 @@ L_RETVAR: {
     /* C says whether the return list ENDS with `...`: only then do the frame's
      * varargs join the values (`return a, b` in a vararg function must not). */
     int n2 = nfixed + (BC_C(I) == 1 ? va_n : (BC_C(I) == 2 ? last_n : 0));
-    wb_lv_value tmp[BC_VARMAX + 8];
-    for (int i = 0; i < n2 && i < BC_VARMAX + 8; i++) tmp[i] = R[base + i];
-    ret = wb_lv_multi_value(L, tmp, n2 < BC_VARMAX + 8 ? n2 : BC_VARMAX + 8);
+    if (BC_C(I) == 2 && last_multi) {
+        /* the tail call kept its results as one MULTI: splice it after the fixed prefix
+         * without a register window. */
+        last_multi = 0;
+        struct wb_lv_multi *mm = (nfixed < 256 && R[base + nfixed].t == WB_LV_MULTI)
+                                 ? R[base + nfixed].as.multi : NULL;
+        int tot = nfixed + (mm ? mm->n : 0);
+        struct wb_lv_multi *nm = (struct wb_lv_multi *)
+            wb_lv_arena_alloc(L, sizeof(struct wb_lv_multi) + (size_t)tot * sizeof(wb_lv_value));
+        if (!nm) { wb_lv_error(L, "out of memory"); goto L_ERR; }
+        nm->n = tot;
+        for (int i = 0; i < nfixed; i++) nm->v[i] = R[base + i];
+        if (mm) for (int i = 0; i < mm->n; i++) nm->v[nfixed + i] = mm->v[i];
+        ret.t = WB_LV_MULTI; ret.as.multi = nm;
+        goto L_RETURN_DONE;
+    }
+    /* Build the return list straight into a MULTI: a fixed scratch array capped the
+     * count at BC_VARMAX+8 (40) and silently truncated `range(0,255)`. The real bound
+     * is the register window. */
+    if (n2 < 0 || n2 > 256) { L->bc_unsupported = 1; goto L_ERR; }
+    {
+        struct wb_lv_multi *nm = (struct wb_lv_multi *)
+            wb_lv_arena_alloc(L, sizeof(struct wb_lv_multi) + (size_t)n2 * sizeof(wb_lv_value));
+        if (!nm) { wb_lv_error(L, "out of memory"); goto L_ERR; }
+        nm->n = n2;
+        for (int i = 0; i < n2; i++) nm->v[i] = R[base + i];
+        ret.t = WB_LV_MULTI; ret.as.multi = nm;
+    }
     goto L_RETURN_DONE;
 }
 L_NEWCELL: {
@@ -1678,6 +1736,8 @@ L_SETUPVAL: {
 }
 
 L_ERR:
+    if (L->bc_unsupported && getenv("WUA_BCDBG"))
+        fprintf(stderr, "BC: BAIL at pc=%d/%d line=%d\n", pc, p->ncode, L->curline);
 L_RETURN_DONE:
     if (rootd >= 0 && L->nvmroots > rootd) L->nvmroots = rootd;   /* the frame is gone */
     return ret;

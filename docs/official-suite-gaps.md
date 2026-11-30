@@ -4717,3 +4717,34 @@ Measured: deep recursion (`pcall(f, 100000)`) reports the same `stack overflow` 
 heavy.lua no longer crashes; it falls back to the AST and completes (184 s -- it is a stress test
 that allocates until `not enough memory`). AST 20/20, `WUA_VM=1` 19/20 (pm only).
 
+## 269: multi-value returns -- four distinct defects, one still open
+
+What the `range()` family in pm.lua exposed, in the order they were found:
+
+1. **`local a = f(x, g())` stored a MULTI.** The fast VM->VM call path (BC_CALLVAR) put the
+   callee's MULTI straight into the destination register; `print(a)` said `(multi)`. Now unpacked
+   with `vm_unpack(r, &R[a], 1)`. (`zz_w1`/`zz_v4` were the minimals: `local a = f("á", PU"á?")`.)
+2. **`return i, range(i+1, j)` dropped the expansion** -- the "several values" branch compiled the
+   trailing call with a single result, so a 128-deep chain returned 2 values. RETVAR now takes a
+   trailing CALLALL with C == 2 and appends its count.
+3. **The return list was capped at 40** (`tmp[BC_VARMAX + 8]`), silently truncating
+   `range(0,255)` to 40 values. RETVAR builds the MULTI directly now, bounded by the register
+   window.
+4. **A CALLALL that did not fit the register window bailed**, poisoning the caller (it kept
+   running with nil-filled results and raised "bad argument #9 to 'char'"). It now keeps the
+   results as ONE MULTI in R[a] (`last_multi`), and RETVAR splices it after the fixed prefix.
+
+Still open: `local s = string.char(range(65,70))` passes ONE EXTRA argument (the error is
+"bad argument #7 to 'char'" for 6 values, and `local k = w(range(65,70))` with
+`w = function(...) return select('#', ...) end` prints 1 instead of 6). The same call as an
+argument (`print(string.char(range(65,70)))`) is correct, and `{range(65,70)}` is correct -- so the
+fault is specific to the assignment form (`expr_multi`'s tail path, bytecode `CALLALL; CALLVAR
+a=1 b=0 c=1`). pm.lua is the only file in the 20-file green set that still fails under `WUA_VM=1`,
+on this exact construct (pm.lua:129).
+
+Also recorded: **`debug.sethook` line/count hooks do not fire from VM code at all** (the AST path
+fires them). That is a conformance gap, not a performance one: `WUA_VM=1` + a line hook prints
+nothing. It should either fire or refuse the chunk.
+
+Measured: AST 20/20, `WUA_VM=1` 19/20 (pm.lua:129 only).
+
