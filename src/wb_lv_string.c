@@ -453,7 +453,12 @@ static wb_lv_value s_byte(wb_lv *L, wb_lv_value *a, int n) {
      * be usable directly as string.char(...)'s argument list (strings.lua:98). */
     if (i > j) return wb_lv_multi_value(L, NULL, 0);
     int64_t cnt = j - i + 1;
-    wb_lv_value *out = WB_LV_ALLOCN(wb_lv_value, (size_t)cnt, L);
+    /* wb_lv_multi_value COPIES, so a stack buffer is enough for the common short
+     * range: string.byte(s, 1, 10) was allocating twice per call (0.40 us against
+     * the reference's 0.05). */
+    wb_lv_value sbuf[64];
+    wb_lv_value *out = (cnt <= 64) ? sbuf : WB_LV_ALLOCN(wb_lv_value, (size_t)cnt, L);
+    if (!out) return wb_lv_nil();
     for (int64_t k = 0; k < cnt; k++) out[k] = wb_lv_integer((unsigned char)a[0].as.s[i - 1 + k]);
     return wb_lv_multi_value(L, out, (int)cnt);
 }

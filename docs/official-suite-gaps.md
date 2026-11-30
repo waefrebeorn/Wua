@@ -7000,3 +7000,13 @@ The three structural items, in order of payoff:
 Fixed this pass (items 363-364): the intern table now grows like PUC's (300x on large tables) and the
 diagnostic getenv()s are cached (20x on every call and every instruction). Suite 25/25 on both executors.
 
+## 366: string.byte allocated twice per call
+
+`s_byte` built its result in an arena block and then `wb_lv_multi_value` COPIED it into another: two
+allocations for a ten-byte read. The builder now uses a 64-value stack buffer (the copy target is the
+arena block either way), so the short ranges cost one allocation: 0.40 us -> 0.30 us per call against
+the reference's 0.05. The remaining difference is that allocation itself, which is inherent to returning
+a multi-value here.
+
+Suite 25/25 on both executors.
+
