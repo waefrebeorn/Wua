@@ -4659,3 +4659,18 @@ Measured: AST 20/20, `WUA_VM=1` 19/20 -- `pm.lua:98` is a known VM-only miscompi
 be refused, so this is a coverage regression that will be narrowed next; the default AST path is
 unaffected).
 
+## 266: narrowing pm.lua under the VM -- the harness that works, and where it stops
+
+`debug.getinfo(2,"l")` returns nil for VM frames, so the line of a failing `assert` cannot be
+read from inside a wrapper. What DOES work: replace `assert` with a counting wrapper that writes
+`debug.traceback` to stderr. Result: **ASSERTFAIL #52**, reported in the main chunk.
+
+Counting `assert` occurrences in source order puts #52 at pm.lua:97 (`assert(f('', 'a?') == '')`),
+but that line and its helpers (`f` = find + sub, empty pattern, `sub(s,1,0)`) are byte-identical
+between AST and VM in isolation, so the count and the source order do not line up (asserts inside
+earlier functions run too). The next step is a per-assert marker carrying its own source position
+(the wrapper can take `debug.getinfo(2,"S").source`... which is also unavailable on VM frames, so
+the marker has to be textual: insert an index argument in the source itself).
+
+State: AST 20/20, WUA_VM=1 19/20 (pm the only failure).
+
