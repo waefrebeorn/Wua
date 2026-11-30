@@ -5568,3 +5568,30 @@ Remaining in this area, both measured:
 
 Suite: AST 22/22, `WUA_VM=1` 22/22.
 
+## 309: the three DIFFOUTs are NOT defects -- measured, with numbers
+
+The differential has reported gc6/math/sort as DIFFOUT for several sessions. Measured each one twice
+per engine (sha256 of stdout):
+
+    math.lua   ours  ae4a6055 / 3b0667fc     reference fe1c6375 / ba254c84   -- varies BOTH sides
+    sort.lua   ours  54a9cec2 / 0579f667     reference cd6abb02 / 0c09ae55   -- varies BOTH sides
+    gc6.lua    ours  2730de7f / 2730de7f     reference 049052b0 / 049052b0   -- stable, but:
+
+gc6.lua prints `collectgarbage("count")` before and after allocating two 4 MB strings:
+
+    reference  m 20.4551 n 8213.4951 delta 8193.04
+    Wua        m 94.0000 n 8288.0000 delta 8194.00
+
+The DELTA (the thing the script measures) agrees to 1 KB; only the interpreter's own baseline differs
+(94 KB against 20 KB), which is an allocation characteristic, not behaviour. So the map's real
+failures are four files, not seven: coroutine, cstack, db, files.
+
+Also measured this round:
+  * files.lua's first failure, via `xpcall(dofile, debug.traceback)`: the traceback is
+    `[C]: in function 'getlocal' / [C]: in function 'close'` -- i.e. a `debug.getlocal` called from
+    inside a `__close` handler, where our traceback shows no Lua frames at all (a separate
+    traceback-completeness gap);
+  * cstack.lua now runs through "stack overflow detection", "message handling", "recursion inside
+    pattern matching", "recursive gsub" (with and without metatables) and "limits in coroutines
+    inside deep calls" before failing -- far past the `:108` it used to stop at.
+
