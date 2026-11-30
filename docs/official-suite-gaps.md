@@ -5195,3 +5195,19 @@ continuation flag is what a complete implementation needs -- recorded here, not 
 
 Suite: AST 21/21, `WUA_VM=1` 21/21.
 
+## 291: chunk names are cut to LUA_IDSIZE the way the reference cuts them
+
+`errors.lua:380-391` loads a chunk with a name of 50..70 `x`s (as `@file`, as a bare source string and
+as `=name`) and asserts the first field of the message is at most 59 characters. Wua passed the name
+through untouched, so the suite failed at `:384`.
+
+Added `chunk_id`, PUC's `luaO_chunkid`: `=name` keeps the START, `@file` keeps `"..."` plus the END,
+a bare string becomes `[string "..."]` cut at the first newline. Measured against the reference for
+every length 50..70 in all three shapes: identical except one row -- a 45-character bare source keeps
+45 chars here (56 total) where the reference cuts at 43 (59 total), because the reference's
+`[string "..."]` carries a leading and a trailing space that ours does not. Both satisfy the suite's
+`<= 59`.
+
+`errors.lua` now gets past :384; the next assertion is further down the file.
+Suite: AST 21/21, `WUA_VM=1` 21/21.
+

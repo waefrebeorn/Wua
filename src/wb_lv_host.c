@@ -1315,6 +1315,39 @@ static wb_lv_value dump_reload(wb_lv *L, wb_lv_func *orig, int strip) {
     return rv;
 }
 
+/* PUC's luaO_chunkid: an explicit @file / =name / plain source string is cut to
+ * LUA_IDSIZE-1 (59) characters, keeping the END for a file name and the START for
+ * everything else, with "..." marking the cut. errors.lua:380-391 loads a chunk with
+ * a name of 50..70 x's and asserts the first field of the message is <= 59 chars. */
+static void chunk_id(const char *source, char *out, size_t outsz) {
+    size_t srclen = strlen(source);
+    if (*source == '=' || *source == '@') {
+        const char *body = source + 1;
+        size_t blen = srclen > 0 ? srclen - 1 : 0;
+        if (blen + 1 <= outsz) memcpy(out, body, blen + 1);
+        else if (*source == '=') { memcpy(out, body, outsz - 1); out[outsz - 1] = 0; }
+        else {
+            size_t keep = outsz - 4;
+            memcpy(out, "...", 3);
+            memcpy(out + 3, body + blen - keep, keep);
+            out[outsz - 1] = 0;
+        }
+        return;
+    }
+    {
+        size_t avail = outsz - 15;          /* 9 "[string \"" + 3 "..." + 2 "\"]" + NUL */
+        const char *nl = strchr(source, '\n');
+        size_t n = nl ? (size_t)(nl - source) : srclen;
+        int cut = 0;
+        if (n > avail) { n = avail; cut = 1; }
+        memcpy(out, "[string \"", 9);
+        memcpy(out + 9, source, n);
+        size_t k = 9 + n;
+        if (cut) { memcpy(out + k, "...", 3); k += 3; }
+        out[k++] = '"'; out[k++] = ']'; out[k] = 0;
+    }
+}
+
 static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     if (n < 1) return wb_lv_nil();
@@ -1528,9 +1561,13 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
      * bytes, "..." when cut); error messages are matched against that shape
      * (errors.lua's checksyntax). */
     char chunkbuf[96];
+    char namebuf[64];
     const char *chunkname = NULL;
     if (n >= 2 && args[1].t == WB_LV_STR && args[1].as.s) {
-        if (args[1].as.s[0]) chunkname = args[1].as.s;
+        if (args[1].as.s[0]) {
+            chunk_id(args[1].as.s, namebuf, 60);   /* LUA_IDSIZE, not the buffer size */
+            chunkname = wb_lv_intern(L, namebuf, strlen(namebuf));
+        }
         else { strcpy(chunkbuf, "[string \"\"]"); chunkname = chunkbuf; }   /* db.lua:73 */
     }
     else if (srclen > 0 && (src[0] == '\n' || src[0] == '\r')) {
