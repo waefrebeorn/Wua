@@ -551,8 +551,9 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method) {
         int *v = NULL, n = 0, cap = 0;
         al_walk(P, f->e1, &v, &n, &cap);
         al_add(P, f->endline, &v, &n, &cap);
-        if (!f->e1 || f->e1->nlist == 0)                /* empty body: one line */
-            al_add(P, f->line, &v, &n, &cap);
+        /* An empty body has exactly ONE active line -- the closing one, where the
+         * implicit RETURN sits. Adding the definition line as well gave
+         * `function (a, b)\nend` two lines where PUC reports one (db.lua:245). */
         f->activelines = v; f->nactivelines = n;
     }
     p_validate_gotos(P);

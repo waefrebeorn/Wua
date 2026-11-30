@@ -2551,3 +2551,25 @@ including "in upvalue 'inner'", "in function <tb:2>", "(...tail calls...)",
 Green 19/19. db.lua still stops at db.lua:25 ("wrong trace!!"), which compares a
 hook-generated trace rather than a traceback.
 
+## 184: an empty function body has ONE active line, not two
+
+debug.getinfo(f, "L").activelines added the DEFINITION line whenever the body was
+empty, on top of the implicit RETURN's line:
+
+    function (a, b)      ref: act = {11}      ours: act = {10, 11}
+    end
+
+    function (a, b, ...) end   ref: {8}   ours: {8}   (one line, so invisible)
+    function () end            ref: {13}  ours: {13}
+
+The define line is only the same line as the close for a one-line function, which is
+why the bug hid. Removing it makes all three shapes identical to lua54ref, and the
+empty-body case in db.lua (checkactivelines at db.lua:245) now passes.
+
+db.lua still stops at the first trace comparison (db.lua:25): instrumenting the file
+shows exactly THREE chunks whose line-event sequence differs from PUC's, out of the
+~60 db.lua checks, and after skipping those it reaches db.lua:222, i.e. the active-
+lines section -- which this fix addresses.
+
+Green 19/19.
+
