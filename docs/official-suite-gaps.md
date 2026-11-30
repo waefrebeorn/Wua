@@ -6147,3 +6147,12 @@ Cost, stated plainly: one extra opcode per statement and per block exit on the V
 computed-goto dispatch of a loop that writes at most a few nil slots, but it is not free, and a
 perf run should be re-taken before calling the VM's speed unchanged.
 
+Perf re-taken for the extra SETTOP opcodes (item 330), same machine, best of 3, `WUA_VM=1`, a loop
+that allocates a 1-element table 400,000 times:
+
+    before (cell237)  cpu 0.206 s
+    after  (cell239)  cpu 0.208 s
+
+About 1% on an allocation-heavy loop -- inside the noise of a single run, and worth re-measuring on a
+call-heavy benchmark before quoting a number.
+
