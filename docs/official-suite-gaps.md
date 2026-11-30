@@ -6669,3 +6669,26 @@ every method and get_file() work on it: write "alo", seek("set"), read "a" retur
 
 files.lua's first failure moves from :772 to :784. Suite 24/24 on both paths.
 
+## 354: os.date rewritten -- '!' prefix, embedded NULs, no fixed buffer, specifier validation
+
+The old implementation was `strftime(buf[512], fmt, &tmv)` on a C string, so every one of these failed:
+
+    os.date("!")                 -> "!"      (the UTC marker must be CONSUMED)      ref: ""
+    os.date("\0\0")             -> ""       (format is a LENGTH-delimited string)   ref: "\0\0"
+    os.date(rep("a", 10000))     -> ""       (result exceeded the 512-byte buffer)   ref: 10000 chars
+    os.date("%"), ("%9"), ("%O") -> no error (PUC validates the specifier)          ref: raises
+                                                                     "bad argument #1 to 'os.date'
+                                                                      (invalid conversion specifier ...)"
+
+The format is now walked one conversion at a time into a growing buffer (literal bytes copied as-is,
+including NULs), a leading '!' selects gmtime and is consumed, and the specifier is checked against
+PUC's C99 LUA_STRFTIMEOPTIONS list -- which deliberately has neither 'E' nor 'O', so `%E` and `%O` are
+errors. "*t" builds the table (`year month day hour min sec wday yday isdst`).
+
+Two traps recorded: `wb_lv_str()` takes its length from strlen, so a result starting with a NUL came
+back empty until it was passed through `wb_lv_strl`; and the error text must match PUC's argument-error
+form because files.lua matches it with `string.find(..., true)`.
+
+files.lua's first failure moves from :784 to the os.time validation block (an assert inside the
+`checkerr` helper; measured message: "field 'year' is out-of-bound"). Suite 24/24 on both paths.
+

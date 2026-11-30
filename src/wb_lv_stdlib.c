@@ -863,15 +863,80 @@ static wb_lv_value o_clock(wb_lv *L, wb_lv_value *a, int n, void *ud) {
 }
 static wb_lv_value o_date(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    const char *fmt = (n >= 1 && a[0].t == WB_LV_STR) ? a[0].as.s : "%c";
+    /* os.date([format [, time]]): the format is a Lua STRING with a length, not a C
+     * string -- `os.date("\0\0")` must return the two NULs and `os.date(rep("a",
+     * 10000))` the 10000 a's (files.lua:783-793). A leading '!' selects UTC and is
+     * consumed (os.date("!") is ""). One conversion is expanded at a time so an
+     * invalid specifier stays literal and drives no fixed buffer. */
+    const char *fmt = "%c"; size_t flen = 2;
+    if (n >= 1 && a[0].t == WB_LV_STR) { fmt = a[0].as.s; flen = a[0].slen; }
     time_t t = (n >= 2) ? (time_t)wb_lv_tointeger(a[1], NULL) : time(NULL);
+    int utc = 0;
+    if (flen > 0 && fmt[0] == '!') { utc = 1; fmt++; flen--; }
     struct tm tmv;
     time_t tt = t;
-    struct tm *r = localtime(&tt);
-    if (r) tmv = *r;
-    char buf[512];
-    strftime(buf, sizeof buf, fmt, &tmv);
-    return wb_lv_str(wb_lv_intern(L, buf, strlen(buf)));
+    struct tm *r = utc ? gmtime(&tt) : localtime(&tt);
+    if (r) tmv = *r; else memset(&tmv, 0, sizeof tmv);
+    if (flen == 2 && fmt[0] == '*' && fmt[1] == 't') {
+        wb_lv_table *tb = wb_lv_table_new(L, 0, 12);
+        wb_lv_table_set(L, tb, wb_lv_str("year"),  wb_lv_integer(tmv.tm_year + 1900));
+        wb_lv_table_set(L, tb, wb_lv_str("month"), wb_lv_integer(tmv.tm_mon + 1));
+        wb_lv_table_set(L, tb, wb_lv_str("day"),   wb_lv_integer(tmv.tm_mday));
+        wb_lv_table_set(L, tb, wb_lv_str("hour"),  wb_lv_integer(tmv.tm_hour));
+        wb_lv_table_set(L, tb, wb_lv_str("min"),   wb_lv_integer(tmv.tm_min));
+        wb_lv_table_set(L, tb, wb_lv_str("sec"),   wb_lv_integer(tmv.tm_sec));
+        wb_lv_table_set(L, tb, wb_lv_str("wday"),  wb_lv_integer(tmv.tm_wday + 1));
+        wb_lv_table_set(L, tb, wb_lv_str("yday"),  wb_lv_integer(tmv.tm_yday + 1));
+        wb_lv_table_set(L, tb, wb_lv_str("isdst"), wb_lv_bool(tmv.tm_isdst > 0));
+        wb_lv_value rv; rv.t = WB_LV_TABLE; rv.as.tab = tb;
+        return rv;
+    }
+    size_t cap = flen * 16 + 64, o = 0, left = flen;
+    char *out = (char *)malloc(cap);
+    char tmp[256];
+    if (!out) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
+    while (left > 0) {
+        char c = *fmt++; left--;
+        if (c != '%') { out[o++] = c; }
+        else if (left == 0) {
+            /* PUC validates the specifier against its C99 list and RAISES for a
+             * trailing '%' as well (files.lua:814-819 checks %, %9, %O, %E, %Ea). */
+            free(out);
+            wb_lv_error(L, "invalid conversion specifier '%%%%'");
+            return wb_lv_nil();
+        }
+        else {
+            char cc[8]; cc[0] = '%'; cc[1] = *fmt++; left--; cc[2] = 0;
+            /* LUA_STRFTIMEOPTIONS (C99): note that 'E' and 'O' are NOT in it, which
+             * is why os.date("%E") and os.date("%O") must fail (files.lua:817-818). */
+            static const char strop[] = "aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ%";
+            if (!strchr(strop, cc[1])) {
+                free(out);
+                wb_lv_error(L, "bad argument #1 to 'os.date' (invalid conversion specifier '%%%c')", cc[1]);
+                return wb_lv_nil();
+            }
+            size_t k = strftime(tmp, sizeof tmp, cc, &tmv);
+            if (k == 0) {
+                /* PUC RAISES for a specifier strftime refuses: "invalid conversion
+                 * specifier '%%x'" (files.lua checks that with checkerr). */
+                free(out);
+                wb_lv_error(L, "bad argument #1 to 'os.date' (invalid conversion specifier '%%%c')", cc[1]);
+                return wb_lv_nil();
+            }
+            else { memcpy(out + o, tmp, k); o += k; }
+        }
+        if (o + 8 > cap) {
+            cap = cap * 2 + 64;
+            char *nb = (char *)realloc(out, cap);
+            if (!nb) { free(out); wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
+            out = nb;
+        }
+    }
+    /* strl, not str: wb_lv_str() takes its length from strlen, so a format that
+     * produced a leading NUL (`os.date("\0\0")`) came back empty. */
+    wb_lv_value rv = wb_lv_strl(wb_lv_intern(L, out, o), o);
+    free(out);
+    return rv;
 }
 static wb_lv_value o_getenv(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
