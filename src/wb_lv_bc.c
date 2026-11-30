@@ -284,11 +284,6 @@ static int expr(bcst *s, ex *e, int dest) {
              * not compiled yet -- refusing keeps it on the AST instead of
              * silently dropping the values (vararg.lua:7). */
             if (e->list[i] && e->list[i]->t == N_VARARG) { bc_err(s); return r; }
-            /* the LAST positional item of a constructor expands its multiple
-             * values (`{unpack(a)}`, `{f()}`) -- needs a SETLIST opcode; until it
-             * exists, refuse so sort.lua:25-26 stays on the AST. */
-            if (!e->keys[i] && i == e->nlist - 1 && e->list[i] &&
-                (e->list[i]->t == N_CALL || e->list[i]->t == N_METHOD)) { bc_err(s); return r; }
             if (!e->keys[i] && i == e->nlist - 1 && e->list[i] &&
                 (e->list[i]->t == N_CALL || e->list[i]->t == N_METHOD)) {
                 /* the LAST positional item expands (`{unpack(a)}`, `{f()}`):

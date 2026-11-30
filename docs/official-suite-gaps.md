@@ -4615,3 +4615,26 @@ results -> 0.
 
 AST 20/20 and `WUA_VM=1` 20/20.
 
+## 264: SETLIST actually ran -- a stale refusal was shadowing it
+
+Item 263's SETLIST code was unreachable: the OLD refusal for the same shape was still in the
+file (an earlier replacement had matched only one of two copies), so every constructor with an
+expanding tail was still refused and the "verified" shapes were passing on the AST. Removing
+the stale block made SETLIST live: `BC: compile=1 ncode=24` for `{table.unpack(a)}`, and the
+values are unchanged (`3 1 3`).
+
+Chunks that now compile fully: gengc, gc6, **pm, sort** (4 of the 20 tracked files).
+New refusal frontier, measured with the first-refusal fix in place:
+
+    strings  N_INT:304    locals  N_BINOP:64   math  N_INT:824    nextvar N_TABLE:193
+    attrib   N_NAME:198   events  N_TABLE:109  utf8  N_NAME:118   api    N_NAME:204
+    vararg   N_STR:7      literals N_NAME:291  bitwise N_INT:10   tpack  N_INT:97
+    tracegc  N_NAME:7     code    N_TABLE:90   closure N_OR:192   goto   N_GOTO:47
+
+The lesson from this one belongs next to item 258's: a replacement that appears to apply may
+have hit only one of two identical blocks, and the symptom is a feature that "works" because
+the old refusal is still active. The first-refusal diagnostic caught it; before that, the
+refusal list misnamed the cause.
+
+AST 20/20 and `WUA_VM=1` 20/20.
+
