@@ -5007,3 +5007,24 @@ Measured: `zz_hook.lua` (sethook + `for i = 1, 3`) now prints `3 4 4 4 5 | 6` on
 db.lua still stops at :25 ("wrong trace!!"), but it now fails on a real trace comparison instead of
 silently producing no events; that is the next debug-library item.
 
+## 282: "yield across a C-call boundary" -- attempted, measured, REVERTED
+
+errors.lua:373-374 yields from inside `table.sort`'s comparator and expects
+"attempt to yield across a C-call boundary"; Wua happily yields (the fiber makes it possible).
+
+Attempt: in `cfn_yield`, walk the frame stack up to the coroutine's body and raise when a C frame
+sits in between. Measured:
+
+  * the probe now raises the right message, but WITHOUT the position prefix PUC adds
+    (`attempt to yield across a C-call boundary` vs ours `file:line: attempt ...`);
+  * **four green files regressed** (`gengc`, `locals`, `nextvar`, `literals`) because `pcall` and
+    `xpcall` are C frames too and PUC does allow yielding through them. A name whitelist would be
+    guessing at which of our C functions have resume points -- the real answer is a per-C-function
+    "yieldable" flag like PUC's `lua_CFunction` continuations.
+
+Reverted; suite back to 21/21 on both paths. Recorded so the next attempt starts from the flag,
+not from a frame-stack heuristic.
+
+Also measured this session: `debug.getlocal(level, i)` inside the hook now works (the frame/env
+plumbing from item 278), which is what db.lua's `test()` helper needs next.
+
