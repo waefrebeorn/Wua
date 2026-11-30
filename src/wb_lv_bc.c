@@ -147,6 +147,7 @@ static void declare(bcst *s, const char *nm, int slot) {
     s->loc[s->nloc].slot = slot;
     s->loc[s->nloc].is_cell = 0;
     s->nloc++;
+    if (slot >= 0 && slot < 256 && s->p->nrname > slot) s->p->rname[slot] = nm;
 }
 
 /* Resolve a name as an upvalue of the current function: the enclosing function
@@ -545,6 +546,9 @@ static int addkid(bcst *s, ex *fnnode) {
     cs.L = s->L; cs.p = kid; cs.ok = 1;
     cs.parent = s;
     cs.depth = s->depth + 1;
+    kid->nrname = 256;
+    kid->rname = (const char **)wb_lv_arena_alloc(s->L, 256 * sizeof(char *));
+    if (kid->rname) memset(kid->rname, 0, 256 * sizeof(char *));
     cs.nested = (const char **)wb_lv_arena_alloc(s->L, 4096 * sizeof(char *));
     collect_nested(fnnode->e1, &cs, 0);
     kid->nparams = fnnode->nlist;
@@ -692,7 +696,9 @@ static void stmt(bcst *s, ex *e) {
                 ex *t = e->list[k];
                 if (t->t == N_INDEX) {
                     int t0 = s->nextreg;
-                    int tobj = expr(s, t->e1, -1);
+                    /* in-place object read (see the single-target path) */
+                int tobj_local = (t->e1 && t->e1->t == N_NAME && find_local(s, t->e1->name) >= 0);
+                int tobj = tobj_local ? find_local(s, t->e1->name) : expr(s, t->e1, -1);
                     int kk2 = (t->e2 && t->e2->t == N_STR)
                             ? addk(s, wb_lv_strl(wb_lv_intern(s->L, t->e2->str, t->e2->slen), t->e2->slen))
                             : -1;
@@ -721,7 +727,13 @@ static void stmt(bcst *s, ex *e) {
         for (int i = 0; i < nt; i++) {
             ex *t = e->list[i];
             if (t->t == N_INDEX) {
-                int tobj = expr(s, t->e1, -1);
+                /* read the object IN PLACE when it is a plain local: a copy would
+                 * hide its name from error messages (`(local 't')`). The register
+                 * high-water mark must NOT collapse to it -- that slot holds a
+                 * live local, and resetting nextreg there overwrote it (gengc:36). */
+                int t0o = s->nextreg;
+                int tobj_local = (t->e1 && t->e1->t == N_NAME && find_local(s, t->e1->name) >= 0);
+                int tobj = tobj_local ? find_local(s, t->e1->name) : expr(s, t->e1, -1);
                 int kk = (t->e2 && t->e2->t == N_STR)
                        ? addk(s, wb_lv_strl(wb_lv_intern(s->L, t->e2->str, t->e2->slen), t->e2->slen))
                        : -1;
@@ -729,7 +741,7 @@ static void stmt(bcst *s, ex *e) {
                 int vr = expr(s, vals[i], -1);
                 if (kk >= 0) emit(s, BC_SETFIELDK, vr, tobj, 0, kk);
                 else         emit(s, BC_SETFIELD, vr, tobj, k, 0);
-                s->nextreg = tobj;
+                s->nextreg = tobj_local ? t0o : tobj;
                 continue;
             }
             if (t->t != N_NAME) { bc_err(s); return; }
@@ -1022,6 +1034,9 @@ int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
     bcst s;
     memset(&s, 0, sizeof s);
     s.L = L; s.p = p; s.ok = 1;
+    p->nrname = 256;
+    p->rname = (const char **)wb_lv_arena_alloc(L, 256 * sizeof(char *));
+    if (p->rname) memset(p->rname, 0, 256 * sizeof(char *));
     s.nested = (const char **)wb_lv_arena_alloc(L, 4096 * sizeof(char *));
     collect_nested(body, &s, 0);
     p->nparams = nparams;
@@ -1333,8 +1348,21 @@ L_NEWTABLE: {
     if (L->has_err) goto L_ERR;
     NEXT();
 }
-L_GETFIELD:  R[BC_A(I)] = wb_lv_index(L, R[BC_B(I)], R[BC_C(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_GETFIELD: {
+    /* name the operand the way the AST does: `(local 't')` / `(field 'k')`, so
+     * the VM's error text matches the oracle's */
+    int b2 = BC_B(I);
+    const char *pn = (b2 >= 0 && b2 < p->nrname) ? p->rname[b2] : NULL;
+    if (pn) { L->pending_name = pn; L->pending_what = "local"; }
+    R[BC_A(I)] = wb_lv_index(L, R[b2], R[BC_C(I)]);
+    if (L->has_err) goto L_ERR;
+    NEXT();
+}
 L_GETFIELDK: {
+    if (I->bx >= 0 && I->bx < p->nk) {
+        wb_lv_value kv = p->k[I->bx];
+        if (kv.t == WB_LV_STR) { L->pending_name = kv.as.s; L->pending_what = "field"; }
+    }
     bc_ic *cache = (I->ic >= 0) ? &p->ics[I->ic] : NULL;
     if (cache && cache->filled && cache->tab->ver == cache->ver) { R[BC_A(I)] = cache->v; NEXT(); }
     wb_lv_value obj = R[BC_B(I)];
@@ -1346,8 +1374,24 @@ L_GETFIELDK: {
     }
     NEXT();
 }
-L_SETFIELD:  wb_lv_setindex(L, R[BC_B(I)], R[BC_C(I)], R[BC_A(I)]); if (L->has_err) goto L_ERR; NEXT();
-L_SETFIELDK: wb_lv_setindex(L, R[BC_B(I)], p->k[BC_BX(I)], R[BC_A(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_SETFIELD: {
+    int b2 = BC_B(I);
+    const char *pn = (b2 >= 0 && b2 < p->nrname) ? p->rname[b2] : NULL;
+    if (pn) { L->pending_name = pn; L->pending_what = "local"; }
+    wb_lv_setindex(L, R[b2], R[BC_C(I)], R[BC_A(I)]);
+    if (L->has_err) goto L_ERR;
+    NEXT();
+}
+L_SETFIELDK: {
+    int b2 = BC_B(I);
+    const char *pn = (b2 >= 0 && b2 < p->nrname) ? p->rname[b2] : NULL;
+    /* a named object wins; otherwise KEEP the name the object expression just
+     * produced (`t.sub.y = 1` must blame 'sub', which is what the AST does) */
+    if (pn) { L->pending_name = pn; L->pending_what = "local"; }
+    wb_lv_setindex(L, R[b2], p->k[BC_BX(I)], R[BC_A(I)]);
+    if (L->has_err) goto L_ERR;
+    NEXT();
+}
 L_CLOSURE: {
     int idx = BC_BX(I);
     if (idx < 0 || idx >= p->nkids) { L->bc_unsupported = 1; goto L_ERR; }

@@ -4523,3 +4523,27 @@ The lesson worth keeping: every coverage increase must be followed by a per-file
 output comparison, not just a pass/fail count -- the failures it produces look like assertions
 in unrelated tests, and they are silent wrong answers under a green-looking run.
 
+## 259: the VM's error messages now name variables like the AST
+
+An AST-vs-VM stdout diff over the corpus (not just pass counts) found the VM's index errors
+said `attempt to index a nil value` where the AST said `... (local 't')` / `... (field 'sub')`.
+
+Fix: `bc_proto` keeps a register -> local-name table (`rname[]`, filled by `declare`), and the
+field opcodes set `L->pending_name`/`pending_what` before calling `wb_lv_index`/`wb_lv_setindex`:
+
+  * `GETFIELD`/`SETFIELD` (dynamic key): name the OBJECT when it is a known local;
+  * `GETFIELDK`: the KEY, as a field (`t.sub.y` blames 'sub' -- what the AST does);
+  * `SETFIELDK`: the object's local name when there is one, otherwise LEAVE the name the object
+    expression just produced (clearing it made `t.sub.y = 1` blame 'y' instead of 'sub').
+
+Two more bugs this shook out:
+
+  * the object of an index target was always compiled into a fresh register, so `t.x = 1` lost
+    the name of `t`; it is read IN PLACE when it is a plain local (also one MOVE cheaper);
+  * collapsing the register high-water mark onto that in-place object slot overwrote a LIVE
+    local -- `gengc.lua:36` failed with `attempt to index` until nextreg was restored to the
+    value it had BEFORE the object expression.
+
+Measured: `as3.lua` (error-message probe) is byte-identical between AST and VM; AST 20/20 and
+`WUA_VM=1` 20/20.
+

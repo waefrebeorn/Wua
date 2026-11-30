@@ -99,6 +99,9 @@ typedef struct bc_proto {
     int       nparams;
     int       maxregs;
     int       isvararg;           /* the proto takes `...` */
+    /* register -> local name, so an error can say `(local 't')` the way the AST
+     * does: wb_lv_index names the variable from pending_name. */
+    const char **rname; int nrname;
     struct bc_proto **kids;       /* nested protos, in BC_CLOSURE order  */
     int       nkids, ckids;
     /* upvalue capture plan: desc[i] is instack ? the parent frame's cell index
