@@ -103,6 +103,10 @@ struct wb_lv {
     struct istr **buckets; size_t nbuckets;
     size_t nstr;   /* short strings interned: the load factor that drives growth */
     wb_lv_table *globals;
+    /* set for the ONE bc_run that implements the chunk body: the chunk's frame was
+     * already pushed by wb_lv_run, so pushing another gave tracebacks a duplicate
+     * outermost row that PUC does not print (errors.lua:528 counts rows). */
+    int bc_root_noframe;
     wb_lv_table *string_meta;        /* metatable for the string type        */
     wb_lv_table *type_meta[8];
     /* identity cells for debug.upvalueid: one table per (scope, name), so two

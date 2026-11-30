@@ -2930,6 +2930,7 @@ wb_lv_value wb_lv_exec_root(wb_lv *L, ex *root) {
         int okc = wb_lv_bc_compile(L, root, NULL, 0, "main", &p);
         if (wb_lv_env_cached("WUA_BCDBG")) fprintf(stderr, "BC: compile=%d ncode=%d\n", okc, p ? p->ncode : -1);
         if (okc && p) {
+            L->bc_root_noframe = 1;      /* the chunk frame already exists */
             wb_lv_value r = wb_lv_bc_run(L, p, NULL, 0);
             if (wb_lv_env_cached("WUA_BCDBG")) fprintf(stderr, "BC: ran, unsupported=%d\n", L->bc_unsupported);
             if (!L->bc_unsupported) return r;

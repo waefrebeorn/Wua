@@ -445,3 +445,37 @@ every probe (3/0/3; 1; 3; abc; 1.732050808). Still not shippable, for two measur
 Reverted again; suite 25/25 both executors. The next probe is to count BC_CALL vs vmfast vs slow on a
 small N and find what makes one call cost ~40 us.
 
+## SHIPPED: nested-call expansion in the VM compiler (spectralnorm 26.19 s -> 0.68 s)
+
+The chain finally lands. What it took, in order:
+
+  1. `compile_args` -- a recursive argument-list compiler (replaces the `deep` refusal that rejected
+     `f(g(h(x)))` outright).
+  2. `BC_CALLVAR` modes c=2 (args = nfixed + the previous call's results) and c=7 (args = nfixed + the
+     frame's varargs), both keeping ALL results and republishing the count, so each level of a chain hands
+     its count upward.
+  3. VM fast paths for CALLALL/CALLVAR expand: `wb_lv_bc_run` + `vm_expand` of its MULTI result, NOT
+     `wb_lv_call_value` -- the general path made spectralnorm 4.6x slower than the AST when the compiler
+     first started emitting these opcodes.
+  4. `return f()` / `return a, f()` compile through the same helper (they truncated to one value before:
+     `return select('#', ...)` answered 1 for three arguments).
+  5. Frames: the chunk's frame is already pushed by wb_lv_run, so the ROOT bc run skips pushing another
+     (`bc_root_noframe`), and VM frames now record `fnames` too.
+
+Results on the external corpus (same machine), all outputs identical to PUC:
+
+    spectralnorm 300    26.19 s -> 0.68 s     (PUC 0.10 s;  was 204x, now 6.8x)
+    spectralnorm 1000   OOM     -> 8.39 s     (PUC 1.11 s;  correct answer for the first time)
+    binarytrees 12       2.14 s -> 1.67 s     (PUC 0.36 s)
+    nbody 10000          0.13 s -> 0.15 s     (PUC 0.09 s)
+    fannkuchredux 9     18.76 s (unchanged -- STILL REFUSED, node type 2 at depth 1)
+
+Suite 25/25 on BOTH executors, including errors.lua, whose traceback-line check (:528) now passes.
+
+Remaining divergence, recorded: traceback ROWS are named differently from PUC -- we print
+"in function <file:2>" where PUC prints "in upvalue 'auxy'", and the handler row says 'traceback' where
+PUC says 'error'. Line numbers agree, which is what the suite checks, so this is a naming gap, not a
+stack-shape one.
+
+Next: fannkuchredux's refusal is a different cause (node 2 = N_FALSE reported at depth 1).
+

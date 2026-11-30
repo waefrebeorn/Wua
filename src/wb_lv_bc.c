@@ -193,6 +193,48 @@ static void patch_here(bcst *s, int at);
 
 static int const_int(int64_t v, int *out) { *out = (int)v; return (int64_t)*out == v; }
 
+/* Compile `call`'s argument list into base+1.. and return the fixed count.
+ * A trailing CALL/METHOD EXPANDS: *expand says how the caller must emit its own
+ * call -- 1 = BC_CALLVAR(c=1), 2 = BC_VARARGS + BC_CALLVAR(c=7) for `...`.
+ * RECURSIVE: `f(g(h(x)))` was refused outright, and that one shape is why three of
+ * four benchmarks never entered the VM (docs/perf-research.md). */
+static int compile_args(bcst *s, ex *call, int base, int *expand) {
+    *expand = 0;
+    s->nextreg = base + 1;
+    int nargs = 0;
+    for (int i = 0; i < call->nlist; i++) {
+        ex *a = call->list[i];
+        int last = (i == call->nlist - 1);
+        if (a && a->t == N_VARARG) {
+            if (!s->p->isvararg || !last) { bc_err(s); return -1; }
+            *expand = 2;
+            continue;
+        }
+        if (a && last && a->t == N_METHOD) { bc_err(s); return -1; }
+        if (a && last && a->t == N_CALL) {
+            int ar = newreg(s);
+            int t1 = s->nextreg;
+            s->nextreg = ar + 1;
+            expr(s, a->e1, ar);
+            if (!s->ok) return -1;
+            int inner = 0;
+            int n2 = compile_args(s, a, ar, &inner);
+            if (n2 < 0 || !s->ok) return -1;
+            if (inner == 2) { emit(s, BC_VARARGS, ar + 1 + n2, 0, 0, 0);
+                              emit(s, BC_CALLVAR, ar, n2, 7, 0); }
+            else if (inner == 1) emit(s, BC_CALLVAR, ar, n2, 2, 0);
+            else emit(s, BC_CALLALL, ar, n2, 0, 0);
+            s->nextreg = t1;
+            *expand = 1;
+            return nargs;
+        }
+        int ar = newreg(s);
+        expr(s, a, ar);
+        nargs++;
+    }
+    return nargs;
+}
+
 /* Compile a value into a fresh (or given) register. */
 static int expr(bcst *s, ex *e, int dest) {
     if (!e || !s->ok) { bc_err(s); return 0; }
@@ -369,52 +411,16 @@ static int expr(bcst *s, ex *e, int dest) {
         /* callee in r, arguments in r+1.. */
         int base = r;
         int t0 = s->nextreg;
+        int tail = 0;
         s->nextreg = base + 1;
         expr(s, e->e1, base);
-        int nargs = 0;
-        int tail = 0;
-        for (int i = 0; i < e->nlist; i++) {
-            ex *a = e->list[i];
-            if (a && a->t == N_VARARG) {
-                if (!s->p->isvararg || i != e->nlist - 1) { bc_err(s); break; }
-                tail = 1;
-                continue;
-            }
-            if (a && i == e->nlist - 1 && a->t == N_METHOD) { bc_err(s); break; }
-            if (a && i == e->nlist - 1 && a->t == N_CALL) {
-                /* the inner call's own results expand too; a nested expansion is not
-                 * compiled yet, and guessing produced ZERO arguments to print
-                 * (`print(select(2, unpack(a)))` printed nothing). Refuse. */
-                int deep = 0;
-                for (int j2 = 0; j2 < a->nlist; j2++) {
-                    ex *ia = a->list[j2];
-                    if (!ia) continue;
-                    if (ia->t == N_VARARG) deep = 1;
-                    if (j2 == a->nlist - 1 && (ia->t == N_CALL || ia->t == N_METHOD)) deep = 1;
-                }
-                if (deep) { bc_err(s); break; }
-                int ar = newreg(s);
-                int t1 = s->nextreg;
-                s->nextreg = ar + 1;
-                expr(s, a->e1, ar);
-                int n2 = 0;
-                for (int j2 = 0; j2 < a->nlist; j2++) {
-                    if (a->list[j2] && a->list[j2]->t == N_VARARG) { bc_err(s); break; }
-                    int aj = newreg(s); expr(s, a->list[j2], aj); n2++;
-                }
-                if (!s->ok) break;
-                emit(s, BC_CALLALL, ar, n2, 0, 0);
-                s->nextreg = t1;
-                tail = 2;
-                break;
-            }
-            int ar = newreg(s); expr(s, a, ar); nargs++;
-        }
         if (!s->ok) return r;
-        if (tail == 1) {
+        int nargs = compile_args(s, e, base, &tail);
+        if (!s->ok) return r;
+        if (tail == 2) {
             emit(s, BC_VARARGS, base + 1 + nargs, 0, 0, 0);
             emit(s, BC_CALLVAR, base, nargs, 0, 0);
-        } else if (tail == 2) {
+        } else if (tail == 1) {
             emit(s, BC_CALLVAR, base, nargs, 1, 0);
         } else
             emit(s, BC_CALL, base, nargs, 0, 0);
@@ -961,6 +967,22 @@ static void stmt_do(bcst *s, ex *e) {
             emit(s, BC_RETVAR, base, nf, 1, 0);   /* c=1: append the varargs */
             return;
         }
+        if (e->nlist == 1 && e->list[0] && e->list[0]->t == N_CALL) {
+            /* `return f()` keeps ALL of f's results (it used to compile as one value:
+             * `return select('#', ...)` answered 1 for three arguments). */
+            int base = s->nextreg;
+            int fnr = newreg(s);
+            expr(s, e->list[0]->e1, fnr);
+            int exp_tail = 0;
+            int n2a = compile_args(s, e->list[0], fnr, &exp_tail);
+            if (n2a < 0 || !s->ok) return;
+            if (exp_tail == 2) { emit(s, BC_VARARGS, fnr + 1 + n2a, 0, 0, 0);
+                                 emit(s, BC_CALLVAR, fnr, n2a, 7, 0); }
+            else if (exp_tail == 1) emit(s, BC_CALLVAR, fnr, n2a, 2, 0);
+            else emit(s, BC_CALLALL, fnr, n2a, 0, 0);
+            emit(s, BC_RETVAR, base, 0, 2, 0);
+            return;
+        }
         if (e->nlist > 1) {
             /* several values: one contiguous vector, then RETVAR. A TRAILING call
              * expands to all of its results (`return i, range(i+1, j)` -- pm.lua's
@@ -974,14 +996,13 @@ static void stmt_do(bcst *s, ex *e) {
                 for (int i = 0; i < nfx; i++) { int rr = newreg(s); expr(s, e->list[i], rr); }
                 int fnr = newreg(s);
                 expr(s, tailcall->e1, fnr);
-                int n2a = 0;
-                for (int i = 0; i < tailcall->nlist; i++) {
-                    ex *a = tailcall->list[i];
-                    if (a && a->t == N_VARARG) { bc_err(s); return; }
-                    int ar = newreg(s); expr(s, a, ar); n2a++;
-                }
-                if (!s->ok) return;
-                emit(s, BC_CALLALL, fnr, n2a, 0, 0);
+                int exp_tail = 0;
+                int n2a = compile_args(s, tailcall, fnr, &exp_tail);
+                if (n2a < 0 || !s->ok) return;
+                if (exp_tail == 2) { emit(s, BC_VARARGS, fnr + 1 + n2a, 0, 0, 0);
+                                     emit(s, BC_CALLVAR, fnr, n2a, 7, 0); }
+                else if (exp_tail == 1) emit(s, BC_CALLVAR, fnr, n2a, 2, 0);
+                else emit(s, BC_CALLALL, fnr, n2a, 0, 0);
                 emit(s, BC_RETVAR, base, nfx, 2, 0);
                 return;
             }
@@ -1281,6 +1302,16 @@ static void vm_unpack(wb_lv_value r, wb_lv_value *dst, int nres) {
     for (int i = 1; i < nres; i++) dst[i] = wb_lv_nil();
 }
 
+/* Expand a call's result into dst[0..]: a VM callee returns ONE MULTI value,
+ * anything else is a single value. `limit` is the room before the vararg area. */
+static int vm_expand(wb_lv_value r, wb_lv_value *dst, int limit) {
+    int n = (r.t == WB_LV_MULTI && r.as.multi) ? (int)r.as.multi->n : 1;
+    if (n > limit) n = limit;
+    if (r.t == WB_LV_MULTI && r.as.multi) { for (int i = 0; i < n; i++) dst[i] = r.as.multi->v[i]; }
+    else dst[0] = r;
+    return n;
+}
+
 /* Run the __close handlers whose slot is >= base, newest registration first.
  * The frame's list is filtered in place; the chosen values are pushed onto a
  * throwaway env so the single close loop in wb_lv_eval.c does the calling (the
@@ -1331,7 +1362,9 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
     int vslot = -1;
     {
         wb_lv_func *vfn = L->cur_fn;
-        if (L->nframes < 512 && L->nframes >= 0) {
+        int rootrun = L->bc_root_noframe;   /* the chunk's frame already exists */
+        L->bc_root_noframe = 0;
+        if (!rootrun && L->nframes < 512 && L->nframes >= 0) {
             vslot = L->nframes;
             /* FOUR stores, not ten: the metadata arrays are separate cache lines and
              * writing all of them cost 27% of every call. Only the frame pointer, the
@@ -1339,6 +1372,7 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
              * derived from `frames[]` on demand (a VM frame is always a Lua frame). */
             L->cframes[vslot] = 0;
             L->frames[vslot] = vfn;
+            L->fnames[vslot] = (vfn && vfn->name) ? vfn->name : "=chunk";
             L->flines[vslot] = (unsigned short)(L->curline > 0 ? L->curline : (vfn ? vfn->defline : 0));
             L->nframes = vslot + 1;
         }
@@ -1769,6 +1803,20 @@ L_SETLIST: {
 }
 L_CALLALL: {
     int a = BC_A(I), n = BC_B(I);
+    if (R[a].t == WB_LV_FUNCTION && R[a].as.fn->bc) {
+        wb_lv_func *callee = R[a].as.fn;
+        wb_lv_func *save = L->cur_fn;
+        L->cur_fn = callee;
+        wb_lv_value r = wb_lv_bc_run(L, callee->bc, &R[a + 1], n);
+        L->cur_fn = save;
+        if (L->has_err || L->bc_unsupported) goto L_ERR;
+        int got = (r.t == WB_LV_MULTI && r.as.multi) ? (int)r.as.multi->n : 1;
+        if (a + got > BC_VARBASE) { R[a] = r; last_n = got; last_multi = 1; NEXT(); }
+        last_multi = 0;
+        vm_expand(r, &R[a], BC_VARBASE - a);
+        last_n = got;
+        NEXT();
+    }
     {
         wb_lv_value *out = NULL;
         int got = wb_lv_call_value(L, R[a], &R[a + 1], n, &out);
@@ -1796,6 +1844,30 @@ L_CALLVAR: {
     int a = BC_A(I), nfixed = BC_B(I);
     int nres3 = (BC_C(I) == 3) ? BC_BX(I) : 0;
     int n2 = nfixed + (BC_C(I) == 1 ? last_n : va_n);
+    if (BC_C(I) == 2 || BC_C(I) == 7) {
+        int n2e = nfixed + (BC_C(I) == 7 ? va_n : last_n);
+        if (R[a].t == WB_LV_FUNCTION && R[a].as.fn->bc) {
+            wb_lv_func *callee = R[a].as.fn; wb_lv_func *save = L->cur_fn;
+            L->cur_fn = callee;
+            wb_lv_value r = wb_lv_bc_run(L, callee->bc, &R[a + 1], n2e);
+            L->cur_fn = save;
+            if (L->has_err || L->bc_unsupported) goto L_ERR;
+            int got = (r.t == WB_LV_MULTI && r.as.multi) ? (int)r.as.multi->n : 1;
+            if (a + got > BC_VARBASE) { R[a] = r; last_n = got; last_multi = 1; NEXT(); }
+            last_multi = 0;
+            vm_expand(r, &R[a], BC_VARBASE - a);
+            last_n = got;
+            NEXT();
+        }
+        wb_lv_value *out = NULL;
+        int got = wb_lv_call_value(L, R[a], &R[a + 1], n2e, &out);
+        if (L->has_err) goto L_ERR;
+        if (a + got > BC_VARBASE) { R[a] = wb_lv_multi_value(L, out, got); last_n = got; last_multi = 1; NEXT(); }
+        last_multi = 0;
+        for (int i = 0; i < got; i++) R[a + i] = out ? out[i] : wb_lv_nil();
+        last_n = got;
+        NEXT();
+    }
     if (wb_lv_env_cached("WUA_BCDBG")) fprintf(stderr, "CV a=%d fixed=%d c=%d last_n=%d n2=%d R[a].t=%d\n",
                                      a, nfixed, BC_C(I), last_n, n2, (int)R[a].t);
     if (nres3 > 0) {
@@ -1819,6 +1891,7 @@ L_CALLVAR: {
          * stored the MULTI object itself (printed "(multi)"). Take the first value,
          * with nils for the rest. */
         vm_unpack(r, &R[a], 1);
+        last_n = 1; last_multi = 0;
         NEXT();
     }
     {
