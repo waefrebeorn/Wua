@@ -430,3 +430,18 @@ So the order of work is: (1) record frames for bc calls, (2) then let more chunk
 compiler fix first would turn a performance fallback into a correctness regression, which is exactly what
 the errors.lua red proved.
 
+### After the frames fix: values right, errors.lua still red, and the compiled code is SLOW
+
+Re-applied the whole chain on top of VM frames (commit aa736dd). Multi-value behaviour matches PUC on
+every probe (3/0/3; 1; 3; abc; 1.732050808). Still not shippable, for two measured reasons:
+
+  * errors.lua:528 still fails under WUA_VM=1 (24/25), even with frames. Unresolved.
+  * spectralnorm now COMPILES (ncode=103) and takes 154-155 s at N=300, against 34.65 s for the AST.
+    The VM->VM fast path is NOT the problem any more: the inner loop's call is a plain BC_CALL
+    (disassembly: `18 CALL a=16 b=2`), 11 instructions per iteration, maxregs=27. So the pathology is
+    somewhere else and must be found before this ships -- 43 us per call is far beyond even the general
+    call path's 1.7 us.
+
+Reverted again; suite 25/25 both executors. The next probe is to count BC_CALL vs vmfast vs slow on a
+small N and find what makes one call cost ~40 us.
+
