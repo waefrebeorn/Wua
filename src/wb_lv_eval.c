@@ -1402,7 +1402,18 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
      * line of its closing `end`, and reporting it here added an event PUC never emits
      * (measured: db.lua's `local function foo()\nend` chunk traced 3,2,4,3,5,6,7 where
      * the reference gives 3,4,3,5,6,7). */
-    if ((L->hook_mask & 4) && e && e->line > 0 && !L->in_hook && e->t != N_FUNC) {
+    /* PUC's attribution (docs item 369): for `x OP y` spread over lines the
+     * reference never reports the STATEMENT's line -- the store carries the
+     * expression's last token, the left operand carries the OPERATOR's line. So an
+     * assignment whose value is a binary/logical op does not fire its own line here
+     * (the N_BINOP arm fires the operator's), and the binop suppresses its left
+     * operand's event. */
+    int hook_skip = (L->hook_suppress > 0);
+    if (!hook_skip && e && e->t == N_ASSIGN && e->nlist > 0 && e->keys) {
+        ex *first = ((ex **)e->keys)[0];
+        if (first && (first->t == N_BINOP || first->t == N_AND || first->t == N_OR)) hook_skip = 1;
+    }
+    if ((L->hook_mask & 4) && e && e->line > 0 && !L->in_hook && e->t != N_FUNC && !hook_skip) {
         if (wb_lv_env_cached("WUA_HOOKDBG")) fprintf(stderr, "EVNODE t=%d line=%d last=%d\n", (int)e->t, e->line, L->hook_lastline);
         fire_line_hook(L, e->line);
     }
@@ -1514,10 +1525,24 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
         return wb_lv_nil();
     }
     case N_BINOP: {
+        /* The left operand is loaded at INFIX time in the reference, so its
+         * instructions carry the OPERATOR's line -- the event for it already fired
+         * on entry, and firing again for the operand's own line is exactly the extra
+         * event db.lua saw (item 369). */
+        L->hook_suppress++;
         wb_lv_value a = eval(L, e->e1, en);
+        L->hook_suppress--;
         if (L->has_err) return wb_lv_nil();
         wb_lv_value b = eval(L, e->e2, en);
         if (L->has_err) return wb_lv_nil();
+        /* the operation itself carries the operator's line again, and the STORE that
+         * follows it carries the expression's last token -- the right operand's line.
+         * Both are separate events in the reference (item 369). */
+        if ((L->hook_mask & 4) && !L->in_hook) {
+            if (e->line > 0) fire_line_hook(L, e->line);
+            if (e->e2 && e->e2->line > 0 && e->e2->line != e->line)
+                fire_line_hook(L, e->e2->line);
+        }
         L->cur_left = e->e1; L->cur_right = e->e2; L->cur_env = en;
         if (e->op == T_CONCAT) return wb_lv_concat(L, a, b);
         if (e->op == T_EQ || e->op == T_NE || e->op == '<' || e->op == '>' ||
@@ -2188,6 +2213,16 @@ end" -> 3) */
         case N_FUNCSTAT:  if (e->e2) fire_line_hook(L, e->e2->endline); break;
         case N_FUNC: break;                                              /* its statement owns it */
         case N_DO: break;   /* a do-block's own line is its inner statements' */
+        /* An assignment whose value is a binary/logical operator does NOT report
+         * the statement's line: in the reference the store carries the expression's
+         * last token and the operand's load carries the operator's line, so a
+         * statement split across lines never shows its first line (item 369). */
+        case N_ASSIGN: {
+            ex *first = (e->nlist > 0 && e->keys) ? ((ex **)e->keys)[0] : NULL;
+            if (!(first && (first->t == N_BINOP || first->t == N_AND || first->t == N_OR)))
+                fire_line_hook(L, e->line);
+            break;
+        }
         default: fire_line_hook(L, e->line);
         }
     }
@@ -2319,6 +2354,14 @@ end" -> 3) */
     case N_ASSIGN: {
         int nt = e->nlist, nv = (int)(intptr_t)e->e4;
         ex **vals = (ex **)e->keys;
+        /* Where the STORE sits, in the reference, is the line of the expression's
+         * last token -- for `a = x OP y` split across lines that is the RIGHT
+         * operand's line, one event the trace otherwise lacks (item 369). */
+        int store_line = 0;
+        if (L->hook_mask & 4 && nv > 0 && vals && vals[0] &&
+            (vals[0]->t == N_BINOP || vals[0]->t == N_AND || vals[0]->t == N_OR) &&
+            vals[0]->e2 && vals[0]->e2->line > 0)
+            store_line = vals[0]->e2->line;
         /* Evaluate every target's table+key FIRST: in `i, t[i] = 2, 99` the
          * key t[i] must use the OLD i. */
         int is_idx[32];
@@ -2379,6 +2422,8 @@ end" -> 3) */
         }
         L->curline = save;
         return wb_lv_nil();
+
+        if (store_line && (L->hook_mask & 4) && !L->in_hook) fire_line_hook(L, store_line);
     }
     case N_CALL: case N_METHOD: {
         wb_lv_value *out = NULL; int no = 0;

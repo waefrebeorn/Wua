@@ -7085,3 +7085,29 @@ instruction the line PUC derives above (our VM already raises the line hook per 
 so once the assignment matches, the traces match on the VM path automatically), and the AST evaluator
 must stop firing its per-node hook when the chunk runs as bytecode. That is the whole of db.lua.
 
+## 370: PUC's line attribution implemented in the AST evaluator -- all four gap shapes now match
+
+Item 369 derived the rule; this implements it. Three changes, all in the statement/expression hooks:
+
+  * an assignment whose VALUE is a binary or logical operator no longer reports the statement's line
+    (the reference's store carries the expression's last token, and nothing carries the statement's
+    first line once the expression spans lines);
+  * N_BINOP suppresses its LEFT operand's line event -- in the reference that operand's load is emitted
+    at infix time and carries the OPERATOR's line, which the binop's own entry event already reported;
+  * after the operation the binop reports the operator's line (the ADD) and then the RIGHT operand's
+    line (the store), which is where the reference's SETTABUP sits.
+
+Measured on the four shapes from db.lua's "large gaps in source" block:
+
+    i=0 j=0   ref 4,1,2,3       wua 4,1,2,3        ✓
+    i=1 j=0   ref 4,1,3,4       wua 4,1,3,4        ✓   (was 4,1,2,3,2,3,4)
+    i=1 j=1   ref 4,1,3,4,3,4,5 wua 4,1,3,4,3,4,5  ✓   (was 4,1,2,3,2,4,5)
+    i=2 j=3   ref 4,1,4,7,4,7,8 wua 4,1,4,7,4,7,8  ✓   (was 4,1,2,4,2,7,8)
+
+That block is exactly where db.lua used to fail. It now fails ONE ASSERT LATER with a different symptom:
+the expected list runs out and we emit one more event, coming from a SECOND evaluation of the binop's
+right operand (`EVNODE t=8 line=4` twice, once before and once after the following statement). That is a
+duplicate-evaluation bug in the assignment path, not line attribution, and it is the next thing to find.
+
+Suite 25/25 on both executors with the change in place.
+
