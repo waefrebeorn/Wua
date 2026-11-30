@@ -917,6 +917,21 @@ static wb_lv_value o_time(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     ts.tm_hour = h; ts.tm_min = mi; ts.tm_sec = se; ts.tm_isdst = isdst;
     time_t t = mktime(&ts);
     if (t == (time_t)(-1)) return wb_lv_nil();
+    /* Since 5.3.3 os.time NORMALISES the table in place: mktime rewrote ts (sec=-3602
+     * becomes the 31st, 23:59:58) and the caller's table must show that, yday and
+     * wday included (files.lua:930-935). */
+    {
+        wb_lv_table *tab = a[0].as.tab;
+        wb_lv_table_set(L, tab, wb_lv_str("year"),  wb_lv_integer(ts.tm_year + 1900));
+        wb_lv_table_set(L, tab, wb_lv_str("month"), wb_lv_integer(ts.tm_mon + 1));
+        wb_lv_table_set(L, tab, wb_lv_str("day"),   wb_lv_integer(ts.tm_mday));
+        wb_lv_table_set(L, tab, wb_lv_str("hour"),  wb_lv_integer(ts.tm_hour));
+        wb_lv_table_set(L, tab, wb_lv_str("min"),   wb_lv_integer(ts.tm_min));
+        wb_lv_table_set(L, tab, wb_lv_str("sec"),   wb_lv_integer(ts.tm_sec));
+        wb_lv_table_set(L, tab, wb_lv_str("yday"),  wb_lv_integer(ts.tm_yday + 1));
+        wb_lv_table_set(L, tab, wb_lv_str("wday"),  wb_lv_integer(ts.tm_wday + 1));
+        wb_lv_table_set(L, tab, wb_lv_str("isdst"), wb_lv_bool(ts.tm_isdst > 0));
+    }
     return wb_lv_integer((int64_t)t);
 }
 static wb_lv_value o_clock(wb_lv *L, wb_lv_value *a, int n, void *ud) {

@@ -6713,3 +6713,21 @@ EVERY date table became "out-of-bound". Written in double (`2147483647.0 + (doub
 Measured: os.time(os.date("*t", t)) == t for t in {0, 1, 1000, 0x7fffffff, 0x80000000}, identical to the
 reference. files.lua's first failure moves from :797 to :933. Suite 24/24 on both paths.
 
+## 356: files.lua PASSES -- 25 of 25 official files green on both executors
+
+`os.time` normalised its table only in the reference: PUC rewrites year/month/day/hour/min/sec/yday/
+wday/isdst from the mktime-normalised `struct tm` (since 5.3.3), which files.lua:930-935 checks with
+`sec = -3602` becoming 2004-12-31 23:59:58 and yday 366. Copying the fields back finishes the file:
+
+    files.lua: rc 0, "test done on 30/11/2026, at 15:44:05, Lua 5.4"
+    suite (25 files, AST):        25/25
+    suite (25 files, WUA_VM=1):   25/25
+
+The chain that got here, each step measured (items 337-356): coroutine resume losing the main thread's
+frame stack -> generic-for binding only the variables the iterator returned -> BOM/shebang in loadfile ->
+binary chunks in loadfile -> f:write() stopping at the first NUL -> loadfile's env and mode arguments ->
+nil _ENV -> io.tmpfile's stub -> os.date's fixed buffer and missing specifier validation -> os.time's
+stub and my own int overflow in its bound check -> os.time's in-place normalisation.
+
+db.lua is the one remaining file.
+
