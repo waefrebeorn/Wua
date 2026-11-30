@@ -42,6 +42,8 @@ typedef struct ex {
     int64_t i; double num; const char *str; const char *name;
     size_t slen;                     /* byte length when t == N_STR          */
     int op;                          /* operator token for N_BINOP/N_UNARY  */
+    int64_t pmask;                   /* which parameters a nested function
+                                      * captures (bit per parameter)          */
     struct bc_proto *bcp;            /* cached bytecode for this function body
                                       * (or NULL); bcstate says whether it was
                                       * tried, so a refusal is not retried      */
@@ -321,6 +323,7 @@ typedef struct {
     struct uplist { const char **names; int *decl; int n, cap; } *ups; int nups, cups;
     const char **scname; int *scblk; int *scfn; int *scdecl; int nsc, csc;  /* scoped locals */
     int ndecl;                       /* unique id per local declaration      */
+    ex **declnode; int cdeclnode;     /* id -> declaring node (item 122)      */
     int *gseq;                       /* locals declared when a goto ran      */
     wb_lv *L; pool *pl; int err;
     int depth;
@@ -389,6 +392,12 @@ typedef struct env { struct env *parent; wb_lv_table *t; wb_lv_table *consts;
                      /* name -> declaration id, so a closure can tell WHICH
                       * declaration of a shadowed name it captured (item 122) */
                      wb_lv_table *decls;
+                     /* CELLS (item 122): a captured local or parameter lives in
+                      * a box created where the binding is installed, so a loop
+                      * body gets a fresh box per iteration. `t` keeps a presence
+                      * marker only. */
+                     wb_lv_table *cellmap;
+                     wb_lv_value **boxv; int nbox, boxcap;
                      /* the function whose CALL FRAME owns this scope, or NULL for
                       * scopes made outside a call. A name found in a scope with
                       * fnid == the running function is a local; found above it, an
@@ -398,6 +407,7 @@ typedef struct env { struct env *parent; wb_lv_table *t; wb_lv_table *consts;
 struct wb_lv_func {
     int strip;                 /* dumped without debug info: errors read "?:-1:"
                                 * and name no variables (errors.lua:282) */
+    unsigned parammask;        /* parameters that must be boxes (captured) */
     unsigned gcgen;            /* the epoch this closure was last found live:
                                 * weak tables must be able to release a
                                 * function (gc.lua:438-443 stores __gc in a

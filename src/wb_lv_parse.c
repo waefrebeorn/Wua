@@ -544,6 +544,8 @@ static ex *parse_funcbody(parser *P, const char *name, int is_method) {
     for (int i = 0; i < np; i++) {
         scope_push(P, params[i]);
         if (f->pdecl) f->pdecl[i] = P->scdecl[P->nsc - 1];
+        { int d = f->pdecl ? f->pdecl[i] : -1;
+          if (d >= 0 && d < P->cdeclnode && P->declnode) P->declnode[d] = f; }
     }
     /* labels/gotos are function-local: save the enclosing scope, give this
      * function a fresh one, and validate+free it when the body closes */
@@ -857,6 +859,7 @@ static ex *parse_stmt(parser *P) {
             scope_push(P, v1);
             s->pdecl = (int *)wb_lv_arena_alloc(P->L, sizeof(int));
             if (s->pdecl) s->pdecl[0] = P->scdecl[P->nsc - 1];
+            if (s->pdecl && s->pdecl[0] >= 0 && s->pdecl[0] < P->cdeclnode && P->declnode) P->declnode[s->pdecl[0]] = s;
             int m = 0; s->e4 = parse_loop_body(P, U_END, &m);
             P->nsc = save_var;
             if (!(m & U_END)) perr_here(P, "'end' expected");
@@ -884,6 +887,7 @@ static ex *parse_stmt(parser *P) {
         for (int i = 0; i < nn; i++) {
             scope_push(P, names[i]);
             if (s->pdecl) s->pdecl[i] = P->scdecl[P->nsc - 1];
+            if (s->pdecl && s->pdecl[i] >= 0 && s->pdecl[i] < P->cdeclnode && P->declnode) P->declnode[s->pdecl[i]] = s;
         }
         int m = 0; s->e1 = parse_loop_body(P, U_END, &m);   /* the loop body */
         P->nsc = save_vars;
@@ -988,6 +992,10 @@ static ex *parse_stmt(parser *P) {
         for (int i = 0; i < nn; i++) {
             int d = push_local(P, names[i], attrs[i]);
             if (s->updecl) s->updecl[i] = d;
+        }
+        for (int i = 0; i < nn; i++) {
+            int d = s->updecl ? s->updecl[i] : -1;
+            if (d >= 0 && d < P->cdeclnode && P->declnode) P->declnode[d] = s;
         }
         s->e3 = (ex *)(intptr_t)attrs;   /* per-name attribute flags */
         s->t = N_LOCAL;
@@ -1119,9 +1127,27 @@ const char *wb_lv_parse_driver_n(wb_lv *L, const char *src, size_t len, pool *pl
     memset(&P, 0, sizeof P);
     P.src = src; P.len = len; P.line = 1; P.L = L; P.pl = pl; P.p = 0;
     wb_lv_next_tok(&P);
+    P.declnode = (ex **)calloc(512, sizeof(ex *));
+    P.cdeclnode = P.declnode ? 512 : 0;
     int m = 0;
     ex *root = parse_block(&P, &m);
     p_validate_gotos(&P);                    /* root-scope goto validation */
+    /* CELLS: mark every declaration some nested function captures. Boxing is then
+     * decided where the declaration runs, not guessed at closure creation. */
+    if (P.declnode) {
+        for (int f = 0; f < P.nups; f++)
+            for (int u = 0; u < P.ups[f].n; u++) {
+                int d = P.ups[f].decl ? P.ups[f].decl[u] : -1;
+                if (d < 0 || d >= P.cdeclnode) continue;
+                ex *nd = P.declnode[d];
+                if (!nd) continue;
+                if (nd->t == N_FUNC) {
+                    for (int pi = 0; nd->pdecl && pi < nd->nlist; pi++)
+                        if (nd->pdecl[pi] == d) nd->pmask |= (int64_t)1 << pi;
+                } else nd->op |= 2;
+            }
+        free(P.declnode);
+    }
     free(P.label); free(P.ldep); free(P.gotol); free(P.gdep); free(P.gres);
     free(P.cname); free(P.cdep); free(P.cflag);
     free(P.lit); free(P.litlen);

@@ -3883,3 +3883,29 @@ box parameters at installation using the per-parameter bits (stored somewhere th
 `debug.upvalueid`/`setupvalue`/`upvaluejoin` through the boxes. The parser side -- the part
 that decides WHAT to box -- is designed and measured, and can be lifted back verbatim.
 
+## 236: cells attempt 4 LANDS -- closure.lua :266 -> :193, green still 18/18
+
+Attempt 4 completed the design 233/234/235 built up to:
+
+  * parser marks what is captured: `declnode[]` maps a declaration id to the node that
+    declares it (N_LOCAL, the N_FUNC node for parameters, N_FORNUM/N_FORIN for control
+    variables), and at end of chunk every id in `P->ups[f].decl[]` marks its node --
+    `op |= 2` for statements, `pmask` (a NEW ex field, not `i`, which attempt 3 collided
+    with) for parameters;
+  * `N_LOCAL` boxes a marked declaration where it runs (fresh box per iteration);
+  * parameter installation boxes masked parameters from `fn->parammask`;
+  * a scope SNAPSHOT (the `reused` copy a closure takes) now shares `cellmap`/`boxv`
+    instead of copying the table -- a boxed name keeps only a presence marker in `t`, so
+    copying the table alone handed the closure a marker instead of the variable's value.
+
+Measured: closure.lua fails at :193 now, not :266 -- the whole upvalue-identity block
+(:253-:265) passes, including `debug.upvalueid` equality across sibling closures. Green set
+18/18 with WUA_VM=1 after the change.
+
+The remaining failure is the `repeat ... until i > 10 or a[i]() ~= x` test: closures capture
+a fresh `x` per iteration (works) and must SHARE the outer `i` (the write `i = x+1` from
+inside a closure has to be visible outside). So one more sharing path is missing -- most
+likely a second snapshot/copy site that still hands out a bare table. That is the next
+concrete step, and it is a single mechanism rather than a redesign, because the boxes exist
+and the identity tests already pass.
+

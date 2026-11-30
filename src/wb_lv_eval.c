@@ -143,8 +143,48 @@ static wb_lv_value env_nil_marker(wb_lv *L) {
     return v;
 }
 
+static int env_boxidx(wb_lv *L, env *e, const char *name) {
+    if (!e->cellmap) return -1;
+    wb_lv_value r = wb_lv_table_get(L, e->cellmap, wb_lv_str(name));
+    return (r.t == WB_LV_INT) ? (int)r.as.i : -1;
+}
+
+/* Box `name` in this env: seed it from the scope, leave a PRESENCE marker in `t`
+ * (attempt 1 boxed without it and every declaration test stopped finding the
+ * name). */
+static wb_lv_value *env_box_get(wb_lv *L, env *e, const char *name, int *out_idx) {
+    int idx = env_boxidx(L, e, name);
+    if (idx < 0) {
+        if (e->nbox >= e->boxcap) {
+            int nc = e->boxcap ? e->boxcap * 2 : 4;
+            wb_lv_value **nb = (wb_lv_value **)realloc(e->boxv, (size_t)nc * sizeof(*nb));
+            if (!nb) return NULL;
+            e->boxv = nb; e->boxcap = nc;
+        }
+        if (!e->cellmap) e->cellmap = wb_lv_table_new(L, 0, 4);
+        wb_lv_value *b = (wb_lv_value *)WB_LV_ALLOCN(wb_lv_value, 1, L);
+        if (!b || !e->cellmap) return NULL;
+        wb_lv_value cur = wb_lv_table_get(L, e->t, wb_lv_str(name));
+        *b = (cur.t == WB_LV_TABLE && cur.as.tab == L->nil_local) ? wb_lv_nil() : cur;
+        idx = e->nbox;
+        e->boxv[e->nbox++] = b;
+        wb_lv_table_set(L, e->cellmap, wb_lv_str(name), wb_lv_integer(idx));
+        wb_lv_table_set(L, e->t, wb_lv_str(name), env_nil_marker(L));
+    }
+    if (out_idx) *out_idx = idx;
+    return e->boxv[idx];
+}
+
 static void env_set(wb_lv *L, env *e, const char *name, wb_lv_value v) { if (L->prof_on) L->prof.envs++;
     if (!e) return;
+    {
+        int bi = env_boxidx(L, e, name);
+        if (bi >= 0) {
+            if (v.t == WB_LV_TABLE && v.as.tab == L->nil_local) v = wb_lv_nil();
+            *e->boxv[bi] = v;
+            return;
+        }
+    }
     wb_lv_table_set(L, e->t, wb_lv_str(name), (v.t == WB_LV_NIL) ? env_nil_marker(L) : v);
     /* `_ENV = t` redirects every later unresolved name in this scope, exactly
      * like `local _ENV = t` (events.lua:10 assigns the upvalue directly). */
@@ -178,6 +218,8 @@ static wb_lv_table *env_envtbl(wb_lv *L, env *e) {
 
 static wb_lv_value env_get(wb_lv *L, env *e, const char *name) { if (L->prof_on) L->prof.envg++;
     for (env *c = e; c; c = c->parent) {
+        int bi = env_boxidx(L, c, name);
+        if (bi >= 0) return *c->boxv[bi];
         wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str(name));
         if (r.t == WB_LV_NIL) continue;                    /* not declared here */
         if (r.t == WB_LV_TABLE && r.as.tab == L->nil_local) return wb_lv_nil();
@@ -196,6 +238,8 @@ static wb_lv_value env_get(wb_lv *L, env *e, const char *name) { if (L->prof_on)
 
 static void env_assign(wb_lv *L, env *e, const char *name, wb_lv_value v) {
     for (env *c = e; c; c = c->parent) {
+        int bi = env_boxidx(L, c, name);
+        if (bi >= 0) { *c->boxv[bi] = v; return; }
         wb_lv_value r = wb_lv_table_get(L, c->t, wb_lv_str(name));
         if (r.t != WB_LV_NIL) {          /* declared here, possibly as the nil marker */
             if (c->consts && wb_lv_table_get(L, c->consts, wb_lv_str(name)).t != WB_LV_NIL)
@@ -1397,6 +1441,13 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
                     cp->consts = chain[i]->consts;
                     cp->custom_env = chain[i]->custom_env;
                     cp->envtbl = chain[i]->envtbl;
+                    /* the snapshot must SHARE the cells: a boxed name keeps only a
+                     * presence marker in `t`, so copying the table alone handed
+                     * the closure a marker instead of the variable's value. */
+                    cp->cellmap = chain[i]->cellmap;
+                    cp->boxv = chain[i]->boxv;
+                    cp->nbox = chain[i]->nbox;
+                    cp->boxcap = chain[i]->boxcap;
                     wb_lv_table *src = chain[i]->t;
                     for (size_t k = 0; k < src->cap; k++) {
                         if (!src->e[k].used || src->e[k].dead) continue;
@@ -1412,6 +1463,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
         fn->upname = e->upname; fn->nup = e->nup; fn->updecl = e->updecl;
         fn->chunkroot = L->pool;   /* one identity space per chunk */
         fn->nparams = e->nlist;
+        fn->parammask = (unsigned)e->pmask;
         fn->params = e->names;
         fn->varargs = NULL; fn->nvarargs = 0;
         fn->bc = NULL;
@@ -1627,6 +1679,11 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
           e->envtbl = (gv.t == WB_LV_TABLE) ? gv.as.tab : NULL; }
         for (int i = 0; i < fn->nparams; i++)
             env_set(L, e, fn->params[i], (i < nargs) ? args[i] : wb_lv_nil());
+        /* a captured PARAMETER needs a box too, created at install time so the
+         * closure and the frame share it (closure.lua's f(x)) */
+        if (fn->parammask)
+            for (int i = 0; i < fn->nparams && i < 32; i++)
+                if (fn->parammask & (1u << i)) env_box_get(L, e, fn->params[i], NULL);
 
         /* varargs: everything past the named parameters */
         int nva = (nargs > fn->nparams) ? nargs - fn->nparams : 0;
@@ -1956,6 +2013,7 @@ end" -> 3) */
             for (int i = 0; i < nn; i++) {
                 env_set(L, en, e->names[i], wb_lv_nil());
                 if (e->updecl) note_decl(L, en, e->names[i], e->updecl[i]);
+                if (e->op & 2) env_box_get(L, en, e->names[i], NULL);
             }
             L->curline = save;
             return wb_lv_nil();
@@ -1992,6 +2050,7 @@ end" -> 3) */
             wb_lv_value lv = (i < nt) ? tmp[i] : wb_lv_nil();
             env_set(L, en, e->names[i], lv);
             if (e->updecl) note_decl(L, en, e->names[i], e->updecl[i]);
+            if (e->op & 2) env_box_get(L, en, e->names[i], NULL);
             if (attrs && (attrs[i] & 1) && en->consts)
                 wb_lv_table_set(L, en->consts, wb_lv_str(e->names[i]), wb_lv_bool(1));
             if (attrs && (attrs[i] & 2)) {
