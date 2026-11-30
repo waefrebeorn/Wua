@@ -1226,6 +1226,8 @@ static int bc_prof = -1;
  * guessing when a script "hangs": the last line printed says which function is
  * spinning. */
 static long bc_probe = -1, bc_probe_ctr = 0;
+static long bc_ncall, bc_nfast; static int bc_calldbg = -1;
+static void bc_call_dump(void) { fprintf(stderr, "CALLS total=%ld vmfast=%ld slow=%ld\n", bc_ncall, bc_nfast, bc_ncall - bc_nfast); }
 static const char *bc_probe_proto = "?";
 static const char *bc_opname[] = { "NOP","LOADK","LOADINT","LOADNIL","LOADBOOL","MOVE",
     "GETLOCAL","SETLOCAL","GETGLOBAL","SETGLOBAL","ADD","SUB","MUL","DIV","MOD",
@@ -1358,6 +1360,8 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
         if (bc_prof) atexit(bc_prof_dump);
         const char *pr = wb_lv_env_str("WUA_VMPROBE");
         bc_probe = pr ? (long)atol(pr) : 0;
+        bc_calldbg = wb_lv_env_cached("WUA_CALLDBG") ? 1 : 0;
+        if (bc_calldbg) atexit(bc_call_dump);
     }
     if (bc_probe > 0) bc_probe_proto = p->name ? p->name : "?";
     wb_lv_value ret = wb_lv_nil();
@@ -1571,6 +1575,7 @@ L_FORLOOP: {
 }
 L_CALL: {
     int a = BC_A(I), n = BC_B(I), nres = BC_C(I);
+    if (__builtin_expect(bc_calldbg, 0)) { bc_ncall++; if (R[a].t == WB_LV_FUNCTION && R[a].as.fn->bc) bc_nfast++; }
     if (nres > 0) {
         /* multi-result call (a generic-for iterator, `local a,b = f()`): the
          * general path can hand back several values, the fast VM path cannot. */

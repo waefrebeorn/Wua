@@ -297,3 +297,40 @@ call0 0.143 -> 0.117 us, call2 -> 0.107, call3 -> 0.110. -O1 and -O2 measure the
 so this is not a build-flag artefact. Suite 25/25 both executors; benchmarks-game nbody 5000,
 fannkuchredux 7, binarytrees 8 and spectralnorm 100 all still byte-identical.
 
+## Why three of the four benchmarks never touch the VM (measured, WUA_BCDBG)
+
+Timings after the prologue fix, ours (WUA_VM=1) vs PUC:
+
+    nbody 10000           0.13 s   / 0.02 s     (6.5x)
+    binarytrees 12        2.14 s   / 1.50 s     (1.4x)
+    spectralnorm 300     34.65 s   / 0.17 s     (204x)
+    fannkuchredux 9      19.11 s   / 0.10 s     (191x)
+
+All four outputs are identical, so this is speed only. WUA_BCDBG says why the two 200x outliers are
+outliers:
+
+    nbody.lua         BC: compile=1 ncode=192   ran, unsupported=0        <- VM all the way
+    binarytrees.lua   BC: FIRST refusal node type 7  (line 51) nloc=12    <- AST
+    spectralnorm.lua  BC: FIRST refusal node type 7  (line 43) nloc=10    <- AST
+    fannkuchredux.lua BC: FIRST refusal node type 2  (line 43) depth=1    <- AST
+
+node 7 is N_NAME and node 2 is N_FALSE. `io.write(string.format(...))` at spectralnorm's last line is
+where the N_NAME refusal lands, and binarytrees' is at line 51. So the 200x is not the interpreter's
+quality: 3 of 4 programs never enter it, and run on the AST evaluator at ~6 us per call.
+
+Two minimal repros, both found while narrowing this, both REAL BUGS in the opt-in VM:
+
+    -- (1) miscompile: prints nothing, errors "attempt to perform arithmetic on a nil value"
+    local N=3 local u,v = {1},{1} local vBv,vv = 0.0,0.0
+    for i=1,N do local ui,vi = u[i],v[i] vBv = vBv + ui*vi vv = vv + vi*vi end
+    print(vBv, vv)          -- reference: 1.0  1.0
+
+    -- (2) refusal: a for-body that reads an outer local by name after a multi-name local
+    local N=3 local u,v = {1,2,3},{1,2,3} local vBv,vv = 0,0
+    for i=1,N do local ui, vi = u[i], v[i] vBv = vBv + ui*vi vv = vv + vi*vi end
+    io.write(string.format("%0.9f\n", math.sqrt(vBv/vv)))
+
+Single-name locals in a loop body compile fine (v1/v3/v4 probes), so the trigger is the two-name
+`local a, b = expr, expr` inside a loop body. Fixing these two is worth more than any further micro-
+optimisation of the dispatch loop: it is the difference between 204x and whatever the VM does on nbody.
+
