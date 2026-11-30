@@ -80,8 +80,11 @@ static int emit(bcst *s, int op, int a, int b, int c, int bx) {
     if (op == BC_SETTOP) {
         /* A SETTOP must only clear what this frame could have left dirty. Every
          * emission site gets the bound here, so a body that wrote nothing clears
-         * nothing (an empty `for` body was 3 instructions/iteration). */
+         * nothing (an empty `for` body was 3 instructions/iteration). When nothing
+         * is dirty at all the instruction is dropped: it would clear an empty range,
+         * and in a loop it was one dispatch per iteration for no work. */
         int hi = s->dirty > a ? s->dirty : a;
+        if (hi <= a) { s->dirty = a; return p->ncode; }
         if (b == 0 || b < hi) b = hi;
         s->dirty = a;
     }

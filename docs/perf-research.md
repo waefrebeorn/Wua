@@ -597,3 +597,22 @@ Also measured: the FORLOOP per-iteration hook check (`L->hook_mask & 4`) costs ~
 assignment loop and ~0 in an empty one, so it is not the empty-loop cost; the remaining 2.5x there is
 the MOVE that materialises the control variable even when the body never reads it.
 
+## SHIPPED: a SETTOP with nothing dirty is not emitted at all
+
+Follow-up to the dirty bound: when `dirty == nextreg` there is nothing above the top to clear, so `emit()`
+now DROPS the SETTOP instruction instead of emitting a no-op. In a loop body that was one dispatch per
+iteration for zero work.
+
+    assign only  0.044 -> 0.035 s   (PUC 0.014)
+    two adds     0.041 -> 0.032 s   (PUC 0.014)
+    int add      0.054 -> 0.048 s   (PUC 0.015)
+    mul+add      0.083 -> 0.079 s   (PUC 0.022)
+    if branch    0.231 -> 0.221 s   (PUC 0.026)
+    empty loop   0.029 -> 0.027 s   (PUC 0.009)
+
+Cumulative for this stretch (5M iterations, probes/zz_ops.lua): int add 0.094 -> 0.048, mul+add 0.123 ->
+0.079, assign 0.057 -> 0.035, tbl read 0.350 -> 0.321, if branch 0.282 -> 0.221.
+
+Benchmarks (best of 3): binarytrees 12 0.33 s (PUC 0.29), spectralnorm 300 0.66 s (PUC 0.10),
+fannkuchredux 9 0.60 s (PUC 0.10), nbody 10000 0.12 s (PUC 0.02). Suite 25/25 both executors.
+
