@@ -7426,3 +7426,30 @@ state; ours answers nil there, recorded as a divergence).
 Suite 25/25 both executors. db.lua still fails at :411, which needs the frame's ACTIVE TOP (next step), not
 names.
 
+## Why the PUC-matching codegen turned errors.lua red (diagnosed)
+
+Re-applied the dest-propagation change (left operand compiled into the destination register, which is what
+puts a temporary in the slot PUC's `debug.getlocal` index names) and traced the failure instead of guessing:
+
+    errors.lua:40  assertion failed!
+    failing call   checksyntax("syntax error", "", "error", 1)   ... at the line where
+                   checksyntax("'aa'", "", "'aa'", 1) was reached
+    msg            [string "syntax error"]:1: syntax error near 'error'
+    expected       [string "'aa'"]:1: unexpected symbol near ''aa''
+
+The message for `load("'aa'")` came back stamped with the PREVIOUS chunk's name AND token. On the current
+tree (`load` of four bad chunks in a row, compared with the reference) every message is correct and
+identical to PUC:
+
+    1: [string "syntax error"]:1: syntax error near 'error'
+    2: [string "'aa'"]:1: unexpected symbol near ''aa''
+    3: [string "1.000"]:1: unexpected symbol near '1.000'
+    4: [string "while << do end"]:1: unexpected symbol near '<<'
+
+So the codegen change corrupts the pending error TEXT (a stale chunkname and token survive into the next
+`load`), which is why the symptom looked like a syntax-message problem rather than a codegen one. That is
+the thing to fix before db.lua's temporary indices: the error buffer must be reset per `load`/parse, and the
+bytecode compiler's `bc_err` path must not scribble on the parser's message.
+
+Reverted; suite 25/25 both executors, tree clean.
+
