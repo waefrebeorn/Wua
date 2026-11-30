@@ -502,3 +502,22 @@ Suite 25/25 on BOTH executors. External corpus now, all outputs identical to PUC
     binarytrees 12      1.65 s   (PUC 0.34)    still refused at node 7
     nbody 10000         0.13 s   (PUC 0.02)
 
+## binarytrees' refusal: a trailing METHOD call, not a plain call
+
+Narrowed by editing the benchmark itself: replacing its `io.popen(...)` line with any simpler form makes
+the chunk compile (b1/b2/b3 all `compile=1`). The exact refusal trigger is
+
+    handles[i+1] = io.popen(("%s %s %d %d %d %d %d"):format(arg[-1], arg[0], N, children, depth, cs, ce))
+
+i.e. a call whose last argument is a METHOD call that itself expands. `compile_args` handles a trailing
+N_CALL but bails on N_METHOD (`f(s:format(...))`).
+
+Attempted: `compile_args_at()` with an explicit argument base plus a method-call branch (receiver in
+`ar`, GETFIELDK for the method, MOVE `ar+1` for self, args from `ar+2`). Builds, keeps the multi-value
+probes correct, but binarytrees then dies with 0xC0000005 -- so the receiver/method register discipline in
+that path is wrong somewhere. Reverted; suite 25/25 both executors.
+
+For whoever retries: compare against the working N_METHOD code in `expr()` (which compiles a method call
+into `base`/`base+1` and then sets `nextreg = base + 2`); the difference is that the expanding variant must
+let the LAST argument's own call occupy the registers above `base+2` and publish its count.
+
