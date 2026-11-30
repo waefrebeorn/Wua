@@ -6959,3 +6959,44 @@ A Lua call is now within 6x of the reference instead of 128x. Suite 25/25 on bot
 
 Remaining in that benchmark: `load()` at 1.8 us (reference 0.6) -- parsing/compiling, not execution.
 
+## 365: speed audit across the library -- what is at parity and what is structurally off
+
+38 micro-benchmarks, each 20k iterations (or 2k-5k where the operation is heavy), `WUA_VM=1` against the
+reference. Ratio = ours/reference in us per operation:
+
+    AT PARITY (1.0-2.5x)
+      string.format 0.70 vs 0.60   string.gsub 0.5 vs 0.5      math.sqrt 0.05 vs 0.05
+      gc alloc string 0.2 vs 0.2   error.catch 1.5 vs 1.5      table.sort (no cmp) 1.4x
+      string.sub 2.0x   string.rep 2.0x   string.find(pattern) 2.0x   pairs 2.0x
+      os.date 2.0x   closure.create 2.0x   load.small 2.0x   tonumber/tostring 2.3x
+      setmetatable 3.0x   metatable.__call 3.0x   gc alloc table 3.0x
+
+    STILL OFF, with the measured cause
+      table.insert(pos=1), 2000    42 us vs 4.5 us   8.4x   no array part: every shifted
+      table.remove(1), 2000        42 us vs 5.0 us   8.4x   element is a hash lookup, PUC memmoves
+      string.byte(1,10)            0.40 vs 0.05      8.0x   builds a multi-value per call
+      coroutine.wrap               5.40 vs 0.80      6.8x   Win32 SwitchToFiber + state save
+      coroutine.resume             4.20 vs 0.80      5.3x   same
+      table.sort(comparator)       300 vs 50 us      6.0x   a C->Lua call per comparison
+      load+run                     6.00 vs 1.00      6.0x   parse (AST) + second pass to bytecode
+      pcall.ok                     0.25 vs 0.05      5.0x   setjmp per call
+      string.match(pattern)        4.0x
+
+The three structural items, in order of payoff:
+
+  1. TABLES HAVE NO ARRAY PART. `wb_lv_table` is a pure open-addressed hash, so `t[i]` for a sequence
+     is a hash probe, `table.insert(t, 1, v)` is n probes to shift, and `#t` is cached-but-validated.
+     PUC keeps a value array beside the hash, which makes all of these memmove/O(1). This is the single
+     change that would close insert/remove (8.4x), the remaining table.index gap and most of the sort
+     delta, and it is a real refactor: every place that walks `t->e` (pairs, next, GC mark, weak tables,
+     sort, concat, tlen) must also walk the array.
+  2. C->LUA CALLS STILL MARSHAL. A VM-to-VM call from bytecode is 0.065 us (near the reference's
+     0.010), but a call made from C -- the sort comparator, pcall's body, a metamethod -- costs ~0.5 us
+     because it goes through wb_lv_call_value's frame setup and result vector.
+  3. THE COMPILER IS TWO PASSES. `load()` parses to an AST (1.8 us) and the first execution compiles
+     that AST to bytecode (~3.4 us for a 5-line chunk); PUC is single-pass (0.6 us total). constructs.lua
+     compiles 204000 chunks, which is why it still takes 12 s against the reference's 1 s.
+
+Fixed this pass (items 363-364): the intern table now grows like PUC's (300x on large tables) and the
+diagnostic getenv()s are cached (20x on every call and every instruction). Suite 25/25 on both executors.
+
