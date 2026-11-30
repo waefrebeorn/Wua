@@ -4075,3 +4075,32 @@ name table.
 No code shipped this step beyond the probe; the recorded state is 6fd38ed (AST 18/18,
 closure.lua :193 passing, fails at :266).
 
+## 242: CORRECTION to 241 -- not a dangling string; it is my box change, and the name is
+##           debug.getinfo's call-site name
+
+241 claimed unrooted interned names. That is WRONG and is retracted here: short strings live
+in `L->buckets` inside the arena and are never swept (`nbuckets` appears only in
+wb_lv_host.c's init), so a short identifier cannot dangle. Only long strings have a sweep.
+
+The A/B that settles it:
+
+    wua_cur.exe   (pre-change, commit 6fd38ed^)  locals.lua WUA_VM=1 -> rc 0
+    wua_cell20.exe (positional upvalues)         locals.lua WUA_VM=1 -> rc 1 at :576
+
+So the regression is mine, not pre-existing and not GC timing.
+
+What actually differs: the failing check is
+
+    local function hook (event) trace[#trace+1] = event .. " " .. debug.getinfo(2).name end
+    ...
+    checktable(trace, {"return sethook", "return close", "x", "return close", "return foo"})
+
+Expected `close` (the __close metamethod's call-site name, what="metamethod"); we produce
+`stderr`, a name that appears nowhere in locals.lua. So `debug.getinfo(2).name` is reading a
+name from the wrong place -- most plausibly the frame's recorded call-site name was
+overwritten, or the lookup indexes a name table whose layout my declaration-id bookkeeping
+shifted (`note_decl` now also runs for parameters, which is a new write into `env->decls`).
+
+Next step is narrow: read the `debug.getinfo` name path (`pending_name` / frame name) and
+check whether it depends on `env->decls`/name indices that parameter note_decl shifted.
+
