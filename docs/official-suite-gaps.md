@@ -4674,3 +4674,22 @@ the marker has to be textual: insert an index argument in the source itself).
 
 State: AST 20/20, WUA_VM=1 19/20 (pm the only failure).
 
+## 267: pm.lua's failing assert IS :98, and it is STATE-dependent
+
+Textual markers work where `debug.getinfo` does not: inserting `io.stderr:write("L<line>")`
+before every single-line assert showed the run reaching the marker for line 98 and then failing
+(the reported error line is that of the SHIFTED file, which is why the earlier wrapper pointed
+nowhere useful).
+
+pm.lua:98 is `assert(f('á', PU'á?') == 'á')` with the file's own `f` (find + sub) and `PU`
+(reapply `?` per UTF-8 byte, then `.` -> utf8.charpattern). Copied verbatim into a fresh script
+-- f, PU, and the assertion -- AST and VM agree exactly (`1 2`, `"á"`, `true`). So the
+divergence needs state the file builds earlier: something before line 98 leaves the VM's copy of
+a value or a local in a state the AST does not.
+
+Next step is therefore a delta-search over the file: run pm.lua truncated at increasing
+prefixes (with a closing `end`-free tail that still parses) until the divergence appears, then
+bisect the last block. That is mechanical and cheap; it just needs the prefix harness.
+
+State: AST 20/20, `WUA_VM=1` 19/20 (pm only). Tree at 1af0557 + this note.
+
