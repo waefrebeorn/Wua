@@ -2998,3 +2998,29 @@ file streams that stay open and scopes that stay allocated -- reclamation, not a
 
 Tree reverted to the last good state (gc.lua stops at :463, as before), with this record.
 
+## 203: big.lua was never failing -- lua.c runs the main chunk in a coroutine
+
+big.lua ends with a top-level `coroutine.yield'b'` (line 56). Our runner executes the
+chunk as the main thread, so it failed with "attempt to yield from outside a coroutine";
+ref's lua.c runs the chunk inside a coroutine, so a yield there simply returns to the
+host. Measured under a wrapper that loads the file and resumes it in a coroutine:
+
+    ref: rc 0 "OK"      ours: rc 0 "OK"
+
+big.lua passes on both. The failure was the harness, not the engine.
+
+Running the WHOLE corpus that way (chunk inside a coroutine, as ref does) gives 25 of 40
+files passing on both engines. Several files fail on REF in that configuration too
+(files.lua, errors.lua, all.lua, main.lua, coroutine.lua) because they expect to be the
+main chunk or need `arg`/os.execute, so this wrapper is a useful cross-check, not a
+replacement for per-file runs.
+
+One real signal from it: locals.lua CRASHES (0xC00000FF) when the whole file runs inside
+a coroutine, at its "to-be-closed variables in coroutines" section. It does not crash when
+run normally, and the section passes in isolation, and 8 MB fiber stacks (up from 512 KB)
+changed nothing -- so it is state accumulated earlier in the file, not stack depth.
+Unresolved and worth chasing, because a crash is worse than a wrong answer.
+
+Also measured in passing: nested coroutines (a coroutine resuming another that yields),
+coroutine.wrap inside a coroutine, and yielding from a <close> handler all match ref.
+
