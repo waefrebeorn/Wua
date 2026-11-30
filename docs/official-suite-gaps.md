@@ -2611,3 +2611,30 @@ distinguish them. io.write also skipped a nil argument silently where PUC raises
 Both verified against lua54ref. files.lua moved from :35 to :220, its previous
 deepest point -- the GC missed-root case there is the next real bug in that file.
 
+## 187: two file methods that did not exist, and "attempt to use a closed file"
+
+The handle metatable had close/flush/read/seek/write. PUC has seven:
+
+    ref: close,flush,lines,read,seek,setvbuf,write
+    was: close,flush,read,seek,write
+
+f:lines() is NOT io.lines(path): it reads the handle's own stream and must leave the
+handle OPEN and usable afterwards (files.lua:35, :220 read the same handle again).
+It shares the stream through the "__std" marker, which iter_lines_call already
+treats as "never fclose, never clear the slot".
+
+setvbuf(mode [, size]) takes "no"/"full"/"line"; an invalid option raises
+`bad argument #2 to 'setvbuf' (invalid option 'x')`.
+
+Closed handles now say what PUC says instead of returning nil:
+
+    f:read("l") / f:write / f:seek / f:close / f:setvbuf on a closed handle
+        -> attempt to use a closed file
+
+including close() itself, which PUC also rejects. All verified against lua54ref.
+
+files.lua now fails at :138 -- `local f <close> = assert(io.open(file, "w"))` gets a
+handle that is ALREADY closed, in a file that opens ~600 handles first. The stricter
+closed-file check exposed it rather than introduced it: something closes a live
+handle, which is the same missed-root/lifecycle class as the old files.lua:220.
+

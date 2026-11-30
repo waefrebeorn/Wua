@@ -982,6 +982,12 @@ static FILE *get_file(wb_lv *L, wb_lv_value v, int argn) {
         return NULL;
     }
     wb_lv_value f = wb_lv_table_get(L, v.as.tab, wb_lv_str("f"));
+    /* a handle that has been closed keeps its slot, cleared: PUC says
+     * "attempt to use a closed file", not "file expected" */
+    if (f.t == WB_LV_NIL || (f.t == WB_LV_INT && f.as.i == 0)) {
+        wb_lv_error(L, "attempt to use a closed file");
+        return NULL;
+    }
     if (f.t != WB_LV_INT) {
         wb_lv_error(L, "bad argument #%d (file expected)", argn);
         return NULL;
@@ -1385,13 +1391,59 @@ static wb_lv_value f_tostring(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     return wb_lv_str(wb_lv_intern(L, buf, strlen(buf)));
 }
 
+/* f:lines() reads the handle's OWN stream. Unlike io.lines(path) it must not close
+ * the file at end of input -- PUC leaves the handle open and usable (files.lua:35,
+ * :220 read the same handle again after iterating). Sharing the stream with the
+ * handle is what the "__std" marker means to iter_lines_call: never fclose, never
+ * clear the handle's slot. */
+static wb_lv_value f_lines(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    (void)ud;
+    if (n < 1 || a[0].t != WB_LV_TABLE) {
+        arg_type_err(L, 1, "lines", "FILE*", a[0]);
+        return wb_lv_nil();
+    }
+    wb_lv_value fv = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("f"));
+    wb_lv_table *t = wb_lv_table_new(L, 0, 4);
+    wb_lv_table_set(L, t, wb_lv_str("f"), fv);
+    wb_lv_table_set(L, t, wb_lv_str("__std"), wb_lv_bool(1));   /* shared, never closed */
+    wb_lv_value it; it.t = WB_LV_TABLE; it.as.tab = t;
+    wb_lv_setmetatable(L, t, line_methods(L));
+    return it;
+}
+
+static wb_lv_value f_setvbuf(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    (void)ud;
+    /* PUC checks the handle BEFORE the option: a closed file reports
+     * "attempt to use a closed file" even with a bogus mode */
+    if (n >= 1 && a[0].t == WB_LV_TABLE) {
+        wb_lv_value fv = wb_lv_table_get(L, a[0].as.tab, wb_lv_str("f"));
+        if (!(fv.t == WB_LV_INT && fv.as.i)) {
+            wb_lv_error(L, "attempt to use a closed file");
+            return wb_lv_nil();
+        }
+    }
+    FILE *f = out_of(L, a, n);
+    const char *mode = (n >= 2 && a[1].t == WB_LV_STR) ? a[1].as.s : "no";
+    size_t sz = (n >= 3 && a[2].t == WB_LV_INT) ? (size_t)a[2].as.i : BUFSIZ;
+    int m;
+    if (!strcmp(mode, "no")) m = _IONBF;
+    else if (!strcmp(mode, "full")) m = _IOFBF;
+    else if (!strcmp(mode, "line")) m = _IOLBF;
+    else {
+        wb_lv_error(L, "bad argument #2 to 'setvbuf' (invalid option '%s')", mode);
+        return wb_lv_nil();
+    }
+    return setvbuf(f, NULL, m, sz) == 0 ? wb_lv_bool(1) : wb_lv_nil();
+}
+
 static wb_lv_table *file_methods(wb_lv *L) {
     wb_lv_value cur = wb_lv_get_global(L, "__wua_filemt");
     if (cur.t == WB_LV_TABLE && cur.as.tab->meta) return cur.as.tab->meta;
     wb_lv_table *mt = wb_lv_table_new(L, 0, 8);
-    wb_lv_table *idx = wb_lv_table_new(L, 0, 8);
+    wb_lv_table *idx = wb_lv_table_new(L, 0, 16);
     struct { const char *n; wb_lv_cfn f; } ms[] = {
         {"close", f_close}, {"flush", i_flush}, {"write", f_write}, {"read", f_read}, {"seek", f_seek},
+        {"lines", f_lines}, {"setvbuf", f_setvbuf},
         {NULL, NULL}};
     for (int i = 0; ms[i].n; i++) {
         wb_lv_value f; f.t = WB_LV_CFUNCTION; f.as.cf.f = ms[i].f; f.as.cf.ud = NULL;
