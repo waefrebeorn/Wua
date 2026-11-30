@@ -1185,6 +1185,7 @@ static ex *parse_stmt(parser *P) {
 
 static ex *parse_block_impl(parser *P, int until, int *matched) {
     int nconst0 = P->nconst;
+    int nsc0 = P->nsc;                 /* the scoped-name stack ends with the block */
     P->blk++; P->blkid++;
     if (P->nblkstk >= P->cblkstk) {
         int nc = P->cblkstk ? P->cblkstk * 2 : 16;
@@ -1215,6 +1216,12 @@ static ex *parse_block_impl(parser *P, int until, int *matched) {
     P->blk--;
     if (P->nblkstk > 0) P->nblkstk--;
     P->nconst = nconst0;          /* leaving a block ends its locals (shadowing) */
+    /* ...and so does the NAME-resolution stack. Leaving it populated made a later
+     * block's `C` resolve to an earlier block's CLOSED `local C`: measured with
+     * coroutine.lua, where `C = function () return C() end` in a dead else branch
+     * captured the weak-table block's closed `local C` and the whole chunk then
+     * executed the wrong statements (a bare "assertion failed!" around line 139). */
+    P->nsc = nsc0;
     return b;
 }
 

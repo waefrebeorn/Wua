@@ -5962,3 +5962,37 @@ jumps or block stack), the same class as the 8-name local declaration that used 
 the eighth. The next step is to make the parser's per-block and pending-jump arrays grow (or assert
 on overflow) instead of truncating, and re-run this matrix.
 
+## 324: minimal reproducer for the chunk corruption -- capturing ONE particular local
+
+Item 323 showed a prefix x slice interaction. Shrinking the slice to a single line and holding
+prefix 1..419 fixed pins it down:
+
+    if not T then print('NO T') else
+    D = function () return C end        -- FAILS: bare "assertion failed!" around line 139
+    end
+
+    D = function () return C() end      -- FAILS
+    C = function () return C end        -- FAILS
+    D = function () return C, x end     -- FAILS
+    C = 1                               -- ok
+    C = function () return 1 end        -- ok (no capture)
+    D = function () return x end        -- ok   (x is a top-level local too)
+    D = function () return main end     -- ok   (also a top-level local)
+    local CC = function () return CC() end   -- ok (captures a FRESH local)
+    local zz = 1; D = function () return zz end   -- ok
+
+So it is not "capture a local" and not "capture a closed local": capturing `C` specifically breaks the
+chunk, while capturing `x` or `main` (both live top-level locals of the same chunk) does not. `C` is
+the weak-table local from coroutine.lua:401 (`local C = {}` with `__mode = "kv"`, immediately
+followed by `C[1] = x` and a collectgarbage assertion). The failure happens at line ~139, long before
+either the local or the closure is reached, so the parse of the chunk is what is wrong.
+
+One fix was applied and is correct on its own semantics, though it does NOT solve this: the parser
+never popped its scoped-NAME stack when a block ended (`P->nsc`), only its `nconst` list, so a later
+block's name could resolve to an earlier block's local. `parse_block_impl` now restores `nsc`.
+Suite stays 23/23 with it; the reproducer still fails, so the corruption is elsewhere.
+
+Next: compare the parser's per-local bookkeeping (`scdecl` / `pdecl` / `declnode`, the cell-identity
+arrays) for the chunk WITH and WITHOUT that one closure, looking for an index that shifts when a
+capture is added.
+
