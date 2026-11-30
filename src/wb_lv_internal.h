@@ -516,3 +516,8 @@ size_t wb_lv_gc_count(wb_lv *L);
 size_t wb_lv_gc_pace_bytes(wb_lv *L);
 
 #endif /* WB_LV_INTERNAL_H */
+
+/* to-be-closed variables, shared with the bytecode VM (wb_lv_bc.c): push one value
+ * onto an env's close list, or run everything pending on it. */
+void wb_lv_close_push(wb_lv *L, env *e, wb_lv_value v);
+void wb_lv_close_run(wb_lv *L, env *e, int has_err, wb_lv_value errv);

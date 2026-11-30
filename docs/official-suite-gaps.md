@@ -5651,3 +5651,36 @@ cstack.lua fails on `WUA_VM=1` at `chain of 'coroutine.close'` while PASSING on 
 Correction to an earlier hypothesis in this file: the deep-calls section is NOT required to reproduce
 the second defect; a bare `pcall` overflow is enough.
 
+## 312: to-be-closed variables now work in the bytecode VM (OP_CLOSE implemented)
+
+Item 311 recorded that `local x <close>` was never registered on the VM path. It is now.
+
+* `BC_REGCLOSE A` (new opcode, appended so no existing encoding moves) pushes a register as
+  to-be-closed. The compiler emits it from `N_LOCAL`, reading the attribute array the parser already
+  stores on the node (`e->e3`, bit 2) -- the same array `wb_lv_eval.c:2218` reads, so the two paths
+  cannot disagree about which declaration is `<close>`.
+* The frame keeps the SLOTS (`tbc_slot[8]`), not the values: the values stay in R, which the
+  collector already scans for the frame through `L->nvmroot`, so nothing new needs rooting and a
+  `<close>` inside a loop cannot leak a handler per iteration.
+* `block()` tracks how many registrations its body made and emits `BC_CLOSE(save_reg)` at the end,
+  so the walk is per BLOCK, not per function.
+* `BC_CLOSE A` filters the frame's list to slots `>= A` and runs them newest-first; the frame exit
+  (`L_RETURN_DONE`, which the error path also falls into) drains the remainder with base 0. The
+  drain is skipped when the proto bails to the AST (`bc_unsupported`), because that path re-runs the
+  function and would otherwise close everything twice.
+* The calling, the "metamethod was removed" failure and the error threading are NOT re-implemented:
+  the VM builds a throwaway `env`, pushes the chosen values and calls `wb_lv_close_run` -- the same
+  loop the AST uses, exported for this purpose (formerly `env_run_close`). Duplicating that logic
+  would have been two implementations of `__close` error semantics.
+
+Measured: the reproduction from item 311 (`do local a <close> = ... end`) prints its handler on both
+paths; the post-overflow case (`pcall(f,5000)` then a close chain) matches too. Green set is now
+**23/23 on BOTH paths** -- `cstack.lua` passes under `WUA_VM=1` as well, which it never had, and
+`locals.lua` (the heaviest `<close>` file: "testing errors in __close", "to-be-closed variables in
+coroutines") passes on both.
+
+Limits, stated rather than hidden: eight concurrent to-be-closed variables per frame (a ninth sets
+`bc_unsupported`, so the function runs on the AST instead); `goto`/`break` jumping out of a block
+still does not emit `BC_CLOSE`, so those leave the variable to the function exit rather than closing
+it at the jump.
+

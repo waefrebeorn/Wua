@@ -42,6 +42,9 @@ typedef struct bcst {
     int brk[32];                       /* pending `break` jumps for the loop
                                         * being compiled                    */
     int nbrk;
+    int tbc_n;                         /* <close> registrations so far in this
+                                        * function: a block that added any must
+                                        * emit BC_CLOSE when it ends       */
     /* goto/label: forward gotos are patched when the label is emitted, backward
      * ones are a direct negative jump. */
     struct { const char *name; int at; } gjmp[64]; int ngjmp;
@@ -642,14 +645,28 @@ static void patch_here(bcst *s, int at) {
     s->p->code[at].bx = s->p->ncode - (at + 1);
 }
 
+/* `local x <close>`: the AST keeps the attribute array on the node (e->e3, the
+ * same one wb_lv_eval.c reads) and registers the value in its env; a VM frame has
+ * no env, so emit a registration and let the frame's slot list do it. */
+static void reg_close_at(bcst *s, ex *node, int i, int slot) {
+    int *attrs = (int *)(intptr_t)node->e3;
+    if (!attrs || !(attrs[i] & 2)) return;
+    s->tbc_n++;
+    emit(s, BC_REGCLOSE, slot, 0, 0, 0);
+}
+
 static void block(bcst *s, ex *b) {
     if (!b || !s->ok) return;
-    int save_nloc = s->nloc, save_reg = s->nextreg;
+    int save_nloc = s->nloc, save_reg = s->nextreg, save_tbc = s->tbc_n;
     if (b->t == N_BLOCK) {
         for (int i = 0; i < b->nlist; i++) stmt(s, b->list[i]);
     } else stmt(s, b);
     s->nloc = save_nloc;
     s->nextreg = save_reg;
+    /* the block's to-be-closed variables end with the block: close every slot at
+     * or above the register the block started at */
+    if (s->tbc_n > save_tbc) emit(s, BC_CLOSE, save_reg, 0, 0, 0);
+    s->tbc_n = save_tbc;
 }
 
 /* Compile `e` into consecutive registers base..base+nres-1, letting a call expand
@@ -700,7 +717,8 @@ static void stmt(bcst *s, ex *e) {
         if (nvals > e->nlist) { bc_err(s); return; }
         for (int i = 0; i < e->nlist; i++) {
             int slot = newreg(s);
-            if (i < nvals - 1) { expr(s, vals[i], slot); declare(s, e->names[i], slot); }
+            if (i < nvals - 1) { expr(s, vals[i], slot); declare(s, e->names[i], slot);
+                                 reg_close_at(s, e, i, slot); }
             else if (i == nvals - 1) {
                 /* the last initialiser expands into the remaining names */
                 int rest = e->nlist - i;
@@ -709,17 +727,21 @@ static void stmt(bcst *s, ex *e) {
                     for (int k = 1; k < rest; k++) newreg(s);   /* reserve */
                     expr_multi(s, vals[i], slot, rest);
                     declare(s, e->names[i], slot);
-                    for (int k = 1; k < rest; k++) declare(s, e->names[i + k], slot + k);
+                    reg_close_at(s, e, i, slot);
+                    for (int k = 1; k < rest; k++) { declare(s, e->names[i + k], slot + k);
+                                                     reg_close_at(s, e, i + k, slot + k); }
                     return;
                 }
                 expr(s, vals[i], slot);
                 declare(s, e->names[i], slot);
+                reg_close_at(s, e, i, slot);
             } else {
                 /* `local a` with NO initialiser: the name still has to be
                  * DECLARED, or every later use of it resolves as an upvalue or a
                  * global and the whole chunk is refused (sort.lua:23). */
                 emit(s, BC_LOADNIL, slot, 0, 0, 0);
                 declare(s, e->names[i], slot);
+                reg_close_at(s, e, i, slot);
             }
         }
         return;
@@ -1191,7 +1213,7 @@ static const char *bc_opname[] = { "NOP","LOADK","LOADINT","LOADNIL","LOADBOOL",
     "EQ","LT","LE","NE","GT","GE","JMP","JMPIF","JMPIFNOT","FORPREP","FORLOOP",
     "CALL","RETURN","CLOSE","SETTOP","NEWTABLE","GETFIELD","GETFIELDK",
     "SETFIELD","SETFIELDK","CLOSURE","NEWCELL","GETCELL","SETCELL","GETUPVAL",
-    "SETUPVAL","VARARG","VARARGS","CALLVAR","RETVAR","CALLALL","SETLIST" };
+    "SETUPVAL","VARARG","VARARGS","CALLVAR","RETVAR","CALLALL","SETLIST","REGCLOSE" };
 
 /* WUA_BCDUMP=1: disassemble every proto after compilation. The first thing worth
  * having when a compiled chunk misbehaves -- reading the register numbers beats
@@ -1237,8 +1259,35 @@ static void vm_unpack(wb_lv_value r, wb_lv_value *dst, int nres) {
     for (int i = 1; i < nres; i++) dst[i] = wb_lv_nil();
 }
 
+/* Run the __close handlers whose slot is >= base, newest registration first.
+ * The frame's list is filtered in place; the chosen values are pushed onto a
+ * throwaway env so the single close loop in wb_lv_eval.c does the calling (the
+ * metamethod lookup, the error threading and the "metamethod removed" failure
+ * are all semantics this VM must not re-implement). */
+static void vm_close_slots(wb_lv *L, wb_lv_value *R, int *slot, int *n, int base) {
+    if (*n <= 0) return;
+    env ce; memset(&ce, 0, sizeof ce);
+    int keep = 0, np = 0, picked[8];
+    for (int i = 0; i < *n; i++) {
+        if (slot[i] >= base) picked[np++] = slot[i];
+        else slot[keep++] = slot[i];
+    }
+    *n = keep;
+    for (int i = 0; i < np; i++) wb_lv_close_push(L, &ce, R[picked[i]]);
+    if (np)
+        wb_lv_close_run(L, &ce, L->has_err,
+                        L->has_err_obj ? L->err_obj
+                                       : wb_lv_str(wb_lv_intern(L, L->err, strlen(L->err))));
+}
+
 static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
     wb_lv_value R[256];
+    /* Lua 5.4 <close> for this frame: the SLOT of each pending variable, in
+     * registration order. Only slots are kept -- the values stay in R, which the
+     * collector already scans for this frame, so nothing new needs rooting.
+     * Eight concurrent to-be-closed variables are supported; a function that
+     * declares more bails to the AST path instead of guessing. */
+    int tbc_slot[8]; int ntbc = 0;
     int va_n = 0;                   /* live varargs: R[BC_VARBASE .. +va_n) */
     int last_n = 0;                 /* result count of the last CALLALL */
     int last_multi = 0;             /* last CALLALL kept its results as ONE MULTI */
@@ -1300,7 +1349,8 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
         &&L_NEWTABLE, &&L_GETFIELD, &&L_GETFIELDK, &&L_SETFIELD, &&L_SETFIELDK,
         &&L_CLOSURE, &&L_NEWCELL, &&L_GETCELL, &&L_SETCELL, &&L_GETUPVAL,
         &&L_SETUPVAL,
-        &&L_VARARG, &&L_VARARGS, &&L_CALLVAR, &&L_RETVAR, &&L_CALLALL, &&L_SETLIST
+        &&L_VARARG, &&L_VARARGS, &&L_CALLVAR, &&L_RETVAR, &&L_CALLALL, &&L_SETLIST,
+        &&L_REGCLOSE
     };
 #define NEXT() do { \
         if (pc < 0 || pc >= p->ncode) { \
@@ -1530,7 +1580,16 @@ L_RETURN: if (BC_A(I) == 255) {
         goto L_RETURN_DONE;
     }
     ret = R[BC_A(I)]; goto L_RETURN_DONE;
-L_CLOSE: NEXT();
+L_CLOSE:
+    /* end of a scope: run what this block left to close */
+    vm_close_slots(L, R, tbc_slot, &ntbc, BC_A(I));
+    if (L->has_err) goto L_ERR;
+    NEXT();
+L_REGCLOSE: {
+    if (ntbc >= 8) { L->bc_unsupported = 1; goto L_ERR; }   /* fall back to the AST */
+    tbc_slot[ntbc++] = BC_A(I);
+    NEXT();
+}
 L_SETTOP: NEXT();
 L_NEWTABLE: {
     wb_lv_table *nt = wb_lv_table_new(L, 0, 0);
@@ -1785,6 +1844,10 @@ L_ERR:
     if (L->bc_unsupported && getenv("WUA_BCDBG"))
         fprintf(stderr, "BC: BAIL at pc=%d/%d line=%d\n", pc, p->ncode, L->curline);
 L_RETURN_DONE:
+    /* leaving the function closes whatever is still pending (return, fall-off-end,
+     * or an error unwinding). Skipped when bailing to the AST: that path re-runs
+     * the whole function and would close everything a second time. */
+    if (!L->bc_unsupported) vm_close_slots(L, R, tbc_slot, &ntbc, 0);
     if (rootd >= 0 && L->nvmroots > rootd) L->nvmroots = rootd;   /* the frame is gone */
     return ret;
 #undef NEXT

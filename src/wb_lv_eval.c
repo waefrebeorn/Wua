@@ -363,7 +363,13 @@ static env *new_env(wb_lv *L, env *parent) { if (L->prof_on) L->prof.newenv++;
     env_push(L, e);                 /* track active scopes for the GC       */
     return e;
 }
-static void env_run_close(wb_lv *L, env *e, int has_err, wb_lv_value errv);   /* fwd */
+/* `<close>` is shared with the bytecode VM: a VM frame keeps slots instead of an
+ * env, so it builds a throwaway env and comes through these two. Everything below
+ * keeps calling them by their old names. */
+#define env_push_close wb_lv_close_push
+#define env_run_close  wb_lv_close_run
+void wb_lv_close_push(wb_lv *L, env *e, wb_lv_value v);
+void wb_lv_close_run(wb_lv *L, env *e, int has_err, wb_lv_value errv);   /* fwd */
 
 static void env_pop(wb_lv *L) {
     if (L->envtop > 0) {
@@ -1962,7 +1968,7 @@ static int closable(wb_lv *L, wb_lv_value v) {
     return wb_lv_table_get(L, m, wb_lv_str("__close")).t != WB_LV_NIL;
 }
 
-static void env_push_close(wb_lv *L, env *e, wb_lv_value v) {
+void wb_lv_close_push(wb_lv *L, env *e, wb_lv_value v) {
     if (v.t == WB_LV_NIL || (v.t == WB_LV_BOOL && !v.as.b)) return;
     if (e->nclose >= e->ccap) {
         int nc = e->ccap ? e->ccap * 2 : 4;
@@ -1974,7 +1980,7 @@ static void env_push_close(wb_lv *L, env *e, wb_lv_value v) {
     L->nclose_active++;
 }
 
-static void env_run_close(wb_lv *L, env *e, int has_err, wb_lv_value errv) {
+void wb_lv_close_run(wb_lv *L, env *e, int has_err, wb_lv_value errv) {
     /* A close-unwind is not an error: the handler is told nil, not the marker
      * that is unwinding the fiber (coroutine.lua:191 asserts err == nil). Done
      * here, not in the caller: the handler is reached through more than one

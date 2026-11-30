@@ -70,6 +70,7 @@ typedef enum {
     BC_RETVAR,     /* like RETURN, with the frame's varargs appended */
     BC_CALLALL,    /* A..: call R[A], keep ALL results at R[A..], count in last_n */
     BC_SETLIST,    /* R[A][Bx..] = R[B..B+last_n-1]  (constructor's expanding tail) */
+    BC_REGCLOSE,   /* push R[A] as a to-be-closed variable of this frame */
     BC__COUNT
 } wb_lv_op;
 
