@@ -551,6 +551,17 @@ const char *wb_lv_varinfo(wb_lv *L, int which) {
     return o;
 }
 
+/* A stack overflow raised while a message handler is already running is a
+ * SECOND overflow: PUC throws ERRERR and reports the bare fixed message
+ * (errors.lua:553 checkerr("error handling", loop) inside an xpcall handler). */
+void wb_lv_raise_stacker(wb_lv *L) {
+    if (L->in_errhandler) {
+        wb_lv_error_value(L, wb_lv_str(wb_lv_intern(L, "error in error handling", 23)));
+        return;
+    }
+    wb_lv_error(L, "stack overflow");
+}
+
 /* `~x` for both evaluators: one definition, so the AST and the VM cannot drift. */
 wb_lv_value wb_lv_unary_bnot(wb_lv *L, wb_lv_value v) {
     if (v.t == WB_LV_INT) return wb_lv_integer(~v.as.i);
@@ -1025,7 +1036,7 @@ static wb_lv_value eval(wb_lv *L, ex *e, env *en) {
     if (L->eval_depth >= WB_LV_MAX_EVAL_DEPTH) {
         /* PUC reports a blown C stack simply as "stack overflow"; the parser
          * keeps "too many syntax levels" for genuinely nested source. */
-        wb_lv_error(L, "stack overflow");
+        wb_lv_raise_stacker(L);
         return wb_lv_nil();
     }
     int save = L->curline;
@@ -1722,7 +1733,7 @@ int wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int narg
 
 static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs) { if (L->prof_on) L->prof.call++;
     if (L->depth >= WB_LV_MAX_CALL) {
-        wb_lv_error(L, "stack overflow");
+        wb_lv_raise_stacker(L);
         return 0;
     }
     L->depth++;

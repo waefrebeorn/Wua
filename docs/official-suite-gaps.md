@@ -5262,3 +5262,20 @@ the FORMAT matches; the count differs because our stack limit is 190 frames agai
 errors.lua gets past :528 to :557.
 Suite: AST 21/21, `WUA_VM=1` 21/21.
 
+## 295: a second stack overflow while handling one is "error in error handling"
+
+errors.lua:551-557 runs `xpcall(loop, handler)` where the handler itself calls `pcall(loop)`. The
+reference reports the INNER failure as the bare fixed message `error in error handling` (a second
+overflow while a message handler runs is ERRERR); Wua said `stack overflow`, so the handler's own
+`checkerr` failed and the handler died, losing the `15` it was supposed to return.
+
+`wb_lv_raise_stacker` now centralises the three overflow raise sites and picks the message from
+`L->in_errhandler` (incremented around xpcall's handler call, decremented after), raising the ERRERR
+text with `wb_lv_error_value` so it carries no position prefix -- the reference prints it bare.
+Measured: the handler probe now prints `H ...:1: stack overflow / pcall-in-handler false / error in
+error handling / sin 0.0 / false 15`, identical to the reference, where before the inner pcall
+reported `...:1: stack overflow`.
+
+errors.lua gets past :557.
+Suite: AST 21/21, `WUA_VM=1` 21/21.
+

@@ -176,6 +176,7 @@ struct wb_lv {
      * ("number has no integer representation (field 'huge')") */
     ex *cur_left, *cur_right; void *cur_env; int err_which;   /* env* */
     unsigned long long rnd[4];       /* math.random: xoshiro256** state */
+    int in_errhandler;   /* a message handler is running: a nested stack overflow is ERRERR */
     int depth;                       /* Lua call nesting (recursion guard)   */
     int eval_depth;
     pool *pool;
@@ -359,6 +360,7 @@ typedef struct {
 } parser;
 
 void wb_lv_set_err(wb_lv *L, const char *fmt, ...);
+void wb_lv_raise_stacker(wb_lv *L);
 void wb_lv_error(wb_lv *L, const char *fmt, ...);
 const char *wb_lv_varinfo(wb_lv *L, int which);
 void wb_lv_format_err(char *out, size_t cap, const char *chunk, int line, const char *msg);   /* raises: longjmps or sets */

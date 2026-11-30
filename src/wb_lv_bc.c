@@ -1798,7 +1798,7 @@ L_RETURN_DONE:
  */
 wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
     if (L->depth >= WB_LV_MAX_CALL) {
-        wb_lv_error(L, "stack overflow");
+        wb_lv_raise_stacker(L);
         return wb_lv_nil();
     }
     L->depth++;

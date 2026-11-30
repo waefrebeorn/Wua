@@ -676,6 +676,7 @@ static wb_lv_value cfn_xpcall(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     L->depth = sd; L->eval_depth = sed;
     wb_lv_value *hout = NULL;
     jmp_buf *jb2 = wb_lv_push_catch(L);
+    L->in_errhandler++;
     if (jb2 && setjmp(*jb2) == 0) {
         wb_lv_call_value(L, args[1], &msgv, 1, &hout);
         wb_lv_pop_catch(L);
@@ -683,6 +684,7 @@ static wb_lv_value cfn_xpcall(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         if (jb2) wb_lv_pop_catch(L);
         hout = NULL;
     }
+    L->in_errhandler--;
     if (L->has_err || !hout) {          /* the handler itself failed */
         /* PUC reports a fixed message, not the handler's own error
          * (cstack.lua:27 xpcall(loop, loop) must yield "error in error
