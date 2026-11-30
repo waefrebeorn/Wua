@@ -2499,7 +2499,22 @@ static wb_lv_value d_getlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         return wb_lv_nil();
     }
     const char *nm = NULL; wb_lv_value v = wb_lv_nil();
-    if (!wb_lv_debug_local(L, frameno, (int)idx, &nm, &v, 0, wb_lv_nil())) return wb_lv_nil();
+    if (!wb_lv_debug_local(L, frameno, (int)idx, &nm, &v, 0, wb_lv_nil())) {
+        /* ONE in-flight temporary past the declared locals: PUC exposes the caller's
+         * half-finished expression by stack index (db.lua:411 reads `(a+1)`), and
+         * answers nil beyond it. */
+        wb_lv_value *regs = (frameno >= 0 && frameno < 512) ? L->fregs[frameno] : NULL;
+        wb_lv_func *vfn = (frameno >= 0 && frameno < 512) ? L->frames[frameno] : NULL;
+        bc_proto *bp = (vfn && vfn->bc) ? vfn->bc : NULL;
+        if (!regs || !bp || idx < 1 || idx > 256) return wb_lv_nil();
+        int nslots = 0;
+        for (int i = 0; i < bp->nrname; i++) if (bp->rname && bp->rname[i]) nslots = i + 1;
+        if (idx != nslots + 1) return wb_lv_nil();
+        wb_lv_value out2[2];
+        out2[0] = wb_lv_str(wb_lv_intern(L, "(temporary)", 11));
+        out2[1] = regs[idx - 1];
+        return wb_lv_multi_value(L, out2, 2);
+    }
     wb_lv_value out[2];
     out[0] = wb_lv_str(wb_lv_intern(L, nm, strlen(nm)));
     out[1] = v;
@@ -2531,7 +2546,17 @@ static wb_lv_value d_setlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         return wb_lv_str(wb_lv_intern(L, "(vararg)", 8));
     }
     const char *nm = NULL;
-    if (!wb_lv_debug_local(L, frameno, (int)idx, &nm, NULL, 1, a[2])) return wb_lv_nil();
+    if (!wb_lv_debug_local(L, frameno, (int)idx, &nm, NULL, 1, a[2])) {
+        wb_lv_value *regs = (frameno >= 0 && frameno < 512) ? L->fregs[frameno] : NULL;
+        wb_lv_func *vfn = (frameno >= 0 && frameno < 512) ? L->frames[frameno] : NULL;
+        bc_proto *bp = (vfn && vfn->bc) ? vfn->bc : NULL;
+        if (!regs || !bp || idx < 1 || idx > 256) return wb_lv_nil();
+        int nslots = 0;
+        for (int i = 0; i < bp->nrname; i++) if (bp->rname && bp->rname[i]) nslots = i + 1;
+        if (idx != nslots + 1) return wb_lv_nil();
+        regs[idx - 1] = a[2];
+        return wb_lv_str(wb_lv_intern(L, "(temporary)", 11));
+    }
     return wb_lv_str(wb_lv_intern(L, nm, strlen(nm)));
 }
 static wb_lv_value d_sethook(wb_lv *L, wb_lv_value *a, int n, void *ud) {

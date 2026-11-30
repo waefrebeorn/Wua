@@ -7503,3 +7503,31 @@ Now shippable, and it is what db.lua needs (our temporary lands in the slot PUC'
 
 db.lua still stops at :411, which needs the frame's ACTIVE TOP (step 2) -- the numbering is right now.
 
+## 387: bytecode frames expose ONE in-flight temporary by stack index
+
+With PUC-matching register allocation in place (item 386), `debug.getlocal(level, i)` now reports a bytecode
+frame's in-flight temporary at the index PUC uses, and nil beyond it. Measured against the reference on the
+exact shape db.lua uses:
+
+    function g(a,b) return (a+1) + f() end        -- getlocal(2, i) from inside f
+    PUC:  1=a:0  2=b:0  3=(temporary):1  4=nil  5=nil  6=nil
+    ours: 1=a:0  2=b:0  3=(temporary):1  4=nil  5=nil  6=nil     (bytecode frame)
+
+Bound: the declared-local slots plus one. `debug.setlocal` writes the same slot, which is what db.lua:413
+needs to turn `(a+1)` into 10.
+
+Suite 25/25 both executors.
+
+## db.lua's chunk is refused by the compiler, so it runs on the AST
+
+db.lua still stops at :411 for a reason that has nothing to do with the debug library now:
+
+    BC: FIRST refusal node type 12 (line 382) nextreg=1 nloc=0 ncode=1 depth=1
+    BC: FIRST refusal node type 21 (line 381) nextreg=15 nloc=15 ncode=1206 depth=0
+    BC: compile=0
+
+node 12 is N_TABLE, refused inside a nested proto that has no locals of its own (nloc=0) at db.lua:382.
+Because the whole chunk is refused, db.lua runs on the AST evaluator, whose frames have no register window,
+so the temporary index has nothing to read. Compiling db.lua is therefore the prerequisite for it to pass
+under either executor -- worth chasing on its own, since a table constructor at nloc=0 is a small shape.
+
