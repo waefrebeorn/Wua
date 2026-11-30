@@ -6820,3 +6820,28 @@ a collection one: after erasing everything ours reads 1547.000 KB against a base
 arena/table estimate, 25x the reference's allocator figure, and the 4 KB delta is the granularity of that
 estimate -- matching `m + 1` needs finer accounting, not a different collector.
 
+## 360: constructs.lua is a SPEED gap, not a hang -- measured against the reference
+
+constructs.lua times out at 120 s on both executors while the reference finishes in 1.0 s. It is not
+looping: a line trace shows steady progress through `createcases` (lines 363-376), which builds
+|cases[1..4]| = 5 + 100 + 4000 + 200000 entries, each entry three string concatenations plus a table and
+two function calls, and then compiles and runs 204000 small chunks in the loop at 388-397.
+
+Microbenchmarks on the same builds (AST / `WUA_VM=1` / reference):
+
+    load() + call, 2000 chunks        12.5 us   / 10.5 us /  2.0 us
+    integer arithmetic, 200k iters     0.192 s  /  0.004 s / <0.001 s
+    "x"..i plus table store, 50k       1.494 s  /  0.709 s /  0.010 s
+    t[#t+1] = i, 80k                  (linear: 0.128 s at 80k, so the length operator is not the problem;
+                                       the reference does 80k in 0.001 s)
+
+So the interpreter is 6x slower at compiling a small chunk and 50-150x slower at string/table work; the
+bytecode VM is the lever it was built to be (arith 48x faster than the AST path, concat 2x) but it is
+still an order of magnitude off the reference. This is the SPEED half of the standing goal, and it is a
+long-running project rather than a defect: nothing here is wrong, it is slow.
+
+The remaining corpus work is therefore three items of different kinds:
+  * db.lua -- code-generation line attribution (semantics);
+  * constructs.lua -- this performance gap;
+  * gc.lua / gc_dbg.lua / gc_dbg2.lua -- the `count() <= m + 1` sub-KB accounting assert.
+
