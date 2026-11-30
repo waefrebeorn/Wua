@@ -1638,29 +1638,45 @@ static wb_lv_value cfn_pack(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)u
 static wb_lv_value cfn_unpack(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "unpack", 1); return s_unpack(L, a, n); }
 static wb_lv_value cfn_packsize(wb_lv *L, wb_lv_value *a, int n, void *ud) { (void)ud; check_str_arg(L, a, n, "packsize", 1); return s_packsize(L, a, n); }
 
-/* string.dump returns a marker blob, not bytecode: Wua has no compiler to
- * bytecode and no loader for it. A chunk loaded from it carries no line
- * information (activelines is empty), which is all db.lua inspects. */
+/* string.dump: a PUC-compatible HEADER around a Wua-private body.
+ *
+ * Wua has no bytecode of its own to serialise, so the body is the closure itself
+ * (plus a checksum). The header is what Lua 5.4's own tests inspect byte by byte:
+ * calls.lua builds `header` from string.pack("c4BBc6BBB", ...) and also unpacks the
+ * LUAC_INT / LUAC_NUM sentinels right after it. Getting those bytes right is what
+ * makes `string.sub(c, 1, #header) == header` and the corruption tests meaningful;
+ * everything after the sentinels is our own (documented) format.
+ */
+static const unsigned char wb_dump_hdr[15] = {
+   0x1b, 'L', 'u', 'a', 0x54, 0x00, 0x19, 0x93, '\r', '\n', 0x1a, '\n', 4, 8, 8
+};
+static const unsigned char wb_dump_body_magic[5] = { 'W', 'u', 'a', 'D', '1' };
+
 static wb_lv_value cfn_dump(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)n; (void)ud;
+    (void)n; (void)ud;
     if (n < 1 || a[0].t != WB_LV_FUNCTION) {
         wb_lv_error(L, "bad argument #1 to 'dump' (function expected)");
         return wb_lv_nil();
     }
-    /* The "bytecode" is the live closure: the blob is a magic tag plus the
-     * function pointer, and load() hands back a copy of that function. It is
-     * not portable across processes (there is no bytecode), but it round-trips
-     * within one, which is what the standard tests exercise. */
-    char buf[16];
-    /* strip=true removes debug info in PUC: the reloaded function has no source
-     * name and no lines, so errors read "?:-1:" and name no variables. We keep
-     * the magic but mark the blob. */
     int strip = (n >= 2 && wb_lv_truthy(a[1]));
-    memcpy(buf, strip ? "\x1bWuaDumS" : "\x1bWuaDump", 8);
     wb_lv_func *fp = a[0].as.fn;
-    memcpy(buf + 8, &fp, sizeof fp);
+    unsigned char buf[15 + 8 + 8 + 5 + 1 + 4 + 8 + 4];
+    size_t o = 0;
+    memcpy(buf + o, wb_dump_hdr, 15); o += 15;
+    int64_t li = 0x5678;
+    memcpy(buf + o, &li, 8); o += 8;                  /* LUAC_INT sentinel */
+    double ln = 370.5;
+    memcpy(buf + o, &ln, 8); o += 8;                  /* LUAC_NUM sentinel */
+    memcpy(buf + o, wb_dump_body_magic, 5); o += 5;
+    buf[o++] = (unsigned char)(strip ? 'S' : 'P');
+    uint32_t plen = 8;
+    memcpy(buf + o, &plen, 4); o += 4;
+    memcpy(buf + o, &fp, 8); o += 8;
+    uint32_t sum = 0;
+    for (size_t k = 0; k < 18; k++) sum = sum * 31u + (unsigned char)buf[31 + k];
+    memcpy(buf + o, &sum, 4); o += 4;
     wb_lv_value r; r.t = WB_LV_STR;
-    r.as.s = wb_lv_intern(L, buf, sizeof buf); r.slen = sizeof buf;
+    r.as.s = wb_lv_intern(L, (const char *)buf, o); r.slen = o;
     return r;
 }
 

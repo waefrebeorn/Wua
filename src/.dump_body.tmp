@@ -1,0 +1,46 @@
+        if (srclen == 16 && (!memcmp(src, "\x1bWuaDump", 8) || !memcmp(src, "\x1bWuaDumS", 8))) {
+            if (mode && !strchr(mode, 'b'))
+                return load_syntax_error(L, "attempt to load a binary chunk (mode is 't')");
+            /* a dump of a Lua function made by THIS process: hand back a copy
+             * of the closure (no line info, like PUC's stripped dump) */
+            wb_lv_func *orig = NULL;
+            memcpy(&orig, src + 8, sizeof orig);
+            if (orig) {
+                wb_lv_func *cp = WB_LV_ALLOC(wb_lv_func, L);
+                if (!cp) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
+                *cp = *orig;
+                /* Upvalues start NIL in a reloaded dump, as with PUC bytecode:
+                 * sharing the original closure's scope made a dumped function
+                 * still read a = 20 where calls.lua:403 expects nil. */
+                cp->defining = NULL;
+                /* Fresh NIL cells for every upvalue: the copy otherwise kept the
+                 * ORIGINAL closure's boxes, so a reloaded dump still read the
+                 * captured values (calls.lua:399 asserts x() == nil). */
+                if (cp->nup > 0) {
+                    int nu = cp->nup;
+                    cp->upbox = (wb_lv_value **)WB_LV_ALLOCN(wb_lv_value *, (size_t)nu, L);
+                    cp->upboxenv = (env **)WB_LV_ALLOCN(env *, (size_t)nu, L);
+                    cp->upboxidx = (int *)WB_LV_ALLOCN(int, (size_t)nu, L);
+                    cp->nupbox = cp->upbox ? nu : 0;
+                    for (int ui = 0; cp->upbox && ui < nu; ui++) {
+                        wb_lv_value *bx = (wb_lv_value *)WB_LV_ALLOCN(wb_lv_value, 1, L);
+                        if (!bx) { cp->nupbox = ui; break; }
+                        *bx = wb_lv_nil();
+                        if (cp->upname && cp->upname[ui] && !strcmp(cp->upname[ui], "_ENV")) {
+                            bx->t = WB_LV_TABLE; bx->as.tab = L->globals;
+                        }
+                        cp->upbox[ui] = bx;
+                        if (cp->upboxenv) cp->upboxenv[ui] = NULL;
+                        if (cp->upboxidx) cp->upboxidx[ui] = ui;
+                    }
+                }
+        if (!memcmp(src, "\x1bWuaDumS", 8)) {     /* dumped with strip=true */
+            cp->strip = 1; cp->src = NULL; cp->defline = 0; cp->endline = 0;
+        }
+                cp->defline = -1; cp->endline = -1;
+                cp->activelines = NULL; cp->nactivelines = 0;
+                cp->src = NULL;
+                wb_lv_value rv; rv.t = WB_LV_FUNCTION; rv.as.fn = cp;
+                return rv;
+            }
+        }

@@ -1246,6 +1246,75 @@ static wb_lv_value load_syntax_error(wb_lv *L, const char *err) {
     return wb_lv_multi_value(L, all, 2);
 }
 
+/* ---- string.dump: validate a blob and hand back the closure it names ----
+ *
+ * Format (see cfn_dump in wb_lv_string.c): 15-byte Lua 5.4 header, the LUAC_INT and
+ * LUAC_NUM sentinels (16 bytes), then "WuaD1", a strip flag byte, the payload length,
+ * the closure pointer and a checksum. There is no bytecode: Wua serialises the closure
+ * itself, which round-trips inside one process -- enough for the standard tests, which
+ * dump, reload, call, corrupt the header and truncate the blob.
+ */
+static const unsigned char wb_dump_hdr15[15] = {
+    0x1b, 'L', 'u', 'a', 0x54, 0x00, 0x19, 0x93, '\r', '\n', 0x1a, '\n', 4, 8, 8
+};
+
+/* 0 on success; otherwise *err names the reason (PUC's "truncated" wording is
+ * expected by calls.lua). */
+static int dump_parse(const char *src, size_t len, wb_lv_func **out, int *strip, const char **err) {
+    const size_t total = 15 + 8 + 8 + 5 + 1 + 4 + 8 + 4;
+    if (len < total) { *err = "truncated binary chunk"; return -1; }
+    if (memcmp(src, wb_dump_hdr15, 15) != 0) { *err = "bad binary chunk header"; return -1; }
+    int64_t li = 0; double ln = 0;
+    memcpy(&li, src + 15, 8); memcpy(&ln, src + 23, 8);
+    if (li != 0x5678 || ln != 370.5) { *err = "bad binary chunk header"; return -1; }
+    if (memcmp(src + 31, "WuaD1", 5) != 0) { *err = "corrupted binary chunk"; return -1; }
+    *strip = (src[36] == 'S');
+    uint32_t plen = 0, sum = 0;
+    memcpy(&plen, src + 37, 4);
+    if (plen != 8) { *err = "truncated binary chunk"; return -1; }
+    memcpy(out, src + 41, 8);
+    memcpy(&sum, src + 49, 4);
+    uint32_t chk = 0;
+    for (size_t k = 0; k < 18; k++) chk = chk * 31u + (unsigned char)src[31 + k];
+    if (chk != sum) { *err = "corrupted binary chunk"; return -1; }
+    if (!*out) { *err = "corrupted binary chunk"; return -1; }
+    return 0;
+}
+
+/* A reloaded dump is a copy of the closure with FRESH NIL upvalues (except _ENV),
+ * no defining node and no line information -- matching what PUC's bytecode loader
+ * gives the standard tests (`x() == nil` after a dump). */
+static wb_lv_value dump_reload(wb_lv *L, wb_lv_func *orig, int strip) {
+    wb_lv_func *cp = WB_LV_ALLOC(wb_lv_func, L);
+    if (!cp) { wb_lv_error(L, "out of memory"); return wb_lv_nil(); }
+    *cp = *orig;
+    cp->defining = NULL;
+    if (cp->nup > 0) {
+        int nu = cp->nup;
+        cp->upbox = (wb_lv_value **)WB_LV_ALLOCN(wb_lv_value *, (size_t)nu, L);
+        cp->upboxenv = (env **)WB_LV_ALLOCN(env *, (size_t)nu, L);
+        cp->upboxidx = (int *)WB_LV_ALLOCN(int, (size_t)nu, L);
+        cp->nupbox = cp->upbox ? nu : 0;
+        for (int ui = 0; cp->upbox && ui < nu; ui++) {
+            wb_lv_value *bx = (wb_lv_value *)WB_LV_ALLOCN(wb_lv_value, 1, L);
+            if (!bx) { cp->nupbox = ui; break; }
+            *bx = wb_lv_nil();
+            if (cp->upname && cp->upname[ui] && !strcmp(cp->upname[ui], "_ENV")) {
+                bx->t = WB_LV_TABLE; bx->as.tab = L->globals;
+            }
+            cp->upbox[ui] = bx;
+            if (cp->upboxenv) cp->upboxenv[ui] = NULL;
+            if (cp->upboxidx) cp->upboxidx[ui] = ui;
+        }
+    }
+    if (strip) { cp->strip = 1; }
+    cp->defline = -1; cp->endline = -1;
+    cp->activelines = NULL; cp->nactivelines = 0;
+    cp->src = NULL;
+    wb_lv_value rv; rv.t = WB_LV_FUNCTION; rv.as.fn = cp;
+    return rv;
+}
+
 static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     if (n < 1) return wb_lv_nil();
@@ -1256,6 +1325,15 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     int binary = 0;   /* a string.dump() blob: loaded without line info */
     if (args[0].t == WB_LV_STR) {
         src = args[0].as.s; srclen = args[0].slen;
+        if (srclen >= 4 && !memcmp(src, "\x1bLua", 4)) {
+            if (mode && !strchr(mode, 'b'))
+                return load_syntax_error(L, "attempt to load a binary chunk (mode is 't')");
+            wb_lv_func *orig = NULL; int stripd = 0;
+            const char *derr = NULL;
+            if (dump_parse(src, srclen, &orig, &stripd, &derr) != 0)
+                return load_syntax_error(L, derr ? derr : "bad binary chunk");
+            return dump_reload(L, orig, stripd);
+        }
         if (srclen == 16 && (!memcmp(src, "\x1bWuaDump", 8) || !memcmp(src, "\x1bWuaDumS", 8))) {
             if (mode && !strchr(mode, 'b'))
                 return load_syntax_error(L, "attempt to load a binary chunk (mode is 't')");
@@ -1312,7 +1390,10 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         } else if (srclen > 0 && (unsigned char)src[0] == 0x1b) {
             /* any other binary chunk: PUC refuses it unless the mode allows
              * bytecode, and Wua has no bytecode at all (literals.lua:125
-             * feeds load() a chunk starting with ESC) */
+             * feeds load() a chunk starting with ESC). A chunk too short to hold
+             * even a signature is TRUNCATED, not a wrong-format chunk: calls.lua
+             * truncates a dump to every length and wants "truncated" in the message. */
+            if (srclen < 15) return load_syntax_error(L, "truncated precompiled chunk");
             return load_syntax_error(L, "attempt to load a binary chunk");
         }
     }
@@ -1377,8 +1458,17 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         srclen = len;
         if (mode && !strchr(mode, 't')) {
             /* a reader may also be feeding a dump: only refuse when it is text */
-            int isdump = (srclen == 16 && (!memcmp(src, "\x1bWuaDump", 8) || !memcmp(src, "\x1bWuaDumS", 8)));
+            int isdump = (srclen == 16 && (!memcmp(src, "\x1bWuaDump", 8) || !memcmp(src, "\x1bWuaDumS", 8)))
+                         || (srclen >= 4 && !memcmp(src, "\x1bLua", 4));
             if (!isdump) return load_syntax_error(L, "attempt to load a text chunk (mode is 'b')");
+        }
+        if (srclen >= 4 && !memcmp(src, "\x1bLua", 4)) {
+            /* a READER feding a dump (calls.lua:340 read1() byte by byte) */
+            wb_lv_func *orig = NULL; int stripd = 0; const char *derr = NULL;
+            int prc = dump_parse(src, srclen, &orig, &stripd, &derr);
+            free(buf);
+            if (prc != 0) return load_syntax_error(L, derr ? derr : "bad binary chunk");
+            return dump_reload(L, orig, stripd);
         }
         if (srclen == 16 && (!memcmp(src, "\x1bWuaDump", 8) || !memcmp(src, "\x1bWuaDumS", 8))) {
             if (mode && !strchr(mode, 'b')) {

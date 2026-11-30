@@ -4801,3 +4801,26 @@ Measured: **AST 20/20 and `WUA_VM=1` 20/20** on `gengc strings locals math nextv
 events pm sort utf8 api vararg literals bitwise tpack tracegc code closure goto` -- the VM path
 has never been fully green before. pm.lua's failure had walked :98 -> :129 -> :141 -> :209 -> none.
 
+## 273: string.dump in Lua 5.4's own header format
+
+`string.dump` used to emit `"\x1bWuaDump"` + eight bytes of pointer. calls.lua builds Lua 5.4's
+header with `string.pack("c4BBc6BBB", ...)`, compares `string.sub(c, 1, #header)`, unpacks the
+LUAC_INT / LUAC_NUM sentinels at `#header + 1`, bumps every header byte and expects `load` to
+refuse, then truncates the blob to EVERY length and expects "truncated" in the message.
+
+The blob is now (53 bytes): the 15-byte Lua 5.4 prefix, the LUAC_INT sentinel 0x5678, the LUAC_NUM
+sentinel 370.5, then `WuaD1`, a strip flag, the payload length, the closure and a checksum over
+the private part. `load` validates prefix, sentinels, magic, length and checksum, and a blob too
+short to hold a header reports "truncated precompiled chunk" (was "attempt to load a binary
+chunk", which failed the truncation loop). A dump that arrives through a READER function is
+accepted too (calls.lua:340 feeds it one byte at a time).
+
+Measured on the probe: `#c == 53`, header equal, both sentinels equal, `load(c)() == 10`, 0 of 15
+single-byte header corruptions accepted, 0 bad truncation messages out of 52.
+
+calls.lua now gets further and stops at :309 -- a text chunk delivered through a reader that
+contains NULs and `\<newline>` continuations. `load(read1(x), "modname", "t", _G)` returns nil
+with NO error message, so the `assert` at :309 fails silently. Next: check what our parser does with
+a NUL-containing source whose `load` came from a reader (the same text loads fine when the reader
+is drained in one call).
+
