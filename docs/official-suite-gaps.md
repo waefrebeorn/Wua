@@ -5328,3 +5328,16 @@ depend on it (measured: rejecting '(' broke 9 of the 21 green files).
 All eight cases now match the reference byte for byte.
 Suite: AST 21/21, `WUA_VM=1` 21/21.
 
+## 298: parser limit messages must contain "too many"
+
+errors.lua:637-659 builds a 100-level chunk (must LOAD) and a 500-level one (must fail with a message
+matching "too many" or "overflow"). Our depth guard already stopped at 200 but said
+"expression nested too deeply"/"block nested too deeply", and a 500-name assignment list failed with
+`'=' expected near <eof>` -- neither matches.
+
+Both guards now say `chunk has too many syntax levels` (PUC's wording), and an assignment target list
+past 200 names raises `too many variables in assignment`. Measured: all six testrep shapes load at
+100 and fail at 500 with a matching message; the reference fails them as "C stack overflow", which
+also matches the test but is an artefact of its own recursion.
+Suite: AST 21/21, `WUA_VM=1` 21/21.
+

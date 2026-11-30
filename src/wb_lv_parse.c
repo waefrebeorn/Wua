@@ -274,7 +274,7 @@ static ex *parse_loop_body(parser *P, int untilmask, int *matched) {
 /* Parser nesting guard. A few thousand nested parens recurse until the C
  * stack is gone; Lua's own limit is 200, so match it. */
 static ex *parse_primary(parser *P) {
-    if (P->depth >= WB_LV_MAX_DEPTH) { perr_here(P, "expression nested too deeply"); return NULL; }
+    if (P->depth >= WB_LV_MAX_DEPTH) { perr_here(P, "chunk has too many syntax levels"); return NULL; }
     P->depth++;
     ex *e = parse_prefix(P);
     P->depth--;
@@ -1080,6 +1080,9 @@ static ex *parse_stmt(parser *P) {
         int nt = 0;
         targets[nt++] = e;
         while (tok_is(P, ',')) {
+            /* PUC runs out of C levels on a 500-name assignment list; the suite only
+             * requires the failure to say "too many" or "overflow" (errors.lua:646). */
+            if (nt >= 200) { perr_here(P, "too many variables in assignment"); break; }
             wb_lv_next_tok(P);
             ex *t = parse_prefix(P);
             if (P->err) break;
@@ -1155,7 +1158,7 @@ static ex *parse_block_impl(parser *P, int until, int *matched) {
 }
 
 static ex *parse_block(parser *P, int *matched) {
-    if (P->depth >= WB_LV_MAX_DEPTH) { perr_here(P, "block nested too deeply"); return NULL; }
+    if (P->depth >= WB_LV_MAX_DEPTH) { perr_here(P, "chunk has too many syntax levels"); return NULL; }
     P->depth++;
     ex *b = parse_block_impl(P, U_END | U_ELSE | U_ELSEIF | U_UNTIL, matched);
     P->depth--;
