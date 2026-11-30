@@ -90,6 +90,8 @@ static void declare(bcst *s, const char *nm, int slot) {
 }
 
 static int expr(bcst *s, ex *e, int dest);
+static int addkid(bcst *s, ex *fnnode);
+static void block(bcst *s, ex *b);
 
 static int const_int(int64_t v, int *out) { *out = (int)v; return (int64_t)*out == v; }
 
@@ -130,6 +132,12 @@ static int expr(bcst *s, ex *e, int dest) {
         return r;
     }
     case N_PAREN: return expr(s, e->e1, r);
+    case N_FUNC: {
+        int idx = addkid(s, e);
+        if (!s->ok) return r;
+        emit(s, BC_CLOSURE, r, 0, 0, idx);
+        return r;
+    }
     case N_INDEX: {
         int tobj = expr(s, e->e1, -1);
         int kk = (e->e2 && e->e2->t == N_STR)
@@ -233,6 +241,42 @@ static int expr(bcst *s, ex *e, int dest) {
 }
 
 static void stmt(bcst *s, ex *e);
+
+/* Add a nested proto. The child compiler starts with an EMPTY local scope, so a
+ * name that is a local of the enclosing function has a decl id but no slot here
+ * -- which is exactly how an upvalue is detected and refused (upvalues need
+ * cells, docs/plan-variable-cells.md). */
+static int addkid(bcst *s, ex *fnnode) {
+    bc_proto *p = s->p;
+    if (p->nkids >= p->ckids) {
+        int nc = p->ckids ? p->ckids * 2 : 8;
+        bc_proto **nn = (bc_proto **)wb_lv_arena_alloc(s->L, (size_t)nc * sizeof(bc_proto *));
+        if (!nn) { bc_err(s); return 0; }
+        if (p->nkids) memcpy(nn, p->kids, (size_t)p->nkids * sizeof(bc_proto *));
+        p->kids = nn; p->ckids = nc;
+    }
+    bc_proto *kid = (bc_proto *)wb_lv_arena_alloc(s->L, sizeof(*kid));
+    if (!kid) { bc_err(s); return 0; }
+    memset(kid, 0, sizeof(*kid));
+    kid->name = (char *)(fnnode->name ? fnnode->name : "?");
+    kid->src = p->src;
+    bcst cs;
+    memset(&cs, 0, sizeof cs);
+    cs.L = s->L; cs.p = kid; cs.ok = 1;
+    kid->nparams = fnnode->nlist;
+    for (int i = 0; i < fnnode->nlist; i++) {
+        int slot = newreg(&cs);
+        declare(&cs, fnnode->names[i], slot);
+    }
+    block(&cs, fnnode->e1);
+    emit(&cs, BC_RETURN, 255, 0, 0, 0);
+    kid->maxregs = cs.maxreg + 8;
+    if (!cs.ok) bc_err(s);
+    int idx = p->nkids;
+    p->kids[p->nkids++] = kid;
+    if (idx > 32767) bc_err(s);
+    return idx;
+}
 
 /* patch a jump's bx to point at the current end of code */
 static void patch_here(bcst *s, int at) {
@@ -363,8 +407,31 @@ static void stmt(bcst *s, ex *e) {
         s->nextreg = t0;
         return;
     }
-    case N_LOCALFUNC: case N_FUNCSTAT: case N_FUNC:
-    case N_REPEAT: case N_FORIN: case N_GOTO: case N_LABEL:
+    case N_LOCALFUNC: {
+        /* the name is declared BEFORE the body so recursion resolves (Lua's
+         * own scoping, and the rule item 213 records for the parser) */
+        int slot = newreg(s);
+        declare(s, e->name, slot);
+        int idx = addkid(s, e->e1);
+        if (!s->ok) return;
+        emit(s, BC_CLOSURE, slot, 0, 0, idx);
+        return;
+    }
+    case N_FUNCSTAT: {
+        if (e->nlist != 0) { bc_err(s); return; }   /* function t.f(): not yet */
+        int idx = addkid(s, e->e2);
+        if (!s->ok) return;
+        int r = newreg(s);
+        emit(s, BC_CLOSURE, r, 0, 0, idx);
+        emit(s, BC_SETGLOBAL, r, 0, 0,
+             addk(s, wb_lv_strl(wb_lv_intern(s->L, e->name, strlen(e->name)), strlen(e->name))));
+        s->nextreg = r;
+        return;
+    }
+    case N_FUNC:
+        bc_err(s);
+        return;
+    case N_REPEAT: case N_FORIN: case N_GOTO: case N_LABEL: case N_BREAK:
         bc_err(s);                   /* not compiled yet: AST path handles it */
         return;
     default: bc_err(s); return;
@@ -416,7 +483,8 @@ wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
         &&L_EQ, &&L_LT, &&L_LE, &&L_NE, &&L_GT, &&L_GE,
         &&L_JMP, &&L_JMPIF, &&L_JMPIFNOT, &&L_FORPREP, &&L_FORLOOP,
         &&L_CALL, &&L_RETURN, &&L_CLOSE, &&L_SETTOP,
-        &&L_NEWTABLE, &&L_GETFIELD, &&L_GETFIELDK, &&L_SETFIELD, &&L_SETFIELDK
+        &&L_NEWTABLE, &&L_GETFIELD, &&L_GETFIELDK, &&L_SETFIELD, &&L_SETFIELDK,
+        &&L_CLOSURE
     };
 #define NEXT() do { I = &code[pc++]; goto *tbl[BC_OP(I)]; } while (0)
 #else
@@ -526,6 +594,26 @@ L_GETFIELD:  R[BC_A(I)] = wb_lv_index(L, R[BC_B(I)], R[BC_C(I)]); if (L->has_err
 L_GETFIELDK: R[BC_A(I)] = wb_lv_index(L, R[BC_B(I)], p->k[BC_BX(I)]); if (L->has_err) goto L_ERR; NEXT();
 L_SETFIELD:  wb_lv_setindex(L, R[BC_B(I)], R[BC_C(I)], R[BC_A(I)]); if (L->has_err) goto L_ERR; NEXT();
 L_SETFIELDK: wb_lv_setindex(L, R[BC_B(I)], p->k[BC_BX(I)], R[BC_A(I)]); if (L->has_err) goto L_ERR; NEXT();
+L_CLOSURE: {
+    int idx = BC_BX(I);
+    if (idx < 0 || idx >= p->nkids) { L->bc_unsupported = 1; goto L_ERR; }
+    bc_proto *kid = p->kids[idx];
+    wb_lv_func *fn = WB_LV_ALLOC(wb_lv_func, L);
+    if (!fn) { wb_lv_error(L, "out of memory"); goto L_ERR; }
+    fn->bc = kid;
+    fn->body = NULL;
+    fn->name = kid->name;
+    fn->src = kid->src ? kid->src : L->chunkname;
+    fn->defline = 0; fn->endline = 0;
+    fn->activelines = NULL; fn->nactivelines = 0;
+    fn->upname = NULL; fn->nup = 0; fn->updecl = NULL;
+    fn->chunkroot = L->pool;
+    fn->nparams = kid->nparams;
+    fn->defining = NULL;
+    fn->varargs = NULL; fn->nvarargs = 0;
+    { wb_lv_value fv; fv.t = WB_LV_FUNCTION; fv.as.fn = fn; R[BC_A(I)] = fv; }
+    NEXT();
+}
 
 L_ERR:
 L_RETURN_DONE:

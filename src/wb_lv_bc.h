@@ -58,6 +58,7 @@ typedef enum {
     BC_GETFIELDK,  /* A = R[B][K[Bx]]              */
     BC_SETFIELD,   /* R[B][R[C]] = R[A]            */
     BC_SETFIELDK,  /* R[B][K[Bx]] = R[A]           */
+    BC_CLOSURE,    /* A = closure(bx-th nested proto) */
     BC__COUNT
 } wb_lv_op;
 
@@ -73,6 +74,9 @@ typedef struct bc_proto {
     int       nk, ck;
     int       nparams;
     int       maxregs;
+    struct bc_proto **kids;       /* nested protos, in BC_CLOSURE order  */
+    int       nkids, ckids;
+    const char *src;
     char     *name;
 } bc_proto;
 

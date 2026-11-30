@@ -1446,6 +1446,14 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
  * C (where there is no call-site name). A stale value made every Lua-to-Lua call
  * look like a call from C. */
 static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs) {
+    /* a closure compiled to bytecode runs on the register VM; everything else
+     * runs on the AST, which is the oracle (docs/perf-research.md) */
+    if (fn->bc) {
+        wb_lv_value r = wb_lv_bc_run(L, fn->bc, args, nargs);
+        if (L->has_err) return 0;
+        stk_push(L, r);
+        return 1;
+    }
     wb_lv_value save = L->cur_cf;
     L->cur_cf = wb_lv_nil();
     int r = call_lua_results_impl(L, fn, args, nargs);

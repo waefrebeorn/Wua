@@ -386,6 +386,8 @@ struct wb_lv_func {
                                 * function (gc.lua:438-443 stores __gc in a
                                 * __mode='v' table and expects it collected) */
     ex *body;                  /* N_BLOCK                                    */
+    struct bc_proto *bc;       /* non-NULL: this closure is bytecode, run it on
+                                * the register VM instead of the AST           */
     const char *name;
     int defline, endline;      /* debug.getinfo linedefined/lastlinedefined  */
     int *activelines; int nactivelines;   /* lines of code inside the function */

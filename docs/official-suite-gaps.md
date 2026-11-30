@@ -3508,3 +3508,27 @@ Next: compile function bodies. That needs a closure kind for VM protos (the AST'
 be refused until cells exist -- a nested function that touches an enclosing local must
 fall back.
 
+## 223: functions compile -- 1M calls 4.733 s -> 0.118 s (40x)
+
+`N_FUNC` (expression), `N_LOCALFUNC` and `N_FUNCSTAT` now produce nested protos and a
+`CLOSURE` instruction. Rather than invent a value kind, a bytecode closure is an ordinary
+`wb_lv_func` with `bc` set: `type(f)` stays "function", and the call path
+(`call_lua_results_inner`) runs the VM when `bc` is non-NULL and the AST otherwise. Both
+paths stay live on every call site.
+
+Upvalue detection falls out of the design rather than needing new code: the child compiler
+starts with an EMPTY local scope, so a name that is a local of the enclosing function has a
+declaration id but no slot in the child -- unrecognised, refused, chunk runs on the AST.
+That is why `closure` in tests/bench.lua still takes the slow path and `upvalue` cannot
+silently get wrong semantics.
+
+Measured, `local function f(x) return x+1 end; for i=1,1000000 do s=f(s) end`:
+
+    AST      4.733 s
+    VM       0.118 s    40x
+    PUC      0.024 s    now 4.9x behind ref (was 371x)
+
+Six call/func checks identical on AST, VM and PUC: a closure local, a global function,
+`type(g)` on a VM closure, an early return inside `if`, a local inside the callee, and a
+call in a loop body.
+
