@@ -2804,3 +2804,30 @@ returned. That is the whole of it -- no counter can see depth that does not exis
 Either the closing fiber's unwind is deferred until the switch returns, or previous is
 already CO_DEAD by the time its own handler asks to close it.
 
+## 196: FOUND IT -- the fibers share ONE env stack, so a close from inside a coroutine
+##           unwinds the wrong environment
+
+The isolation is clean and reproducible:
+
+    closing a suspended coroutine FROM THE MAIN THREAD   -> its <close> runs
+    closing the same coroutine FROM INSIDE ANOTHER ONE    -> returns true, handler
+                                                            never runs, log empty
+
+Instrumented trace of the failing path:
+
+    CLOSE-IN  co=...ae10 state=suspended started=1
+    YIELD-return co=...ae10 closing=1                       (the fiber did resume)
+    ENVCLOSE  base=1 has_err=1 envtop=2                     (an unwind did run)
+    CLOSE-OUT co=...ae10 err=0                              (clean, nothing closed)
+
+The unwind ran with base=1 and envtop=2, i.e. it closed the env at index 1 -- but that
+is the OUTER coroutine's scope: L->envst is a single shared stack and both coroutines
+push into it, so the inner coroutine's scope was OVERWRITTEN by the outer's. The main-
+thread case works because nothing else occupies index 1.
+
+This is the same shape as the closure problem (item 122): per-coroutine state living in
+per-VM state. The fix is a per-coroutine env stack (or an envbase offset each fiber
+restores), not a counter and not a patch in close().
+
+Tooling: instrumentation reverted, tree clean, build ok.
+
