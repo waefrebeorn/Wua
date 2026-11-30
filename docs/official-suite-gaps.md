@@ -6845,3 +6845,36 @@ The remaining corpus work is therefore three items of different kinds:
   * constructs.lua -- this performance gap;
   * gc.lua / gc_dbg.lua / gc_dbg2.lua -- the `count() <= m + 1` sub-KB accounting assert.
 
+## 361: db.lua -- the exact failing chunk and both traces (the only remaining semantic gap)
+
+db.lua's first failure is in its `test()` helper at the "large gaps in source" section (:193-207), and the
+failing input is now identified precisely:
+
+    local b = {10}
+    a = b[1] X + Y b[1]          -- X, Y are replaced by N newlines each
+    b = 4
+
+with the expectation `{1, 2+i, 2+i+j, 2+i, 2+i+j, 3+i+j}`. Measured traces (AST and `WUA_VM=1` are
+identical here, so it is not a VM/AST split):
+
+    i=0 j=0   expect {1,2,2,2,2,3}   ref 4,1,2,3          wua 4,1,2,3          ✓
+    i=1 j=0   expect {1,3,3,3,3,4}   ref 4,1,3,4          wua 4,1,2,3,2,3,4    ✗
+    i=1 j=1   expect {1,3,4,3,4,5}   ref 4,1,3,4,3,4,5    wua 4,1,2,3,2,4,5    ✗
+    i=2 j=3   expect {1,4,7,4,7,8}   ref 4,1,4,7,4,7,8    wua 4,1,2,4,2,7,8    ✗
+
+Two facts fall out of that table:
+
+  * as soon as the statement spans lines, the reference NEVER reports the statement's own line (2) -- it
+    reports the operator's line and the operand's line, each twice;
+  * our extra events are exactly the N_ASSIGN and N_BINOP nodes sitting on line 2, and our operand
+    events are each emitted once where the reference emits them twice.
+
+So the fix is not "which node fires" (items 332-336 tuned that) but the ATTRIBUTION MODEL: PUC's events
+come from instruction boundaries after its expression code generation, which splits `a = b[1] + b[1]`
+into four attributable instructions. Reproducing it from an AST needs the evaluator to emit per-operand
+events around the operator rather than one per visited node -- the same shape the bytecode VM would have
+if its line info mirrored PUC's codegen.
+
+That is what stands between 65/73 and 68/73 on this corpus; the other two real gaps are speed
+(constructs.lua, item 360) and sub-KB accounting (the gc trio, item 359).
+
