@@ -278,6 +278,7 @@ static int expr(bcst *s, ex *e, int dest) {
          * evaluator documents at N_TABLE). */
         emit(s, BC_NEWTABLE, r, 0, 0, 0);
         int64_t pos = 0;
+        int tbl_end = 0;
         for (int i = 0; i < e->nlist; i++) {
             /* `{n = select('#', ...), ...}`: a vararg item inside a constructor is
              * not compiled yet -- refusing keeps it on the AST instead of
@@ -288,6 +289,27 @@ static int expr(bcst *s, ex *e, int dest) {
              * exists, refuse so sort.lua:25-26 stays on the AST. */
             if (!e->keys[i] && i == e->nlist - 1 && e->list[i] &&
                 (e->list[i]->t == N_CALL || e->list[i]->t == N_METHOD)) { bc_err(s); return r; }
+            if (!e->keys[i] && i == e->nlist - 1 && e->list[i] &&
+                (e->list[i]->t == N_CALL || e->list[i]->t == N_METHOD)) {
+                /* the LAST positional item expands (`{unpack(a)}`, `{f()}`):
+                 * call with all results, then append them from index pos+1. */
+                ex *c2 = e->list[i];
+                if (c2->t == N_METHOD) { bc_err(s); return r; }
+                int src = newreg(s);
+                int t0c = s->nextreg;
+                s->nextreg = src + 1;
+                expr(s, c2->e1, src);
+                int na = 0;
+                for (int j = 0; j < c2->nlist; j++) {
+                    if (c2->list[j] && c2->list[j]->t == N_VARARG) { bc_err(s); return r; }
+                    int ar = newreg(s); expr(s, c2->list[j], ar); na++;
+                }
+                emit(s, BC_CALLALL, src, na, 0, 0);
+                emit(s, BC_SETLIST, r, src, 0, (int)pos + 1);
+                s->nextreg = t0c;
+                tbl_end = 1;
+                break;
+            }
             if (!e->keys[i]) {
                 pos++;
                 int vr = expr(s, e->list[i], -1);
@@ -1119,7 +1141,7 @@ static const char *bc_opname[] = { "NOP","LOADK","LOADINT","LOADNIL","LOADBOOL",
     "EQ","LT","LE","NE","GT","GE","JMP","JMPIF","JMPIFNOT","FORPREP","FORLOOP",
     "CALL","RETURN","CLOSE","SETTOP","NEWTABLE","GETFIELD","GETFIELDK",
     "SETFIELD","SETFIELDK","CLOSURE","NEWCELL","GETCELL","SETCELL","GETUPVAL",
-    "SETUPVAL","VARARG","VARARGS","CALLVAR","RETVAR","CALLALL" };
+    "SETUPVAL","VARARG","VARARGS","CALLVAR","RETVAR","CALLALL","SETLIST" };
 
 /* WUA_BCDUMP=1: disassemble every proto after compilation. The first thing worth
  * having when a compiled chunk misbehaves -- reading the register numbers beats
@@ -1224,7 +1246,7 @@ wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs) {
         &&L_NEWTABLE, &&L_GETFIELD, &&L_GETFIELDK, &&L_SETFIELD, &&L_SETFIELDK,
         &&L_CLOSURE, &&L_NEWCELL, &&L_GETCELL, &&L_SETCELL, &&L_GETUPVAL,
         &&L_SETUPVAL,
-        &&L_VARARG, &&L_VARARGS, &&L_CALLVAR, &&L_RETVAR, &&L_CALLALL
+        &&L_VARARG, &&L_VARARGS, &&L_CALLVAR, &&L_RETVAR, &&L_CALLALL, &&L_SETLIST
     };
 #define NEXT() do { I = &code[pc++]; \
         if (I->line > 0 && I->line != L->curline) L->curline = I->line; \
@@ -1485,6 +1507,16 @@ L_VARARGS: {
     int d = BC_A(I);
     if (d < 0 || d + va_n > BC_VARBASE) { L->bc_unsupported = 1; goto L_ERR; }
     for (int i = 0; i < va_n; i++) R[d + i] = R[BC_VARBASE + i];
+    NEXT();
+}
+L_SETLIST: {
+    int tr = BC_A(I), src = BC_B(I), start = BC_BX(I);
+    wb_lv_value tv = R[tr];
+    if (tv.t != WB_LV_TABLE) { L->bc_unsupported = 1; goto L_ERR; }
+    for (int i = 0; i < last_n; i++) {
+        wb_lv_table_set(L, tv.as.tab, wb_lv_integer(start + i), R[src + i]);
+        if (L->has_err) goto L_ERR;
+    }
     NEXT();
 }
 L_CALLALL: {

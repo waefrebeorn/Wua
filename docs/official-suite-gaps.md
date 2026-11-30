@@ -4599,3 +4599,19 @@ is the missing piece; recorded as the next VM item).
 
 Measured: AST 20/20 and `WUA_VM=1` 20/20.
 
+## 263: SETLIST -- constructors whose last item expands
+
+`{unpack(a)}`, `{f()}`, `{1, f()}`, `{f()}` with no results: the last positional item of a
+table constructor expands to all of its values. The VM compiled one value per item, so
+`x = {unpack(a)}` produced a 1-element table (sort.lua:26).
+
+New opcode `BC_SETLIST` (A = table, B = first result register, Bx = 1-based start index) uses
+the `last_n` count that `BC_CALLALL` leaves behind, and the constructor compiles a call in the
+last positional slot as CALLALL + SETLIST.
+
+Measured, all four shapes byte-identical to the AST:
+`{unpack({1,2,3})}` -> 3,1,3 · `{f()}` -> 3,7,9 · `{1,f()}` -> 3,1,7,8 · `{f()}` with no
+results -> 0.
+
+AST 20/20 and `WUA_VM=1` 20/20.
+
