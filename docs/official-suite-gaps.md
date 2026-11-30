@@ -4365,3 +4365,30 @@ Next concrete step for the same class of bug: real cells for captured locals in 
 parent currently writes captured locals with SETLOCAL, so a cell never receives the value), and
 then recursion compiles instead of falling back.
 
+## 253: recursion COMPILES now -- the closure value was never written into its cell
+
+`declare` gives a captured local a cell (BC_NEWCELL), and every ordinary assignment writes the
+cell (BC_SETCELL). The `local function` path did not: it emitted BC_CLOSURE into the register
+and stopped, so the cell stayed nil, the child read nil for its own name, and `f(...)` inside
+itself resolved to a global.
+
+One instruction fixes it -- after BC_CLOSURE, if the binding is a cell, emit
+`BC_SETCELL slot -> cell`. Measured:
+
+    local function f(n) if n<=1 then return 1 end return n*f(n-1) end print(f(5))
+    before: "attempt to call a nil value"    after: 120, and `BC: ran, unsupported=0`
+
+So the refusal added in item 252 is gone (it was treating the symptom) and the scan that
+caused the 0xC0000005 crash is deleted with it.
+
+Equivalence sweep (AST vs WUA_VM=1, 20 files, full stdout): only the known `locals.lua:576`
+divergence; math/gc6/sort differ only in random-seed/time lines.
+
+`WUA_VM_FUNCS=1` (per-function compilation) is still not safe and stays opt-in -- measured
+failures, which are the next work item:
+
+    math.lua       crash (empty stderr)
+    bitwise.lua    crash (empty stderr)
+    nextvar.lua    :8   assertion failed
+    literals.lua   :228 assertion failed
+

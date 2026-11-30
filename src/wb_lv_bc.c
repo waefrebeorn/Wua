@@ -385,29 +385,6 @@ static int expr(bcst *s, ex *e, int dest) {
     }
 }
 
-/* Does this subtree mention `nm` anywhere? Used to detect a RECURSIVE local
- * function, which the VM cannot compile correctly yet: its upvalue capture is
- * by value at closure creation, and a recursive binding is assigned after the
- * closure exists, so the child captured nil and called a global. */
-/* e3/e4 of some nodes hold small integers cast to pointers, so every child is
- * sanity-checked before it is dereferenced. */
-static int ex_live(ex *e) {
-    return e && (uintptr_t)e > 0x10000 && (unsigned)e->t <= (unsigned)N_BLOCK;
-}
-static int refs_name(ex *e, const char *nm) {
-    if (!ex_live(e) || !nm) return 0;
-    if (e->t == N_NAME && e->name && !strcmp(e->name, nm)) return 1;
-    /* e3/e4 are NOT walked: several node types store small integers there as
-     * pointers, and dereferencing them crashed every VM run of the corpus. */
-    if (refs_name(e->e1, nm) || refs_name(e->e2, nm)) return 1;
-    for (int i = 0; e->list && i < e->nlist; i++) if (refs_name(e->list[i], nm)) return 1;
-    for (int i = 0; e->keys && i < e->nlist; i++) if (refs_name(e->keys[i], nm)) return 1;
-    for (int i = 0; e->names && i < e->nlist; i++)
-        if (e->names[i] && !strcmp(e->names[i], nm)) return 1;
-    return 0;
-}
-
-
 static void stmt(bcst *s, ex *e);
 
 /* An expression that can produce more than one value. Where extra values matter
@@ -742,7 +719,6 @@ static void stmt(bcst *s, ex *e) {
     }
     case N_LOCALFUNC: {
         /* Recursive: refuse (see refs_name). Anything else compiles. */
-        if (e->e1 && refs_name(e->e1, e->name)) { bc_err(s); return; }
         /* the name is declared BEFORE the body so recursion resolves (Lua's
          * own scoping, and the rule item 213 records for the parser) */
         int slot = newreg(s);
@@ -750,6 +726,11 @@ static void stmt(bcst *s, ex *e) {
         int idx = addkid(s, e->e1);
         if (!s->ok) return;
         emit(s, BC_CLOSURE, slot, 0, 0, idx);
+        /* the binding is a CELL when the body mentions it (that is what makes
+         * recursion possible): the closure value has to go INTO the cell, or the
+         * child reads nil and calls a global. */
+        { int le = find_loce(s, e->name);
+          if (le >= 0 && s->loc[le].is_cell) emit(s, BC_SETCELL, slot, 0, 0, s->loc[le].slot); }
         return;
     }
     case N_FUNCSTAT: {
