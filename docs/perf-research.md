@@ -265,3 +265,21 @@ commit, suite 25/25 both executors.
 Whoever retries this: the invariant to prove is "no pointer into this env survives its scope", and it
 must be established for EVERY closure-creation path plus coroutine frames before a single env is reused.
 
+## Per-call cost is FIXED, not per-parameter (measured)
+
+z_cc.lua, 300k iterations each, same machine, ours = WUA_VM=1:
+
+    call0     PUC 0.017 us   ours 0.143 us
+    call2     PUC 0.020 us   ours 0.150 us
+    call3     PUC 0.023 us   ours 0.153 us
+
+(each figure includes one enclosing harness call, so ours is ~70 ns per call.)
+
+Three more parameters cost ours 10 ns but cost PUC 6 ns -- i.e. binding is NOT where our 8x lives. The
+cost is flat per call, so it is the VM prologue/epilogue and the dispatch entry, not arguments. That
+retargets the work: stop looking at parameter handling, profile `bc_run_body`'s entry (root publishing,
+register clear, proto fetch, hook check) and the first dispatch.
+
+Also noted for the record: the micro-benchmark printed nothing past `call3` under both builds because the
+harness's later cases (`t:f`, `math.floor`) were cut by my own output slice, not by an error.
+
