@@ -3114,3 +3114,28 @@ parts worth its own item: the arena has no ceiling so a long message suite walks
 the wall, and after a failed allocation something writes through the NULL instead of
 unwinding cleanly.
 
+## 207: a top-level catch (no more NULL write after a failed allocation), and the
+##          arena's real bill measured
+
+wb_lv_error only longjmps when a catch exists (njmp > 0); with none it simply RETURNS,
+so anything raised where nothing could catch it -- arena exhaustion during a parse, a
+failed allocation inside the collector -- resumed in code that then wrote through the
+NULL. errors.lua died with 0xC0000005 that way. wb_lv_run now installs a catch for the
+whole chunk, so every raise unwinds to the host and is reported.
+
+The arena's bill, measured at the point of failure by walking the slab chain:
+
+    OOM req=64 slabs=8860 cap=566MB big=1 maxcap=11264KB
+
+errors.lua holds 564 MB in 8860 slabs of 64 KB while lua54ref needs about 1 MB for the
+same file. The largest single slab is 11 MB (one table's slot array). The rest is ~8.8M
+small allocations, which for a file that makes on the order of 10^6 calls means we
+allocate per call and never reuse -- scope environments are tables. That is the
+reclamation item with a number on it now: not "the arena grows", but "8860 slabs and
+566 MB for a test suite that needs 1 MB".
+
+Not a fix in this commit, but two facts worth keeping: the crash is gone (the OOM now
+returns an error instead of corrupting), and constructs.lua takes 119.6s where the same
+file under lua54ref is immediate -- a performance profile worth taking before more
+parity work, since a suite that slow hides regression signals.
+

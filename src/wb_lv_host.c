@@ -127,7 +127,22 @@ const char *wb_lv_run(wb_lv *L, const char *src, const char *chunkname) {
         L->flines[fi] = (unsigned short)(L->curline > 0 ? L->curline : 1);
         L->nframes = fi + 1;
     }
-    wb_lv_exec_root(L, root);
+        /* A top-level catch: wb_lv_error only longjmps when a catch exists, so an
+     * error raised where nothing could catch it (arena exhaustion during a
+     * parse, a failed allocation inside the collector) used to RETURN into code
+     * that then wrote through the NULL -- errors.lua died with 0xC0000005 at
+     * 558 MB. With this frame installed every raise unwinds here instead. */
+    {
+        jmp_buf *jb = wb_lv_push_catch(L);
+        if (jb && setjmp(*jb) != 0) {
+            wb_lv_pop_catch(L);
+            if (L->nframes > fi) L->nframes = fi;
+            free(shebang);
+            return L->err[0] ? L->err : "error";
+        }
+        wb_lv_exec_root(L, root);
+        if (jb) wb_lv_pop_catch(L);
+    }
     if (L->nframes > fi) L->nframes = fi;
     free(shebang);
     return L->has_err ? L->err : NULL;
