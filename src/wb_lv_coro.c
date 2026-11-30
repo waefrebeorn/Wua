@@ -223,7 +223,8 @@ static wb_lv_value cfn_yield(wb_lv *L, wb_lv_value *args, int n, void *ud) {
          * unwind) raised for legitimate yields in locals.lua/nextvar.lua. */
         wb_lv_func *body = (co->fn.t == WB_LV_FUNCTION) ? co->fn.as.fn : NULL;
         int crossed = 0;
-        for (int i = L->nframes - 1; body && i >= 0; i--) {
+        int found = 0;
+        for (int i = L->nframes - 1; i >= 0; i--) {
             if (L->cframes[i]) {
                 const char *fn = L->fnames[i];
                 /* "yield" is this very call; pcall/xpcall/resume/close/wrap reach the
@@ -236,10 +237,16 @@ static wb_lv_value cfn_yield(wb_lv *L, wb_lv_value *args, int n, void *ud) {
                  * comparator to fail. Rather than guess which C functions are
                  * resumable, this flags the case the suite exercises and records that
                  * the general rule needs a per-function continuation flag. */
+                /* NARROW: only table.sort's comparator is refused here. A general
+                 * "any non-resumable C frame" rule was tried and MEASURED to break
+                 * locals.lua, nextvar.lua and literals.lua, which legitimately yield
+                 * through pairs/metamethod callbacks; PUC's real rule is per-function
+                 * continuations, which Wua does not model. */
                 if (fn && !strcmp(fn, "sort")) crossed++;
                 continue;
             }
-            if (L->frames[i] == body) {
+            if (body && L->frames[i] == body) {
+                found = 1;
                 if (crossed) {
                     /* No position prefix: the reference prints the bare message. */
                     wb_lv_error_value(L, wb_lv_str(wb_lv_intern(L,
@@ -248,6 +255,14 @@ static wb_lv_value cfn_yield(wb_lv *L, wb_lv_value *args, int n, void *ud) {
                 }
                 break;
             }
+        }
+        /* `pcall(table.sort, t, coroutine.yield)` has no Lua frame between the
+         * comparator and the body at all -- the body pointer never matches, yet the
+         * yield is still illegal (coroutine.lua:282-290). */
+        if (!found && crossed) {
+            wb_lv_error_value(L, wb_lv_str(wb_lv_intern(L,
+                "attempt to yield across a C-call boundary", 42)));
+            return wb_lv_nil();
         }
     }
     free(co->yrets);
@@ -447,7 +462,27 @@ static wb_lv_value cfn_isyieldable(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         return wb_lv_bool(co->state == CO_SUSPENDED || co->state == CO_RUNNING);
     }
 #ifdef WB_LV_FIBERS
-    return wb_lv_bool(current != NULL);
+    /* A coroutine is yieldable only while no non-resumable C function sits between
+     * it and its body: inside a string.gsub callback or a sort comparator the answer
+     * is NO (coroutine.lua:322-335 asserts exactly that). pcall/xpcall and the
+     * coroutine primitives are resumable, so they do not count. */
+    if (!current) return wb_lv_bool(0);
+    {
+        wb_lv_func *body = (current->fn.t == WB_LV_FUNCTION) ? current->fn.as.fn : NULL;
+        for (int i = L->nframes - 1; i >= 0; i--) {
+            if (!L->cframes[i]) {
+                if (body && L->frames[i] == body) break;
+                continue;
+            }
+            const char *fn = L->fnames[i];
+            int ok = fn && (!strcmp(fn, "yield") || !strcmp(fn, "pcall") ||
+                            !strcmp(fn, "xpcall") || !strcmp(fn, "resume") ||
+                            !strcmp(fn, "close") || !strcmp(fn, "wrap") ||
+                            !strcmp(fn, "isyieldable"));
+            if (!ok) return wb_lv_bool(0);
+        }
+    }
+    return wb_lv_bool(1);
 #else
     return wb_lv_bool(0);
 #endif

@@ -5546,3 +5546,25 @@ difference -- the assertion may even be a genuine mismatch, but it must report, 
 
 Suite: AST 22/22, `WUA_VM=1` 22/22.
 
+## 308: coroutine.isyieldable is false inside a C callback
+
+coroutine.lua:322-335 calls `coroutine.isyieldable()` inside a `string.gsub` callback and requires
+FALSE; Wua answered from `current != NULL`, i.e. always true inside a coroutine.
+
+It now walks the frame stack and answers false when a C frame that is not resumable sits between the
+running point and the coroutine body. pcall/xpcall/resume/close/wrap/isyieldable are exempt (they are
+resumable in Wua). Measured: the gsub block passes (`co() == "aa"`).
+
+The SAME walk in the yield-refusal path was tried and MEASURED to be wrong: raising for any
+non-exempt C frame breaks locals.lua, nextvar.lua and literals.lua, which legitimately yield through
+pairs/metamethod callbacks. That path stays narrow (only table.sort's comparator), with the
+per-function continuation flag recorded as what a complete implementation needs.
+
+Remaining in this area, both measured:
+  * `pcall(table.sort, {3,1,2}, coroutine.yield)` inside a wrap: the yields LEAK to the caller
+    (`co()` returns 3,1 then 2,3 where the reference returns 20 then 30), i.e. the sort frame is not
+    reachable by the narrow name rule when the comparator is itself a C function;
+  * coroutine.lua still ends with 0xC0000409 after "testing 'coroutine.close'".
+
+Suite: AST 22/22, `WUA_VM=1` 22/22.
+
