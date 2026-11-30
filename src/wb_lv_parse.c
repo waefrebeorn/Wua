@@ -851,7 +851,14 @@ static ex *parse_stmt(parser *P) {
             if (P->err) return s;
             if (tok_is(P, ',')) { wb_lv_next_tok(P); s->e3 = parse_expr(P); }
             expect(P, T_DO, "'do' expected");
+            /* The control variable is in scope only in the body: declare it just
+             * before the body and drop it after, keeping its id (step 2b). */
+            int save_var = P->nsc;
+            scope_push(P, v1);
+            s->pdecl = (int *)wb_lv_arena_alloc(P->L, sizeof(int));
+            if (s->pdecl) s->pdecl[0] = P->scdecl[P->nsc - 1];
             int m = 0; s->e4 = parse_loop_body(P, U_END, &m);
+            P->nsc = save_var;
             if (!(m & U_END)) perr_here(P, "'end' expected");
             return s;
         }
@@ -872,7 +879,14 @@ static ex *parse_stmt(parser *P) {
         s->e4 = (ex *)(intptr_t)n;           /* expression-list count */
         if (P->err) return s;
         expect(P, T_DO, "'do' expected");
+        int save_vars = P->nsc;
+        s->pdecl = (int *)wb_lv_arena_alloc(P->L, (size_t)nn * sizeof(int));
+        for (int i = 0; i < nn; i++) {
+            scope_push(P, names[i]);
+            if (s->pdecl) s->pdecl[i] = P->scdecl[P->nsc - 1];
+        }
         int m = 0; s->e1 = parse_loop_body(P, U_END, &m);   /* the loop body */
+        P->nsc = save_vars;
         if (!(m & U_END)) perr_here(P, "'end' expected");
         return s;
     }

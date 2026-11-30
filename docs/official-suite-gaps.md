@@ -3412,3 +3412,22 @@ Two measurements this stretch, both worth keeping:
 
 green 19/19 at 121.7 s for constructs.lua.
 
+## 219: step 2b complete -- for-control variables are declared, with ids
+
+The last binding site the parser used to leave to the runtime. Both loop forms now declare
+their control variables for the BODY only (declared after the expression list, dropped
+after the body, which is Lua's scope rule) and keep the ids on the statement node
+(`pdecl`, shared with N_FUNC's parameter ids).
+
+Measured, `for i = 1, 3`, `for k, v in pairs(t)`, then `for i = 1, 1` after `local x = 5`:
+
+    'i' -> 1        (numeric for)
+    'k' -> 2  'v' -> 3   (generic for)
+    'i' -> 5  'x' -> 4   (a SECOND, distinct loop; x declared before it)
+
+Every id is distinct, which is what a cell keyed by declaration needs: two `for i` loops in
+one chunk are two declarations, not one name.
+
+green 19/19. Step 2b (parser declares every binding) is done; 2c (cells at those sites,
+cross-checked to zero disagreements) is next.
+
