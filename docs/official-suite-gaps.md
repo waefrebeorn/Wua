@@ -5901,3 +5901,31 @@ bisect inside the region after 520 with prints left in the file rather than pref
 
 Suite 23/23 both paths.
 
+## 322: coroutine.lua's remaining failure is a DEAD `else` branch breaking the whole chunk
+
+After item 321 every executable block and every prefix through line 520 passes, yet the file fails
+right after `testing 'coroutine.close'` with a bare `assertion failed!`. Bisected to the dead code:
+
+coroutine.lua:530-759 is `if not T then <print notice> else <~230 lines of testC API tests> end`.
+`T` is the testC library, absent in this build, so the else branch NEVER RUNS -- but the chunk still
+has to compile it. Measured:
+
+    prefix 1..760 as written              -> fails (assertion, no notice printed)
+    same prefix with the else branch cut  -> passes, prints the notice
+    prefix with else = lines 533..600 only -> passes, prints the notice, "NO T"
+    prefix with else = lines 600..759 only -> fails
+
+So a construct between 600 and 759 poisons the compilation of the whole chunk. That region is
+`T.sethook(...)` / `T.testC([[ ... ]])` calls plus `debug.getlocal(c, 0, ...)` on suspended
+coroutines -- all inside the dead branch, so the failure cannot be the code running: it is the
+COMPILER mis-translating the chunk (a bad jump/register decision over the far branch), and the
+mis-translated chunk then executes the wrong statements at runtime.
+
+The bare `assertion failed!` with no position is a symptom worth noting separately: at that point the
+error carries no chunk/line, which is why the traceback probe pointed into a `__close` metamethod
+instead of at the real site.
+
+Next step is inside wb_lv_parse.c/wb_lv_bc.c: compile 530-759 with the else branch present and
+disassemble (WUA_BCDUMP=1) looking for a jump that lands outside the if/else, then compare with the
+same chunk minus the dead branch.
+
