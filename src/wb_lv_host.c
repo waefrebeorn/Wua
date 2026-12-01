@@ -74,9 +74,12 @@ wb_lv *wb_lv_alloc(void) {
 
 wb_lv *wb_lv_new(void) {
     wb_lv *L = wb_lv_alloc();
-    if (L) wb_lv_openlibs(L);
-    return L;
+    if (!L) return NULL;
+    /* This line used to sit after the return, so WB_LV_PROF never turned anything on. */
     L->prof_on = getenv("WB_LV_PROF") != NULL;
+    wb_lv_arena_budget_init(L);        /* before openlibs: the stdlib is charged too */
+    wb_lv_openlibs(L);
+    return L;
 }
 
 void wb_lv_free(wb_lv *L) {

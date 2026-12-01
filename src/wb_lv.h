@@ -80,7 +80,12 @@ wb_lv_value wb_lv_multi_value(wb_lv *L, wb_lv_value *v, int n);
 /* --------------------------------------------------------------- state */
 wb_lv *wb_lv_new(void);          /* state + base library                        */
 wb_lv *wb_lv_alloc(void);        /* state only (tests / embedders)               */
-void   wb_lv_free(wb_lv *L);
+void         wb_lv_free(wb_lv *L);
+/* Bound the interpreter's memory, in bytes (0 removes the limit). Every arena allocation
+ * is charged to the hive substrate's budget (thirdparty/wubuhive); the first charge past
+ * the limit raises "not enough memory" where the script can catch it. Returns 1 when the
+ * budget is in force. WUA_MEMLIMIT_MB does the same from the environment. */
+int          wb_lv_set_memlimit(wb_lv *L, size_t bytes);
 
 /* Header in front of every long string: the sweep marks reachable ones and
  * accounts the rest as gone (gc.lua:465). */

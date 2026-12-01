@@ -383,6 +383,20 @@ int main(void) {
         wb_lv_run(L, "x = 1", "cm5");
     }
 
+    {
+        /* A byte budget must REFUSE, not die. The arena never reclaims, so without a
+         * counter the only failure mode for a runaway program is the process vanishing
+         * inside calloc; WUA_MEMLIMIT_MB charges every allocation to the hive's budget
+         * module and raises "not enough memory" at the first charge past the limit. */
+        wb_lv *Lb = wb_lv_new();
+        CHECK(wb_lv_set_memlimit(Lb, (size_t)8 * 1024 * 1024), "an 8 MB budget is accepted");
+        CHECK(Lb != NULL, "a limited state still opens");
+        const char *be = wb_lv_run(Lb, "local t = {} for i = 1, 400000 do t[i] = i end", "budget");
+        CHECK(be != NULL && strstr(be, "not enough memory") != NULL,
+              "an 8 MB budget refuses a 400k-element table by name");
+        wb_lv_free(Lb);
+    }
+
     wb_lv_free(L);
     printf("\n=== LV TESTS: %d pass, %d fail ===\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

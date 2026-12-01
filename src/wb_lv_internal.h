@@ -23,6 +23,7 @@
 typedef struct anode { struct anode *next; size_t used, cap; } anode;
 
 void *wb_lv_arena_alloc(wb_lv *L, size_t n);
+void  wb_lv_arena_budget_init(wb_lv *L);   /* WUA_MEMLIMIT_MB; a no-op without it */
 #define WB_LV_ALLOC(T, L)     ((T *)wb_lv_arena_alloc((L), sizeof(T)))
 #define WB_LV_ALLOCN(T, n, L) ((T *)wb_lv_arena_alloc((L), (n) * sizeof(T)))
 
@@ -247,6 +248,13 @@ struct wb_lv {
     int tail_n;
     anode *arena_slab;                     /* current active slab (bump target) */
     size_t arena_bytes;                    /* bytes paid to the allocator          */
+    /* Byte budget from the vendored hive substrate (thirdparty/wubuhive). Opaque here on
+     * purpose: wb_lv_arena.c is the only file that may include a wb_ header, so the
+     * substrate stays replaceable. NULL unless WUA_MEMLIMIT_MB is set, and then every
+     * allocation is charged and the first charge past the limit raises "not enough
+     * memory" instead of letting the process die in the allocator. */
+    void *mem_budget;                      /* wb_budget_set* */
+    void *budget_arena;                    /* the "arena" wb_budget* inside it */
     /* Long strings are heap objects a script can drop: they carry a mark byte
      * and are registered so the sweep can account them as gone (gc.lua:465 --
      * a 2^22-byte weak key must release its 4 MB). The bytes are not returned

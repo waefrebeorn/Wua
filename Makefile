@@ -23,11 +23,16 @@ CC      = gcc
 # dependent source (adopted from WuBuNOS, which commits its own .d tracking).
 # -ffp-contract=off keeps a*b+c unrecontracted so results are bit-identical
 # across compiler builds (see docs/math.md float-determinism note).
-CFLAGS  ?= -std=c11 -O2 -Wall -Wextra -MMD -MP -ffp-contract=off -Isrc
+HIVE    := thirdparty/wubuhive
+CFLAGS  ?= -std=c11 -O2 -Wall -Wextra -MMD -MP -ffp-contract=off -Isrc -I$(HIVE)/include
 LDLIBS  ?= -lm
 
 LV_SRC  := $(wildcard src/wb_lv_*.c)
-LV_OBJS := $(patsubst src/%.c,src/%.o,$(LV_SRC))
+# The vendored hive substrate. Only the budget module is compiled: it is the one
+# contract Wua needs (a byte counter the arena can raise from), the rest reclaims by
+# tag and Wua have no tags. See thirdparty/wubuhive/README.md.
+HIVE_SRC:= $(HIVE)/src/wb_budget.c
+LV_OBJS := $(patsubst src/%.c,src/%.o,$(LV_SRC)) $(patsubst $(HIVE)/src/%.c,$(HIVE)/src/%.o,$(HIVE_SRC))
 DEPS    := $(LV_OBJS:.o=.d)
 CORE    := wua_test.exe
 SCRIPT  := wua_script_test.exe
@@ -41,6 +46,9 @@ all: test
 # Each source compiles to its own object once, so an edit rebuilds exactly one
 # file and relinks (and a cold build needs no build/ mkdir). Link serially.
 src/%.o: src/%.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(HIVE)/src/%.o: $(HIVE)/src/%.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(CORE): $(LV_OBJS) tests/wb_lv_test.c

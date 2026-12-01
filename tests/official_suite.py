@@ -39,6 +39,8 @@ TIMEOUT = int(os.environ.get("WUA_SUITE_TIMEOUT", "600"))
 # "undefined reference to wb_lv_bc_run" instead of running anything. A glob cannot
 # rot that way, and src/ holds no host mains to accidentally link in.
 CORE_SRCS = sorted(os.path.basename(p) for p in glob.glob(os.path.join(SRC, "*.c")))
+HIVE = os.path.join(REPO, "thirdparty", "wubuhive")
+HIVE_SRCS = ["src/wb_budget.c"]          # the vendored hive substrate
 
 RUNNER_C = r'''
 #include "wb_lv.h"
@@ -67,8 +69,9 @@ def build_runner(tmp):
     # that compiles the interpreter one notch slower than a release build measures the wrong
     # thing. WB_LV_CFLAGS overrides it for A/B runs.
     opt = os.environ.get("WB_LV_CFLAGS", "-O2")
-    cmd = ["gcc", "-std=c11", opt, "-I" + SRC, src] + \
-          [os.path.join(SRC, c) for c in CORE_SRCS] + ["-lm", "-o", wf]
+    cmd = ["gcc", "-std=c11", opt, "-I" + SRC, "-I" + os.path.join(HIVE, "include"), src] + \
+          [os.path.join(SRC, c) for c in CORE_SRCS] + \
+          [os.path.join(HIVE, c) for c in HIVE_SRCS] + ["-lm", "-o", wf]
     if os.name == "nt":
         cmd.insert(-2, "-Wl,--stack,33554432")   # one C frame per Lua call
     # The interpreter's depth limits are a stack budget (src/wb_lv_internal.h).
