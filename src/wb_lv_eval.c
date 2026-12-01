@@ -1118,6 +1118,8 @@ static void fire_line_hook(wb_lv *L, int line) {
     if (wb_lv_env_cached("WUA_LINEDBG")) fprintf(stderr, "EVL line=%d nf=%d\n", line, L->nframes);
     L->in_hook = 1;
     L->hook_lastline = line;
+    L->hook_trig = L->nframes - 1;
+    L->hook_line = line;
     wb_lv_value ev[2];
     ev[0] = wb_lv_str("line");
     ev[1] = wb_lv_integer(line);

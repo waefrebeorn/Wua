@@ -8960,3 +8960,21 @@ the AST path staying a fallback for chunks the compiler refuses (db.lua is one o
 
 Matrix meanwhile: 52/54, calls.lua and closure.lua green on both executors.
 
+## 449: hook frames -- record the TRIGGERING frame, and db.lua's VM run moves :474 -> :514
+
+`debug.getinfo(2)` inside a hook answers the frame the event fired FOR. Our arithmetic assumed the hook's own
+frame was innermost, but the hook body is a Lua frame reached through a C call, so levels landed one frame short:
+level 2 returned the hook itself, and `currentline` was the hook's line instead of the event's.
+
+`wb_lv` now records `hook_trig` (the frame index at fire time) and `hook_line` (the event's line). Inside a hook,
+level 1 is the hook body and level k >= 2 is `hook_trig - (k - 2)`, with `currentline` taken from `hook_line` for
+level 2. Measured: the frame stack at fire time was `nf=1: [0]=chunk:0`, confirming the hook frame is pushed by
+the C call afterwards rather than by the VM loop.
+
+    db.lua VM   :474 -> :514      (matrix 26/28; db/ast still :411)
+
+**Next**: db.lua:513-514 is the RETURN hook -- `debug.sethook(aux, "r"); foo(100,200)` must let `aux` see
+`debug.getinfo(2).name == "foo"` and `collectlocals(2)` == {a=100,b=200,c=10,d=20}. So `fire_call_hook` /
+`fire_return_hook` need the same trigger-frame recording, and the frame's NAME has to resolve to the call-site
+name ("foo") the way PUC's `getfuncname` does from the calling instruction.
+
