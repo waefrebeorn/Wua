@@ -261,6 +261,19 @@ static int expr(bcst *s, ex *e, int dest);
 static int addkid(bcst *s, ex *fnnode);
 static void block(bcst *s, ex *b);
 static void expr_multi(bcst *s, ex *e, int base, int nres);
+/* ONE RESULT for the instruction just emitted. `expr()` compiles a call with C==0
+ * ("all results") because a consumer may want them, so the consumer that wants a
+ * SINGLE value rewrites it here -- PUC's luaK_setoneret, applied per use rather than
+ * per expression. Without this, `a,b,c,d = ret2(f()), ret2(f())` gave the first call's
+ * extra results to the second (calls.lua:277). */
+static void single_result(bcst *s) {
+    if (!s || !s->ok || !s->p || s->p->ncode <= 0) return;
+    bc_ins *in2 = &s->p->code[s->p->ncode - 1];
+    unsigned op = in2->ins & 0xffu;
+    if (op != (unsigned)BC_CALL) return;              /* CALLALL/VARARGS paths expand by design */
+    if (BC_C(in2) != 0) return;
+    in2->ins = (in2->ins & 0x00ffffffu) | (1u << 24); /* C = 1 */
+}
 static void patch_here(bcst *s, int at);
 
 static int const_int(int64_t v, int *out) { *out = (int)v; return (int64_t)*out == v; }
@@ -503,11 +516,25 @@ static int expr(bcst *s, ex *e, int dest) {
                 s->nextreg = src + 1;
                 expr(s, c2->e1, src);
                 int na = 0;
-                for (int j = 0; j < c2->nlist; j++) {
-                    if (c2->list[j] && c2->list[j]->t == N_VARARG) { bc_err(s); return r; }
-                    int ar = newreg(s); expr(s, c2->list[j], ar); na++;
+                ex *lastarg_ = (c2->nlist > 0) ? c2->list[c2->nlist - 1] : NULL;
+                int expands_ = (lastarg_ && (lastarg_->t == N_CALL || lastarg_->t == N_METHOD || lastarg_->t == N_VARARG));
+                if (expands_) {
+                    int expand = 0;
+                    na = compile_args_at(s, c2, src + 1, &expand);
+                    if (na < 0 || !s->ok) return r;
+                    if (expand == 2) { emit(s, BC_VARARGS, src + 1 + na, 0, 0, 0);
+                                       emit(s, BC_CALLVAR, src, na, 7, 0); }
+                    else if (expand == 1) emit(s, BC_CALLVAR, src, na, 2, 0);
+                    else emit(s, BC_CALLALL, src, na, 0, 0);
+                } else {
+                    for (int j = 0; j < c2->nlist; j++) {
+                        if (c2->list[j] && c2->list[j]->t == N_VARARG) { bc_err(s); return r; }
+                        int ar = newreg(s); expr(s, c2->list[j], ar);
+                        single_result(s);   /* a non-final item is ONE value: `{f(), g()}` */
+                        na++;
+                    }
+                    emit(s, BC_CALLALL, src, na, 0, 0);
                 }
-                emit(s, BC_CALLALL, src, na, 0, 0);
                 emit(s, BC_SETLIST, r, src, 0, (int)pos + 1);
                 s->nextreg = t0c;
                 tbl_end = 1;
@@ -1069,7 +1096,8 @@ static void stmt_do(bcst *s, ex *e) {
              * swaps instead of duplicating. */
             int base = s->nextreg;
             int i = 0;
-            for (; i < nv - 1; i++) { int rr = newreg(s); expr(s, vals[i], rr); }
+            for (; i < nv - 1; i++) { int rr = newreg(s); expr(s, vals[i], rr);
+                                      single_result(s);   /* every value but the last is ONE value */ }
             if (nv > 0) {
                 ex *last = vals[nv - 1];
                 int rest = nt - (nv - 1);

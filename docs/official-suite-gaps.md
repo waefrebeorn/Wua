@@ -8602,3 +8602,30 @@ The lever therefore has to be a consumer-side helper that rewrites the just-emit
 assignment value, non-final table items, and every call argument except a trailing one. Reverted; tree green at
 75c957a (calls.lua :278 on the VM, AST green; db.lua :446 VM / :411 AST).
 
+## 432: consumer-side truncation + constructor expansion close db.lua:446 (now :474)
+
+Two changes, both per-use decisions rather than per-expression ones:
+
+* `single_result(s)` rewrites the instruction just emitted to ONE result when it is a `BC_CALL` with C==0. Applied
+  to every non-final value of a multiple assignment and to every non-final table-constructor item. This is PUC's
+  `luaK_setoneret`, applied where the value is USED (item 431 established that putting it in `expr()` costs ground).
+* the constructor's expanding last argument now goes through `compile_args_at`, so the inner call is a
+  `BC_CALLALL` and the outer emit is `BC_CALLVAR`, instead of a plain call that published nothing.
+
+    db.lua (VM)   :446 -> :474
+    matrix        91/94, only calls.lua/vm and db.lua (both executors) red
+
+Probe for the assignment case, which is still wrong and now precisely characterized:
+
+    local function f() return 1,2,30,4 end; local function ret2(a,b) return a,b end
+    local a,b,c,d = ret2(f()), ret2(f())
+    PUC  1 1 2 nil      VM  1 1 nil nil      AST  1 1 2 nil
+    local p,q = ret2(f())
+    PUC  1 2            VM  1 nil            AST  1 2
+
+Both come from `expr_multi()`, whose argument loop compiles each argument with `expr()`: a TRAILING call there is
+not expanded, so `ret2(f())` is called with ONE argument. Routing it through `compile_args_at` + `BC_CALLVAR`
+(c=3, bx=nres) was tried and made it worse -- `1 nil nil nil`, plus new failures in pm.lua:158 and errors.lua:397 --
+so the C/BX encoding of CALLVAR's result count is not what that emit assumed and must be read out of `L_CALLVAR`
+before it is tried again.
+
