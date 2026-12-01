@@ -8815,3 +8815,26 @@ Note on reading calls.lua's failure line: the 200-upvalue block reports the INNE
 so this is the same failure item 440 describes, not an earlier one. The place to confirm is the message, not the
 number.
 
+## 442: `string.dump` is a POINTER STUB, not a serialisation -- the root of the dump/load gaps
+
+Read `cfn_dump` (wb_lv_string.c). It writes, in order: the 15-byte header, the two sentinels, a 5-byte body magic,
+one 'P'/'S' strip byte, `plen = 8`, **`memcpy(buf + o, &fp, 8)` -- the address of the live `wb_lv_func`**, and a
+checksum over bytes 31..49. Total 53 bytes, which matches the measured length.
+
+So `string.dump` produces an in-process handle: the "chunk" is a pointer plus a checksum. `load(..., "b")` can only
+get a function back while that address is still meaningful, and what comes back is an AST-side closure
+(`bc == NULL`, item 440) -- hence every symptom in this area:
+
+* dumped closures carry no bytecode, so the VM never runs them (440);
+* `debug.upvaluejoin` on them takes the box path, which `getupvalue` does not read back (440);
+* the size comparison against PUC (53 vs 152) is not a format difference, it is the absence of a format;
+* anything that persists a dump to disk and reloads it in a new process cannot work.
+
+The official suite does not catch this because it only round-trips in-process (`load(string.dump(f))`), which a
+pointer satisfies.
+
+**Next (real work, not a patch)**: serialise the proto tree in our own format -- per proto: code words, constants
+(int/num/string/boolean/nil), upvalue names, nparams/is_vararg, defline, and the nested protos; then have
+`load("b")` rebuild `bc_proto`s so the VM runs dumped code. That also makes `dump_reload`'s bytecode branch (436)
+and the upvalue cells reachable, which is what calls.lua:428-434 expects.
+
