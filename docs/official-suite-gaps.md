@@ -8941,3 +8941,22 @@ two-upvalue closure must raise "invalid upvalue index" (closure.lua:273-275) rat
     closure.lua  VM green, AST green
     matrix       52/54 -- only db.lua remains: VM :474, AST :411
 
+## 448: db.lua is the last red -- two distinct causes, both located
+
+    db.lua VM  :474   debug.getinfo(2,"l").currentline == l  inside a line hook
+    db.lua AST :411   select(2, debug.getlocal(2,3)) == 1    (the caller's (a+1) temporary)
+
+**VM :474.** The line hook is installed by a call hook on `a:f(a,b,...)` (db.lua:468-482). PUC's level numbering
+inside a hook is level 1 = the hook function, level 2 = the function where the event fired. The trace from
+`WUA_TRACE` shows our level 2 resolving to a frame labelled `f:474` -- i.e. the HOOK's own body (defline 474,
+the line the hook is defined on) instead of the triggering frame `f` (defline 467). So the hook body is being
+counted as level 1 *and* the level arithmetic still lands on it, or an extra C frame sits between. Next: dump the
+frame stack at hook entry (defline/name per frame) and compare against PUC's `lua_getstack` walk.
+
+**AST :411.** `debug.getlocal(2, 3)` must report the CALLER's expression temporary `(a+1)` with value 1. The VM
+found these with `ftops[]` (item 422, per-frame call base). The AST executor evaluates binop operands into C locals,
+not into addressable env slots, so there is nothing to expose: this needs temporary slots in the AST environment, or
+the AST path staying a fallback for chunks the compiler refuses (db.lua is one of them).
+
+Matrix meanwhile: 52/54, calls.lua and closure.lua green on both executors.
+
