@@ -2922,27 +2922,40 @@ static wb_lv_value d_upvaluejoin(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     }
     wb_lv_func *f1 = a[0].as.fn, *f2 = a[2].as.fn;
     int i1 = (int)wb_lv_tointeger(a[1], NULL), i2 = (int)wb_lv_tointeger(a[3], NULL);
-    /* Two compiled closures: rebind the box. A real upvalue join -- the first
-     * closure's variable becomes the second's, so writes are shared. */
-    if (f1->bc && f2->bc && f1->upvals && f2->upvals &&
-        i1 >= 1 && i1 <= f1->bc->nup && i2 >= 1 && i2 <= f2->bc->nup &&
-        i1 <= f1->nupvals && i2 <= f2->nupvals) {
-        f1->upvals[i1 - 1] = f2->upvals[i2 - 1];
-        return wb_lv_multi_value(L, NULL, 0);   /* upvaluejoin returns NO results (PUC) */
+    /* A REAL join: f1's slot must point at f2's CELL, whatever kind of closure each is.
+     * `upbox` and `upvals` are both wb_lv_value* cells, so one pointer serves both -- and
+     * rebinding BOTH of f1's arrays is what makes the VM view and the AST view agree.
+     * Before this, a reloaded (bytecode) closure joined from an AST closure rebound only
+     * upvals, so the AST executor kept reading the old box: calls.lua's 200-upvalue block
+     * answered nil on the AST path. */
+    /* Validate BOTH indices first: `pcall(debug.upvaluejoin, foo1, 3, ...)` on a
+     * two-upvalue closure must raise "invalid upvalue index" (closure.lua:273-275),
+     * and silently doing nothing is not the same answer. */
+    int n1 = f1->nupvals > f1->nupbox ? f1->nupvals : f1->nupbox;
+    if (f1->bc && f1->bc->nup > n1) n1 = f1->bc->nup;
+    if (f1->nup > n1) n1 = f1->nup;
+    int n2 = f2->nupvals > f2->nupbox ? f2->nupvals : f2->nupbox;
+    if (f2->bc && f2->bc->nup > n2) n2 = f2->bc->nup;
+    if (f2->nup > n2) n2 = f2->nup;
+    if (i1 < 1 || i1 > n1) { wb_lv_error(L, "invalid upvalue index"); return wb_lv_nil(); }
+    if (i2 < 1 || i2 > n2) { wb_lv_error(L, "invalid upvalue index"); return wb_lv_nil(); }
+    wb_lv_value *cell2 = NULL;
+    if (i2 >= 1) {
+        if (f2->upbox && i2 <= f2->nupbox && f2->upbox[i2 - 1]) cell2 = f2->upbox[i2 - 1];
+        else if (f2->upvals && i2 <= f2->nupvals && f2->upvals[i2 - 1]) cell2 = f2->upvals[i2 - 1];
     }
-    if (i1 < 1 || i1 > f1->nup) { wb_lv_error(L, "invalid upvalue index"); return wb_lv_nil(); }
-    if (i2 < 1 || i2 > f2->nup) { wb_lv_error(L, "invalid upvalue index"); return wb_lv_nil(); }
-    /* A REAL join: the first closure's slot now points at the second's box, so
-     * both closures read and write one variable (closure.lua:267). */
-    if (f1->upbox && f2->upbox && f1->nupbox >= i1 && f2->nupbox >= i2 &&
-        f2->upbox[i2 - 1]) {
-        f1->upbox[i1 - 1] = f2->upbox[i2 - 1];
-        if (f1->upboxenv) f1->upboxenv[i1 - 1] = f2->upboxenv ? f2->upboxenv[i2 - 1] : NULL;
-        f1->upboxidx[i1 - 1] = f2->upboxidx ? f2->upboxidx[i2 - 1] : -1;
+    if (!cell2) {
+        if (i1 < 1 || (i1 > f1->nup && (!f1->bc || i1 > f1->bc->nup)))
+            wb_lv_error(L, "invalid upvalue index");
         return wb_lv_multi_value(L, NULL, 0);
     }
-    return wb_lv_nil();
-}
+    if (f1->upvals && i1 >= 1 && i1 <= f1->nupvals) f1->upvals[i1 - 1] = cell2;
+    if (f1->upbox && i1 >= 1 && i1 <= f1->nupbox) {
+        f1->upbox[i1 - 1] = cell2;
+        if (f1->upboxenv) f1->upboxenv[i1 - 1] = f2->upboxenv ? f2->upboxenv[i2 - 1] : NULL;
+        if (f1->upboxidx) f1->upboxidx[i1 - 1] = f2->upboxidx ? f2->upboxidx[i2 - 1] : -1;
+    }
+    return wb_lv_multi_value(L, NULL, 0);}
 
 static wb_lv_value d_getregistry(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)a; (void)n; (void)ud;

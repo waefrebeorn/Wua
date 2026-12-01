@@ -8926,3 +8926,18 @@ The entry proto now fills both from `s.upn` / `s.ups`, exactly as the kid path d
 
 calls.lua: VM green, AST :1 (the 200-upvalue block, reached instead of :404). Matrix 25/28 with db/ast :411 and
 db/vm :474.
+
+## 447: upvaluejoin shares ONE cell across both views -- calls.lua GREEN on both executors
+
+The join was split in two: a compiled-closure path that rebound `upvals` and a box path that rebound `upbox`.
+A closure reloaded from a dump has BOTH arrays, so joining from an AST closure rebound one and the other view kept
+reading the old cell -- the AST executor then saw nil for every joined upvalue.
+
+Both arrays hold the same kind of pointer (`wb_lv_value *` is a cell either way), so one join now rebinds BOTH of
+f1's arrays to f2's cell. Indices are validated FIRST, because `pcall(debug.upvaluejoin, foo1, 3, ...)` on a
+two-upvalue closure must raise "invalid upvalue index" (closure.lua:273-275) rather than quietly do nothing.
+
+    calls.lua    VM green, AST green
+    closure.lua  VM green, AST green
+    matrix       52/54 -- only db.lua remains: VM :474, AST :411
+
