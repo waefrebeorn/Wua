@@ -351,6 +351,7 @@ static int tgrow(wb_lv *L, wb_lv_table *t) {
             ne[j] = t->e[i];
         }
     t->e = ne; t->cap = nc;
+    t->aidx = NULL; t->acap = 0;      /* the entries moved: every pointer is stale */
     return 1;
 }
 
@@ -372,6 +373,57 @@ static wb_lv_kv *tfind(wb_lv_table *t, wb_lv_value k) {
     return NULL;
 }
 
+/* How far the mirror may grow: past this a table is sparse, and 8 bytes per index
+ * would cost more than the hash it is saving. */
+#define WB_LV_AIDX_MAX ((size_t)1 << 20)
+
+/* The live entry for integer key i, via the mirror. NULL means "not mirrored",
+ * which is NOT the same as "absent" -- the caller must fall through to the hash. */
+static wb_lv_kv *ifind(wb_lv_table *t, int64_t i) {
+    if (!t->aidx || i < 1 || (size_t)i > t->acap) return NULL;
+    wb_lv_kv *f = t->aidx[i - 1];
+    if (!f) return NULL;
+    /* a tombstone keeps its slot but is not a value; a rehash would have dropped
+     * the mirror, so a stale pointer cannot survive here */
+    if (f->tomb || f->v.t == WB_LV_NIL) return NULL;
+    return f;
+}
+
+/* "Not mirrored" vs "absent" for a key inside the mirrored range. */
+static int imirrored(wb_lv_table *t, int64_t i) {
+    return t->aidx && i >= 1 && (size_t)i <= t->acap;
+}
+
+/* Publish `f` as the entry for integer key i, growing the mirror by doubling. On the
+ * first build it scans the existing entries so keys inserted before the mirror are
+ * covered too. */
+static void aidx_put(wb_lv *L, wb_lv_table *t, int64_t i, wb_lv_kv *f) {
+    if (i < 1 || (size_t)i > WB_LV_AIDX_MAX) return;
+    if ((size_t)i > t->acap) {
+        size_t nc = t->acap ? t->acap : 64;
+        while (nc < (size_t)i) nc *= 2;
+        if (nc > WB_LV_AIDX_MAX) nc = WB_LV_AIDX_MAX;
+        wb_lv_kv **na = (wb_lv_kv **)wb_lv_arena_alloc(L, nc * sizeof(*na));
+        if (!na) return;
+        if (t->aidx) memcpy(na, t->aidx, t->acap * sizeof(*na));
+        else if (t->e) {
+            /* first build: pick up whatever integer keys the hash already holds */
+            for (size_t j = 0; j < t->cap; j++) {
+                wb_lv_kv *e = &t->e[j];
+                if (!e->used || e->tomb || e->k.t != WB_LV_INT || e->v.t == WB_LV_NIL) continue;
+                if (e->k.as.i >= 1 && (size_t)e->k.as.i <= nc) na[e->k.as.i - 1] = e;
+            }
+        }
+        t->aidx = na; t->acap = nc;
+    }
+    if ((size_t)i <= t->acap) t->aidx[i - 1] = f;
+}
+
+/* Public wrappers so the VM can take the mirror path without a call into this file's
+ * internals on every `a[i]`. */
+wb_lv_kv *wb_lv_table_ifind(wb_lv_table *t, int64_t i) { return ifind(t, i); }
+int wb_lv_table_imirrored(wb_lv_table *t, int64_t i) { return imirrored(t, i); }
+
 wb_lv_table *wb_lv_table_new(wb_lv *L, int narr, int nrec) {
     (void)narr; (void)nrec;
     return WB_LV_ALLOC(wb_lv_table, L);
@@ -386,8 +438,10 @@ void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
         wb_lv_error(L, "not enough memory");
         return;
     }
-    wb_lv_kv *f = tfind(t, k);
+    wb_lv_kv *f = (k.t == WB_LV_INT) ? ifind(t, k.as.i) : NULL;
+    if (!f) f = tfind(t, k);
     if (f) {
+        if (k.t == WB_LV_INT) aidx_put(L, t, k.as.i, f);   /* keeps a delete visible too */
         if (v.t == WB_LV_NIL) {                /* assigning nil deletes the key */
             /* A key deleted TWICE decremented count twice: tfind matches an
              * already-dead tombstone (that is what makes next(t, k) work), so
@@ -426,11 +480,18 @@ void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
     }
     t->e[j].k = k; t->e[j].v = v; t->e[j].used = 1; t->e[j].tomb = 0; t->e[j].dead = 0; t->count++;
     t->seq_dirty = 1;
+    if (k.t == WB_LV_INT) aidx_put(L, t, k.as.i, &t->e[j]);
 }
 
 wb_lv_value wb_lv_table_get(wb_lv *L, const wb_lv_table *tt, wb_lv_value k) {
     if (L->prof_on) L->prof.tg++;
-    wb_lv_kv *f = tfind((wb_lv_table *)tt, k);
+    wb_lv_table *t = (wb_lv_table *)tt;
+    if (k.t == WB_LV_INT) {
+        wb_lv_kv *m = ifind(t, k.as.i);
+        if (m) return m->v;
+        if (imirrored(t, k.as.i)) return wb_lv_nil();   /* mirrored range, absent */
+    }
+    wb_lv_kv *f = tfind(t, k);
     return f ? f->v : wb_lv_nil();
 }
 

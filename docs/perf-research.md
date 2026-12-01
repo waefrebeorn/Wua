@@ -731,3 +731,31 @@ Validation plan: the micro-benchmark above must drop to PUC's ~0.02, `files.lua:
 stays green, and the suite stays 25/25 -- and the mirror must be built ONLY for dense integer tables, so a
 sparse or mixed table pays nothing.
 
+## 415: integer-key mirror landed -- and what it did NOT fix
+
+`wb_lv_table` gained `aidx` (pointer mirror for integer keys 1..acap), built by doubling on insert, dropped on
+every rehash, capped at 2^20 entries. Reads and writes of `a[i]` take the mirror when the table has no metatable;
+`iments`/`wb_lv_table_get` still fall back to the hash for everything else.
+
+    zz_arr.lua (2M int reads + 200k writes)   0.090 -> 0.062      (PUC 0.016)
+    suite                                      25/25 AST and VM
+    files.lua:567 (table-layout canary)        green
+
+So the mirror is worth ~30% on array access and changes nothing else. Measured at the same time, the thing that
+actually dominates:
+
+    local s = 0
+    for i = 1, 20000000 do s = s + i end      PUC 0.063 / ours 0.203     3.2x
+
+A PURE arithmetic loop is already 3.2x, so per-instruction cost -- not table access -- is the wall, and the
+array number above is mostly that same 3.2x showing through.
+
+Next targets, in order of expected value:
+
+1. `wb_lv_value` is 24 bytes {enum t; union as; size_t slen}: every register move and every table slot carries
+   the string length that only strings need. PUC's TValue is 16 and keeps the length inside the TString. Dropping
+   `slen` from the value means `as.s` becomes an interned-string pointer -- a wide but mechanical refactor, and it
+   halves the cost of every copy.
+2. The dispatch loop: ADD does two tag checks, an overflow test, a fresh 24-byte value and a store; PUC's int
+   path is shorter because its stack slots are pre-tagged unions.
+

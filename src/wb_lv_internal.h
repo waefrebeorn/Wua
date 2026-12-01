@@ -320,6 +320,13 @@ typedef struct wb_lv_kv {
 } wb_lv_kv;
 struct wb_lv_table {
     wb_lv_kv *e; size_t cap, count;
+    /* INDEXED MIRROR for dense integer keys. `a[i]` in a loop is the single hottest
+     * shape in the benchmarks and the hash made it 4.5x PUC's array access (measured,
+     * docs/perf-research.md). aidx[i-1] points at the entry holding integer key i;
+     * NULL means "no mirror" and every lookup falls back to the hash. Pointers, not
+     * copies: 8 bytes per element, and the GC keeps tracing only e[]. Dropped on
+     * every rehash, because a rehash moves the entries it points at. */
+    wb_lv_kv **aidx; size_t acap;
     struct wb_lv_table *meta;
     unsigned ver;                    /* bumped on every write and on a metatable
                                       * change: inline caches validate against it */
@@ -341,6 +348,10 @@ struct wb_lv_table {
                                       * "light userdata" and it has no uservalue */
     void *ud_ptr;                    /* the identity a light userdata stands for */
 };
+/* the integer-key mirror (wb_lv_value.c): a fast `a[i]` path for the VM */
+wb_lv_kv *wb_lv_table_ifind(wb_lv_table *t, int64_t i);
+int wb_lv_table_imirrored(wb_lv_table *t, int64_t i);
+
 
 /* --------------------------------------------------------------- parser */
 
