@@ -8501,3 +8501,22 @@ What still has to be found is which call inside the hook resolves to the root ch
 the stack that `CALL` reads is the chunk instead of the intended global/local. That is a callee-operand bug, not
 an upvalue bug, and the constructor change is what exposes it.
 
+## 427: it is not the root chunk -- it is a chunk built by `load()`, and `cur_fn` survives the error
+
+Chased the ROOTCHUNK log to its source: the call at db.lua:472 from inside the hook is
+`pcall(load("a='joao'+1"))`. A chunk built by `load()` has `defline 0` and `nupvals 0` BY DESIGN, so item 426's
+"the hook re-enters the root chunk" reading was wrong -- the defline-0 function is the loaded fragment, and the
+duplicate banner has nothing to do with it.
+
+Three fixes were tried against the surviving bail (`op=51 idx=1 nupvals=0 defline=0`):
+
+* publish `cur_fn = fn.as.fn` around `wb_lv_call_lua_results` -- correct, KEPT (commit 47fd5f4), does not fix this;
+* save/restore `cur_fn`/`cur_cf` across `wb_lv_pcall`'s `setjmp` -- no effect on the bail, reverted here so it can
+  be re-applied with evidence rather than hope;
+* teach `GETUPVAL`/`SETUPVAL` that `_ENV` lives at index `nup` -- no effect, because `p->nup` for the executing
+  proto is 4, not 1: `idx=1` is a REAL upvalue of that proto and the frame simply is not that function.
+
+So the frame identity is still wrong after an error is caught, and the catch that returns is not
+`wb_lv_pcall`'s. Next step: print `L->cur_fn->defline` at every `wb_lv_pop_catch` exit and at `wb_lv_call_value`'s
+error return, so the exact unwind path that leaves the wrong function published is named instead of assumed.
+
