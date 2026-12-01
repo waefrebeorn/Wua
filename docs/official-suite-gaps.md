@@ -7930,3 +7930,17 @@ Next: print `a.name`/`a.namewhat` from inside that exact context. The trick that
 numbers is a wrapper that loads it (`dofile`) with `assert` overridden -- but that also changes the executor to
 the AST, so the compiled path needs the same trick applied from a C-side env var or a hook instead.
 
+## 399: a CAPTURED local callee was reported as an "upvalue" (db.lua:91 passes)
+
+`note_call` classified the callee with `find_local`, which only sees plain locals -- a captured local lives in a
+cell, so `find_local` missed it and the call fell through to `what = "upvalue"`. WUA_GIDBG printed it plainly:
+
+    GIDBG level=2 ix=1 nm=f nw=upvalue fn=?
+
+so db.lua:91's `a.namewhat == 'local'` could never hold. `find_loce` (which covers cells) fixes it. db.lua now
+gets PAST :91 and its next failure is a different, deeper one:
+
+    :25: wrong trace!!      (db.lua's `test`, comparing the line-hook events of a traced chunk)
+
+Suite 25/25 both executors; benchmarks unchanged (binarytrees 0.33 vs PUC 0.30, fannkuchredux 0.58).
+

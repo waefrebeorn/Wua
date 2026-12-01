@@ -72,6 +72,7 @@ static void bc_err(bcst *s) {
 typedef struct { int pc; const char *nm; const char *what; } bccall;
 static int emit(bcst *s, int op, int a, int b, int c, int bx);
 static int find_local(bcst *s, const char *name);
+static int find_loce(bcst *s, const char *name);
 
 /* Record the CALLEE's name/kind on the call instruction itself. PUC keeps exactly
  * this in the bytecode's debug info; without it a frame is named by whichever name-load
@@ -82,7 +83,10 @@ static void note_call(bcst *s, int pc, ex *callee, const char *method_name) {
     if (method_name) { nm = method_name; what = "method"; }
     else if (callee && callee->t == N_NAME && callee->name) {
         nm = callee->name;
-        if (find_local(s, callee->name) >= 0) what = "local";
+        /* find_loce, not find_local: a CAPTURED local lives in a cell and find_local
+         * does not see it, which made every such callee an "upvalue" (measured with
+         * WUA_GIDBG: `nw=upvalue` for a plain local `f` -- db.lua:91). */
+        if (find_loce(s, callee->name) >= 0) what = "local";
         else if (callee->i < 0) what = "global";
         else what = "upvalue";
     } else if (callee && callee->t == N_INDEX && callee->e2 && callee->e2->t == N_STR) {
