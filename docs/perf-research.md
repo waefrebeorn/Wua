@@ -853,3 +853,23 @@ the whole return list):
 Not attempted yet: db.lua cannot be closed without it (`deep`-style recursion in calls.lua:119 overflows), and
 `self_fn` (item 428) has to land first or the chunk bails before reaching the tail calls.
 
+## 459: controlled A/B on the ADD fast path -- the struct copy is NOT the cost, -O2 is worth 11%
+
+20M-iteration `s = s + i` loop, three runs each, medians:
+
+    clean   -O1                       0.159 s
+    patched -O1 (no struct copies)    0.158 s      <- within noise
+    clean   -O2                       0.141 s      <- 11% better than -O1
+    reference (PUC 5.4.8, same host)  0.057 s
+
+The "L_ADD moves 48 bytes because it copies two 16-byte values through temporaries" theory is REFUTED: rewriting it
+to read through `const wb_lv_value *` and store the two result fields in place changes nothing at -O1. The
+compiler already keeps those in registers.
+
+What does move: `-O2`, which is a build-flag change worth 11% on this loop and costs nothing. Ours at -O2 is 2.5x
+the reference, down from 2.8x measured at the start of this session.
+
+Instrumentation note for whoever repeats this: the probe must print ONLY the elapsed time. A probe that prints
+"s=20M loop" lets a `[\d.]+` match the wrong number and every run reports the same value (measured twice before
+noticing).
+
