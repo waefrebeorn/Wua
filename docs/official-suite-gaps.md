@@ -8330,3 +8330,30 @@ come out as 4 instead of 31, a size that looks like progress and is not.
 
 Next: find what bails. `WUA_BCDBG` prints "BAIL at ..." with the pc, so run db.lua with it and read the last one.
 
+## 419: the table-constructor fix WORKS for :446 and breaks a CLOSURE capture
+
+The right place to fix `{f(table.unpack(a,1,30))}` is the constructor's expanding field: it compiled its
+arguments one-by-one with `expr()`, which gave the inner call C==0 as a plain CALL, so nothing ever published the
+expanded count. Routing them through `compile_args_at` -- the same path a normal call's argument list uses, and
+the same rule PUC applies in both `funcargs` and `lastlistfield` -- makes the codegen
+
+    CALLVAR src, na, 2      (inner call expands, results published)
+    SETLIST r, src, 0, pos+1
+
+and the probe becomes exact:
+
+    {table.unpack(a)}       -> 100      {table.unpack(a,1,3)} -> 3
+    {f(table.unpack(a,1,30))} -> 31, [1]=3, [2]=1, [31]=30
+    suite                   25/25 AST and VM
+
+but db.lua regressed to an UNNAMED assertion with its banner printed twice (a runtime bail re-running the chunk).
+`WUA_BCDBG` names it: 6 BAILs, the first at `pc=21/27 line=473`, which is the hook function defined at db.lua:468
+-- `debug.sethook(function (e) ... end)`. pc 22 is a CLOSURE whose upvalue plan says "capture the parent's cell
+for `debug`"; `cells[idx]` is NULL there, so `L_CLOSURE` refuses. The baseline has ZERO bails, so the constructor
+change shifts something the cell plan depends on: register/slot numbering in the ENCLOSING function, where a
+local that must be a box is declared.
+
+Reverted; tree green again (suite 25/25, db.lua :446). Next attempt must keep the constructor's register
+discipline identical to the old loop's -- the cell plan is keyed by SLOT, and `compile_args_at` allocates its
+arguments from `src+1` while the old code allocated them with `newreg()` in a different order.
+
