@@ -1101,6 +1101,12 @@ static void stmt_do(bcst *s, ex *e) {
     case N_ASSIGN: {
         int nt = e->nlist, nv = (int)(intptr_t)e->e4;
         ex **vals = (ex **)e->keys;
+        if (s->parent && e->list) for (int t0i = 0; t0i < nt; t0i++) {
+            ex *tx = e->list[t0i];
+            if (tx && tx->t == N_NAME && tx->name && tx->i >= 0 &&
+                strcmp(tx->name, "_ENV") != 0 && find_loce(s, tx->name) < 0)
+                (void)resolve_upval(s, tx->name);
+        }
         if (nt != nv || nt > 1) {   /* nt>1 also: `x,y = y,x` must read BOTH first */
             /* MULTIPLE ASSIGNMENT (`a, b = 1, 2`, `a, b = unpack(t)`, `a, b = f()`):
              * every value is evaluated into its own register FIRST, then the

@@ -8754,3 +8754,27 @@ post-pass at function end builds the permutation (bc's order -> parser's order) 
 SETUPVAL bx operand plus `upn[]`. (b) is contained: ~30 lines, one pass over the proto's code, no effect on name
 resolution or scope analysis. Shadowing is safe because both sides key on the declaration, not the string.
 
+## 439: the LHS pre-pass was never the regression -- calls.lua :404 -> :434, and 437/438 were misattributed
+
+Correcting items 437 and 438. Both blamed `calls.lua:1: arithmetic on a nil value (global 'a1')` on the compiler
+pre-resolve pass and reverted it. That attribution was WRONG, and the way it went wrong is worth recording:
+
+* `calls.lua:434` (inside the 200-upvalue `do` block) fails on the OLD build too. The old build never reached it
+  because it died earlier at :404 -- so the error line changed when the pre-pass landed, and I read "a new failure
+  appeared" instead of "the old failure is gone and the next one is showing".
+* Reproduced on both builds directly: a standalone copy of lines 414-435 fails identically with and without the
+  pre-pass, and `WUA_BCDUMP` output for the two builds is byte-identical.
+
+So the pre-pass (register target names before compiling values, `s->parent` only, `_ENV` excluded) is committed:
+
+    calls.lua VM   :404 -> :434      matrix 91/94, reds unchanged (calls/vm :434, db/vm :474, db/ast :411)
+
+and `debug.setupvalue(x,1,"hi")` now reports `"a"`, matching the reference.
+
+**Next**: calls.lua:434 is `debug.upvaluejoin(f, i, h, 1)` over 200 upvalues followed by `f() == 10*nup`. The
+standalone reproducer is `probes/zz_200b.lua` (lines 414-435 of calls.lua); it fails on every build so far with
+`arithmetic on a nil value (global 'a1')`, i.e. the join does not reach the reloaded closure's cells.
+
+Lesson for the log: when a suite's failure LINE moves forward after a change, that is progress; verify against the
+previous build before calling it a regression.
+
