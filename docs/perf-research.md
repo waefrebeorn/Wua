@@ -6,6 +6,12 @@ Reproduce with `tests/bench.lua` on both engines; numbers are self-timed with `o
 
 ## 1. Our own profile, first (measure before theorising)
 
+> **Historical (AST evaluator era).** Every ratio in this section and in section 3 was measured
+> before the register VM became the default. The current numbers are in the last section,
+> "Per-operation ratios, re-measured"; the 130-450x figures below describe `wb_lv_eval.c`, which
+> `WUA_VM=0` still selects. They are kept because the analysis of *why* a name-lookup interpreter
+> loses is what motivated the VM.
+
 | bench | iterations | PUC 5.4.8 | Wua | ratio |
 |---|---|---|---|---|
 | loop (numeric for, `s=s+i`) | 2,000,000 | 0.006 s | 1.724 s | **287x** |
@@ -982,3 +988,56 @@ collected. PUC returns `false` for that probe and the VM agreed; the AST evaluat
 nothing, collected, and returned `true` -- so the test encoded the divergence. The probe now
 concatenates the loop counter, which keeps it about implicit collection, and all three
 interpreter configurations agree.
+
+## Per-operation ratios, re-measured (tests/bench_ops.lua, self-timed, VM default)
+
+Method matters more than the numbers: this host's process startup alone is ~38 ms with
+occasional 90-150 ms outliers on BOTH engines, so a benchmark that finishes in 40 ms measures
+the loader, and a 200k-call micro-benchmark is 80% noise. `tests/bench_ops.lua` therefore times
+each workload with `os.clock()` **inside one process**, warm, and prints the elapsed time
+rather than values. Reproduce with `build/wf.exe tests/bench_ops.lua` and the same file under
+`lua54ref.exe`.
+
+| op | iterations | PUC 5.4.8 | Wua | ratio |
+| --- | --- | --- | --- | --- |
+| numeric for, `s = s + i` | 2,000,000 | 0.0060 s | 0.0140 s | 2.3x |
+| `f(x)` per iteration | 1,000,000 | 0.0130 s | 0.0400 s | 3.1x |
+| upvalue read/write (`inc()`) | 1,000,000 | 0.0110 s | 0.0470 s | 4.3x |
+| dense array write+read (`t[i]=i`, `s=s+t[i]`) | 400,000 ops | 0.0030 s | 0.0350 s | **11.7x** |
+| method call `o:m(x)` | 300,000 | 0.0060 s | 0.0250 s | 4.2x |
+| closure creation | 100,000 | 0.0110 s | 0.0550 s | 5.0x |
+| `s = s .. "x"` | 20,000 | 0.0360 s | 0.0840 s | 2.3x |
+| `table.sort` of 20k | 20,000 | 0.0040 s | 0.0070 s | 1.8x |
+| float `%` | 1,000,000 | 0.0150 s | 0.0690 s | 4.6x |
+| integer `%` | 1,000,000 | 0.0060 s | 0.0290 s | 4.8x |
+| `assert(x)` | 300,000 | 0.0040 s | 0.0230 s | 5.8x |
+| float `random()` + `2^bit` + `% 1` (math.lua's block) | 530,000 | 0.0340 s | 0.0900 s | 2.6x |
+
+Geometric mean ~3.5x, worst 11.7x -- not the 130-450x of section 1, which measured the AST
+evaluator on the same machine.
+
+What the shape says now:
+
+* **The library is not the gap.** `table.sort`, string concatenation, `random`, `pow`,
+  `tostring`, `string.format`, `tonumber` and `math.floor` are all within 2.5x, several of them
+  faster than PUC.
+* **Every remaining gap is a table write or a call.** The single worst row is dense array
+  access, 400k operations at 87 ns each. That is not hashing cost -- it is that a dense integer
+  key takes the *general* path: `wb_lv_table_set` probes an open-addressed hash, keeps a
+  tombstone-aware aux index (`aidx_put`), bumps `ver` (invalidating inline caches) and sets
+  `seq_dirty`, all per element. PUC puts the same write in a flat array part with a bounds
+  check.
+* `assert`, `math.max/min` and every other C function pay a uniform call overhead (~5x), the
+  same overhead the `call` and `method` rows show. Fixing call setup moves five rows at once;
+  fixing the array part moves the worst one.
+
+### A caution the numbers earned
+
+`math.lua` reads 5-8x slower than PUC in wall-clock (`46-103 ms` vs `350-603 ms`, six runs
+each) and that *looks* like a single hot construct. It is not: the file contains a statistics
+retry loop (`goto doagain`) whose trip count is seed-dependent, and both engines draw the
+identical random sequence (verified: same `up`/`low`/bit-counts to six decimals), so the retry
+count is the same and the gap is the *per-iteration* cost of that loop's body, ~3x, multiplied
+by however many retries the statistics demand. Bisecting the file by line prefix showed the
+step where it appears, but neighbouring prefixes varied 14 ms vs 70 ms -- startup noise, not
+code. Trust `os.clock` inside the process, never a wall-clock delta around a short run.
