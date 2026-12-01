@@ -669,3 +669,21 @@ Benchmarks (best of 3): binarytrees 12 0.33 s (PUC 0.30), spectralnorm 300 0.61 
 Safety: the guard is exact. A call is the only way this frame can trigger a collection (calls are exactly
 what sets `may_alloc`), and the parameters are still written explicitly, with a missing argument as nil.
 
+## Measurement hygiene: never pick the "newest" binary by name
+
+Scratch binaries are named `wua_<tag>_<seconds % 10000>.exe`, so a lexicographic glob
+(`sorted(glob('wua_final_*.exe'))[-1]`) picks by the RANDOM-LOOKING suffix, not by build time. That produced a
+false 35x regression report (fannkuchredux 20.6 s against 0.68 s for the same tree) because the "newest" match
+was actually an old experimental build that falls back to the AST -- it printed no `BC: ran` line, no proto dump
+and no ENTER, which is the tell that the VM never ran at all.
+
+Rebuilt from HEAD and timed properly:
+
+    binarytrees  PUC 0.25 / VM 0.21      (we are faster)
+    fannkuch 9   PUC 0.10 / VM 0.68      (6.8x)
+    nbody 10000  PUC 0.03 / VM 0.13      (4.3x)
+    spectralnorm PUC 0.30 / VM 0.28      (parity)
+
+So the standing performance gaps are exactly fannkuchredux and nbody, not a cliff. Compare build TIMES, or keep the
+path in the name, before drawing a conclusion from a timing.
+
