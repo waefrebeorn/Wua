@@ -9071,3 +9071,18 @@ delivered -- `debug.sethook` is a C function, so `fire_hook(L, 2, ...)` in the C
 hook mask is armed *during* that call, so the event may be dropped by an `in_hook`/mask check that runs before the
 mask is set.
 
+## 455: the trigger was UNINITIALISED -- `hook_trig == 0` looked like "frame 0"
+
+Both earlier attempts at the hook trigger-frame mapping (449, 454) "broke locals.lua". The cause was not the level
+arithmetic at all: `wb_lv` is calloc'd, so `hook_trig` started at 0 and every call/return hook satisfied
+`hook_trig >= 0`, taking the line-hook branch and resolving level 2 to frame 0 -- the chunk -- which is exactly the
+"=chunk" rows that showed up in the instrumented `checktable`.
+
+    L->hook_trig = -1;      /* no hook event in flight */
+
+With that, the trigger mapping is safe: **locals.lua green, db.lua VM :474 -> :535**, matrix 26/28 with db the
+only red (AST :411, VM :535).
+
+Two turns were spent re-deriving a level-arithmetic theory for what was an initialisation bug. The check that
+would have found it immediately: print the field's value at hook entry instead of only the derived index.
+

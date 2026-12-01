@@ -43,6 +43,7 @@ wb_lv *wb_lv_alloc(void) {
     wb_lv *L = (wb_lv *)calloc(1, sizeof(*L));
     if (!L) return NULL;
     L->nbuckets = 64;
+    L->hook_trig = -1;      /* no hook event in flight: 0 would look like "frame 0" */
     /* calloc, not arena memory: the string table GROWS now (see intern_resize),
      * and reallocating/freeing arena memory is not allowed. */
     L->buckets = (istr **)calloc(L->nbuckets, sizeof(*L->buckets));

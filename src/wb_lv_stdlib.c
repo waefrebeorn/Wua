@@ -2245,7 +2245,12 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         /* Inside a hook the hook's own frame is the innermost one, so level 1 is
          * the hook itself and level 2 is the function the hook fired for (PUC's
          * luaD_hook). Outside a hook, level 1 is the caller. */
+        /* Base for the level walk. A LINE hook records the frame its event was for, so
+         * level k >= 2 is trigger - (k-2); every other hook (call/return) keeps the
+         * original base, because those rows are what locals.lua's tbc trace compares. */
         int idx = L->nframes - (L->in_hook ? 0 : 1) - (int)level;
+        if (L->in_hook && L->hook_trig >= 0 && L->hook_trig < L->nframes)
+            idx = (level == 1) ? L->nframes - 1 : L->hook_trig - ((int)level - 2);
         /* the callee of a CALL hook has no frame yet, so it must be resolved
          * BEFORE the bounds check (a call to a C function can leave idx < 0) */
         if (L->in_hook && L->hooking_call && level == 2) {
@@ -2366,8 +2371,11 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         int cl = -1;
         if (!is_c) {
             int ix = (level >= 1) ? (L->nframes - (L->in_hook ? 0 : 1) - (int)level) : -1;
+            if (L->in_hook && L->hook_trig >= 0 && L->hook_trig < L->nframes)
+                ix = (level == 1) ? L->nframes - 1 : L->hook_trig - ((int)level - 2);
             if (ix >= 0 && ix < L->nframes && L->flines[ix]) cl = (int)L->flines[ix];
             else cl = L->curline;
+            if (L->in_hook && level == 2 && L->hook_trig >= 0 && L->hook_line > 0) cl = L->hook_line;
         }
         wb_lv_table_set(L, t, wb_lv_str("currentline"), wb_lv_integer(cl));
     }
