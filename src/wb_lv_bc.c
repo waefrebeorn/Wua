@@ -305,6 +305,33 @@ static int le_safe_inplace(ex *e) {
     }
 }
 
+static int uses_name(ex *e, const char *nm);
+
+/* Compiling `e` INTO the register r is only safe while nothing that runs LATER reads
+ * the variable living in r: `y = (y * 2) + y` wrote 2*y into y's own register and then
+ * added the NEW y, giving 12 where PUC gives 9. Only the RIGHT operand can be affected
+ * (the left one is read as it is compiled), so skip in-place whenever it mentions a
+ * local stored in r. */
+static int dest_alias_risk(bcst *s, int r, ex *rhs) {
+    if (!rhs || r < 0) return 0;
+    for (int i = 0; i < s->nloc; i++)
+        if (s->loc[i].slot == r && s->loc[i].name && uses_name(rhs, s->loc[i].name)) return 1;
+    return 0;
+}
+
+/* `x = <value>` may compile straight into x's own register only when the value reads x
+ * AT MOST as its leftmost operand and never on the right-hand side (`x = x + 1` yes,
+ * `x = (x*2) + x` no). */
+static int inplace_ok_for_local(bcst *s, ex *v, const char *nm) {
+    if (!v || !le_safe_inplace(v)) return 0;
+    (void)s;
+    if (!uses_name(v, nm)) return 1;                 /* does not read the target at all */
+    if (v->t == N_BINOP && v->e1 && v->e1->t == N_NAME && v->e1->name &&
+        !strcmp(v->e1->name, nm))
+        return !uses_name(v->e2, nm);                /* x = x <op> <rest without x> */
+    return 0;
+}
+
 /* Compile a value into a fresh (or given) register. */
 static int expr(bcst *s, ex *e, int dest) {
     if (!e || !s->ok) { bc_err(s); return 0; }
@@ -536,6 +563,7 @@ static int expr(bcst *s, ex *e, int dest) {
          * With this branch it concatenated the wrong registers and `"'"..token.."'"`
          * produced `'''` for every token (errors.lua:40). */
         if (e->op != T_CONCAT && le_safe_inplace(e->e1) &&
+            !dest_alias_risk(s, r, e->e2) &&
             !(e->e1 && e->e1->t == N_NAME && find_local(s, e->e1->name) >= 0)) {
             int la = expr(s, e->e1, r);
             int lb = (e->e2 && e->e2->t == N_NAME && find_local(s, e->e2->name) >= 0)
@@ -1065,7 +1093,7 @@ static void stmt_do(bcst *s, ex *e) {
              * very end (arithmetic, unary, constants, name reads) -- a call or a table
              * constructor needs a temp because its arguments occupy the registers above
              * the destination. */
-            if (le >= 0 && !s->loc[le].is_cell && le_safe_inplace(vals[i])) {
+            if (le >= 0 && !s->loc[le].is_cell && inplace_ok_for_local(s, vals[i], t->name)) {
                 int t0i = s->nextreg;
                 int slot = s->loc[le].slot;
                 if (expr(s, vals[i], slot) >= 0) { s->nextreg = t0i; continue; }
