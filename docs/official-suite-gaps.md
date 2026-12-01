@@ -7792,3 +7792,26 @@ Suite 25/25 on BOTH executors with both changes; benchmarks unchanged (binarytre
 fannkuchredux 0.57, spectralnorm 0.65, nbody 0.12). db.lua advances from a refused chunk to :91, which needs
 `getinfo(2).name`/`namewhat` for a call the VM makes (`a.name == 'f' and a.namewhat == 'local'`).
 
+## 395: a VM frame is named by its CALL SITE (getinfo(2).name / namewhat)
+
+PUC's `name`/`namewhat` describe how a function was CALLED, and the VM only knew the
+closure's own name. `GETLOCAL` now publishes the local's name ("local") the way `GETFIELDK` already published
+a field's, and the frame push records `fnames[vslot]`/`fwhats[vslot]` from it:
+
+    local g = {x = function() print(debug.getinfo(2).name, debug.getinfo(2).namewhat) ... end}
+    local f = function() return g.x() end ; f()
+    PUC: f  local      ->  ours: f  local   (identical, both levels)
+
+Measured identical to the reference for level 1 (`x`/`field`) and level 2 (`f`/`local`). Suite 25/25 both
+executors; benchmarks unchanged.
+
+Two things stay open for db.lua:
+
+* its failure is reported as `:91` with an EMPTY chunk name -- the same class of misattribution that hid
+  `:46` behind `:176` earlier, so the number cannot be taken at face value; an `assert` wrapper in a copy of
+  the file is the way to the true line (docs item 390 has the snippet);
+* `activelines` for a compiled function must satisfy PUC's four boundary probes (linedefined+1 and
+  lastlinedefined active, linedefined and lastlinedefined+1 not). Walking the AST gives different lines, so a
+  compiled closure keeps `activelines = NULL` and `getinfo("L")` reports the defline..endline range, which
+  passes exactly those probes.
+

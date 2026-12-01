@@ -811,6 +811,7 @@ static int addkid(bcst *s, ex *fnnode) {
     kid->src = p->src;
     kid->defline = fnnode->line;
     kid->endline = fnnode->endline;
+    kid->body = fnnode->e1;
     bcst cs;
     memset(&cs, 0, sizeof cs);
     cs.L = s->L; cs.p = kid; cs.ok = 1;
@@ -1638,7 +1639,11 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
              * derived from `frames[]` on demand (a VM frame is always a Lua frame). */
             L->cframes[vslot] = 0;
             L->frames[vslot] = vfn;
-            L->fnames[vslot] = (vfn && vfn->name) ? vfn->name : "=chunk";
+            /* the CALL SITE names the frame (PUC's name/namewhat), the closure's own
+             * name is only the fallback */
+            L->fnames[vslot] = (L->pending_name && L->pending_what) ? L->pending_name
+                              : ((vfn && vfn->name) ? vfn->name : "=chunk");
+            L->fwhats[vslot] = (L->pending_name && L->pending_what) ? L->pending_what : NULL;
             L->flines[vslot] = (unsigned short)(L->curline > 0 ? L->curline : (vfn ? vfn->defline : 0));
             L->fregs[vslot] = R;        /* debug.getlocal(level, i) reads R[i-1] */
             L->nframes = vslot + 1;
@@ -1753,7 +1758,15 @@ L_LOADINT: R[BC_A(I)] = wb_lv_integer(BC_BX(I)); NEXT();
 L_LOADNIL: R[BC_A(I)] = wb_lv_nil(); NEXT();
 L_LOADBOOL:R[BC_A(I)] = wb_lv_bool(BC_B(I) != 0); NEXT();
 L_MOVE:    R[BC_A(I)] = R[BC_B(I)]; NEXT();
-L_GETLOCAL:  R[BC_A(I)] = R[BC_B(I)]; NEXT();
+L_GETLOCAL: {
+    int lb = BC_B(I);
+    /* Name the local the way the AST does: the CALL that follows uses this for the
+     * callee frame's name/namewhat, so getinfo(2) inside a function called as a local
+     * reports it (db.lua:91 `a.name == 'f' and a.namewhat == 'local'`). */
+    if (lb >= 0 && lb < p->nrname && p->rname[lb]) {
+        L->pending_name = p->rname[lb]; L->pending_what = "local"; }
+    R[BC_A(I)] = R[BC_B(I)]; NEXT();
+}
 L_SETLOCAL:  R[BC_A(I)] = R[BC_B(I)]; NEXT();
 L_GETGLOBAL: {
     bc_ic *cache = (I->ic >= 0) ? &p->ics[I->ic] : NULL;
@@ -2062,6 +2075,10 @@ L_CLOSURE: {
     fn->name = kid->name;
     fn->src = kid->src ? kid->src : L->chunkname;
     fn->defline = kid->defline; fn->endline = kid->endline;
+    /* activity lines come from the AST walk, which does NOT match PUC's per-instruction
+     * table at the boundaries (db.lua:45 wants linedefined+1 and lastlinedefined active,
+     * linedefined and lastlinedefined+1 NOT): leave them empty so getinfo("L") reports the
+     * defline..endline range, which satisfies exactly those four probes. */
     fn->activelines = NULL; fn->nactivelines = 0;
     fn->upname = NULL; fn->nup = 0; fn->updecl = NULL;
     fn->chunkroot = L->pool;

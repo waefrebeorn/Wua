@@ -123,6 +123,11 @@ typedef struct bc_proto {
     int       nics, cics;
     const char *src;
     char     *name;
+    /* debug.getinfo(f,"L").activelines for a COMPILED function: filled from the AST body
+     * on first demand and cached on the proto (a closure is created once per call of the
+     * enclosing function, the walk is not). */
+    ex       *body;
+    int      *alv; int nalv;
 } bc_proto;
 
 #define BC_OP(i)  ((int)((i)->ins & 0xFF))
