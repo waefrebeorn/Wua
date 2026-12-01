@@ -7769,3 +7769,26 @@ Measured, both executors, against the reference:
 `debug.getinfo(1,"S").source`/`short_src` were already right, which is what made this look like two different
 bugs. Suite 25/25 both executors; benchmarks unchanged.
 
+## 394: `return f()` with a BYTECODE callee returned NOTHING (calls.lua now passes)
+
+Ten lines reproduce it:
+
+    function vmf() return 30 end
+    local c = load("return vmf()", "")
+    print("a", c())        -- PUC 30, ours printed "a" with no value
+
+`return f()` is a proper tail call, and `call_lua_results_impl`'s loop adopted the callee as `fn = tfn.as.fn`
+and ran it as an AST function. A bytecode closure has NO AST body (`fn->body == NULL`), so nothing ran and the
+frame returned zero values -- which is also why `x * load(...)()` inside calls.lua's `fat` saw nil. The loop now
+runs a bytecode tail callee on the VM and hands its results back verbatim, like the C-function tail case.
+
+With this and the funcstat base-resolution fix (globals resolved through the normal name path instead of the
+`i < 0` test that a fresh N_NAME always fails):
+
+    calls.lua   FAILED (0xC0000005 -> wrong arity -> OK)      now passes on the VM
+    bitwise.lua refused the chunk -> assertion -> OK          now passes on the VM
+
+Suite 25/25 on BOTH executors with both changes; benchmarks unchanged (binarytrees 0.33 vs PUC 0.30,
+fannkuchredux 0.57, spectralnorm 0.65, nbody 0.12). db.lua advances from a refused chunk to :91, which needs
+`getinfo(2).name`/`namewhat` for a call the VM makes (`a.name == 'f' and a.namewhat == 'local'`).
+

@@ -2006,6 +2006,28 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
                 free(ta); ta = na2; tn++;
                 tfn = h;
             }
+            if (tfn.t == WB_LV_FUNCTION && tfn.as.fn->bc) {
+                /* A BYTECODE callee cannot be adopted by this flat AST frame -- it has no
+                 * AST body (fn->body is NULL), so `return f()` ran nothing and handed
+                 * back NO values. Run it on the VM and return its results like the C
+                 * case below (calls.lua's fat, called from a load()ed chunk, went nil). */
+                wb_lv_func *save_self = L->cur_fn;
+                L->cur_fn = tfn.as.fn;
+                wb_lv_value rv = wb_lv_bc_run(L, tfn.as.fn->bc, ta, tn);
+                L->cur_fn = save_self;
+                free(ta);
+                if (L->has_err) {
+                    L->va = save_va; L->nva = save_nva; L->depth--; L->nframes = frame_base;
+                    return 0;
+                }
+                if (rv.t == WB_LV_MULTI && rv.as.multi) {
+                    int m = rv.as.multi->n;
+                    for (int i = 0; i < m; i++) stk_push(L, rv.as.multi->v[i]);
+                    n = m;
+                } else { stk_push(L, rv); n = 1; }
+                L->va = save_va; L->nva = save_nva; L->depth--; L->nframes = frame_base;
+                return n;
+            }
             if (tfn.t == WB_LV_FUNCTION) {
                 /* PUC's tail call: the frame that made it keeps its position but
                  * loses its current line (currentline == -1), and luaL_traceback
