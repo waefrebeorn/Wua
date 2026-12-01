@@ -55,6 +55,7 @@ typedef struct bcst {
     struct { const char *name; int pc; } glab[64]; int nglab;
     int ups[32][2];                    /* upvalue plan: {instack, index}    */
     int nups;
+    void *cn; int ncn, ccn;            /* call-site debug info (note_call)  */
     int ok;
 } bcst;
 
@@ -66,6 +67,44 @@ static void bc_err(bcst *s) {
         fprintf(stderr, "BC: FIRST refusal node type %d (line %d) nextreg=%d nloc=%d ncode=%d depth=%d\n",
                 s->last_t, s->last_line, s->nextreg, s->nloc, s->p->ncode, s->depth);
     s->ok = 0;
+}
+
+typedef struct { int pc; const char *nm; const char *what; } bccall;
+static int emit(bcst *s, int op, int a, int b, int c, int bx);
+static int find_local(bcst *s, const char *name);
+
+/* Record the CALLEE's name/kind on the call instruction itself. PUC keeps exactly
+ * this in the bytecode's debug info; without it a frame is named by whichever name-load
+ * ran last, so `assert(f() == 'x')` named f's frame after an argument helper
+ * (db.lua:91 needs `f`/`local`). */
+static void note_call(bcst *s, int pc, ex *callee, const char *method_name) {
+    const char *nm = NULL, *what = NULL;
+    if (method_name) { nm = method_name; what = "method"; }
+    else if (callee && callee->t == N_NAME && callee->name) {
+        nm = callee->name;
+        if (find_local(s, callee->name) >= 0) what = "local";
+        else if (callee->i < 0) what = "global";
+        else what = "upvalue";
+    } else if (callee && callee->t == N_INDEX && callee->e2 && callee->e2->t == N_STR) {
+        nm = callee->e2->str; what = "field";
+    }
+    if (!nm || !what) return;
+    if (s->ncn >= s->ccn) {
+        int nc = s->ccn ? s->ccn * 2 : 16;
+        bccall *nl = (bccall *)wb_lv_arena_alloc(s->L, (size_t)nc * sizeof(bccall));
+        if (!nl) return;
+        if (s->ncn) memcpy(nl, s->cn, (size_t)s->ncn * sizeof(bccall));
+        s->cn = nl; s->ccn = nc;
+    }
+    bccall *lst = (bccall *)s->cn;
+    lst[s->ncn].pc = pc; lst[s->ncn].nm = nm; lst[s->ncn].what = what; s->ncn++;
+}
+
+static int emit_call(bcst *s, int op, int a, int b, int c, int bx, ex *callee,
+                     const char *method_name) {
+    int pc = emit(s, op, a, b, c, bx);
+    note_call(s, pc, callee, method_name);
+    return pc;
 }
 
 static int emit(bcst *s, int op, int a, int b, int c, int bx) {
@@ -519,7 +558,8 @@ static int expr(bcst *s, ex *e, int dest) {
             expr(s, e->list[i], ar);
             nargs++;
         }
-        emit(s, BC_CALL, base, nargs, 0, 0);
+        emit_call(s, BC_CALL, base, nargs, 0, 0, e->e1,
+                  (e->e2 && e->e2->t == N_STR) ? e->e2->str : NULL);
         s->nextreg = t0;
         return r;
     }
@@ -535,11 +575,11 @@ static int expr(bcst *s, ex *e, int dest) {
         if (!s->ok) return r;
         if (tail == 2) {
             emit(s, BC_VARARGS, base + 1 + nargs, 0, 0, 0);
-            emit(s, BC_CALLVAR, base, nargs, 0, 0);
+            emit_call(s, BC_CALLVAR, base, nargs, 0, 0, e->e1, NULL);
         } else if (tail == 1) {
-            emit(s, BC_CALLVAR, base, nargs, 1, 0);
+            emit_call(s, BC_CALLVAR, base, nargs, 1, 0, e->e1, NULL);
         } else
-            emit(s, BC_CALL, base, nargs, 0, 0);
+            emit_call(s, BC_CALL, base, nargs, 0, 0, e->e1, NULL);
         s->nextreg = t0;
         return r;
     }
@@ -1482,7 +1522,19 @@ int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
         declare(&s, params[i], slot);
     }
     block(&s, body);
-    emit(&s, BC_RETURN, 255, 0, 0, 0);      /* fall-through return */
+    emit(&s, BC_RETURN, 255, 0, 0, 0);
+    if (s.ncn > 0) {
+        p->cname = (const char **)wb_lv_arena_alloc(L, (size_t)p->ncode * sizeof(char *));
+        p->cwhat = (const char **)wb_lv_arena_alloc(L, (size_t)p->ncode * sizeof(char *));
+        if (p->cname && p->cwhat) {
+            memset(p->cname, 0, (size_t)p->ncode * sizeof(char *));
+            memset(p->cwhat, 0, (size_t)p->ncode * sizeof(char *));
+            bccall *lst = (bccall *)s.cn;
+            for (int k = 0; k < s.ncn; k++)
+                if (lst[k].pc >= 0 && lst[k].pc < p->ncode) {
+                    p->cname[lst[k].pc] = lst[k].nm; p->cwhat[lst[k].pc] = lst[k].what; }
+        }
+    }      /* fall-through return */
     p->maxregs = s.maxreg + 8;
     p->ncells = s.ncells;
     p->nup = s.nups;
@@ -1952,6 +2004,11 @@ L_FORLOOP: {
     }
 }
 L_CALL: {
+    /* the CALLEE's name travels on the instruction (note_call); pending_* stays as the
+     * fallback for operands loaded earlier */
+    if (p->cname) { int cpc = pc - 1;
+        if (cpc >= 0 && cpc < p->ncode && p->cname[cpc]) {
+            L->pending_name = p->cname[cpc]; L->pending_what = p->cwhat[cpc]; } }
     int a = BC_A(I), n = BC_B(I), nres = BC_C(I);
     if (__builtin_expect(bc_calldbg, 0)) { bc_ncall++; if (R[a].t == WB_LV_FUNCTION && R[a].as.fn->bc) bc_nfast++; }
     if (nres > 0) {
@@ -2183,6 +2240,11 @@ L_CALLALL: {
     }
 }
 L_CALLVAR: {
+    /* the CALLEE's name travels on the instruction (note_call); pending_* stays as the
+     * fallback for operands loaded earlier */
+    if (p->cname) { int cpc = pc - 1;
+        if (cpc >= 0 && cpc < p->ncode && p->cname[cpc]) {
+            L->pending_name = p->cname[cpc]; L->pending_what = p->cwhat[cpc]; } }
     int a = BC_A(I), nfixed = BC_B(I);
     int nres3 = (BC_C(I) == 3) ? BC_BX(I) : 0;
     int n2 = nfixed + (BC_C(I) == 1 ? last_n : va_n);

@@ -128,6 +128,11 @@ typedef struct bc_proto {
      * enclosing function, the walk is not). */
     ex       *body;
     int      *alv; int nalv;
+    /* debug info ON THE CALL INSTRUCTION (PUC keeps it in the bytecode): the name and
+     * kind of the callee, so a frame is named by its CALL SITE rather than by a single
+     * global pair -- `assert(f() == 'x')` names f's frame with the argument's helper
+     * otherwise (db.lua:91). Indexed by pc, NULL where the instruction is not a call. */
+    const char **cname; const char **cwhat;
 } bc_proto;
 
 #define BC_OP(i)  ((int)((i)->ins & 0xFF))

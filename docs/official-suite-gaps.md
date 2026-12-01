@@ -7890,3 +7890,26 @@ debug info ON THE CALL INSTRUCTION (which register held the callee), not a globa
 The fix is to record name/namewhat per CALL instruction at COMPILE time (the compiler still has the callee
 expression) and read it in the CALL handlers; `pending_*` stays as the fallback for the AST path.
 
+## 398: the callee's name lives ON THE CALL INSTRUCTION
+
+`pending_name` was a single global pair, so a frame was named by whichever name-load ran last: with
+`assert(f() == 'xixi')` the VM emits GETGLOBAL assert, GETLOCAL f, CALL f, CALL assert, and the frame for `f`
+got the argument helper's name. PUC does not have this problem because the name is debug info on the call
+instruction.
+
+The compiler now records {pc, name, namewhat} for every CALL/CALLVAR/CALLALL whose callee is a name, a field or
+a method (`note_call`), and `wb_lv_bc_compile` materialises `bc_proto.cname/cwhat` indexed by pc. The CALL
+handlers read them before invoking; `pending_*` stays as the fallback for operands loaded earlier.
+
+Measured with WUA_TRACE on db.lua -- the frame names are now right where they were nonsense:
+
+    before:  [1] Lua checkactivelines:96   [0] Lua =chunk:97
+    after:   [1] Lua f:96                  [0] Lua =chunk:97
+
+Suite 25/25 on both executors; benchmarks unchanged (binarytrees 0.38 vs PUC 0.25, fannkuchredux 0.58,
+nbody 0.12).
+
+db.lua:91 still fails, and the reason is now a different one: `getinfo` RE-DERIVES `namewhat` from
+`L->cur_env` when the recorded kind is local/global, and `cur_env` is the CALLEE's scope, where the caller's
+name is not visible. The recorded `fwhats[ix]` should win; the patch for that is the next step.
+
