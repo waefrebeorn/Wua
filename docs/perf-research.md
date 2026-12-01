@@ -873,3 +873,32 @@ Instrumentation note for whoever repeats this: the probe must print ONLY the ela
 "s=20M loop" lets a `[\d.]+` match the wrong number and every run reports the same value (measured twice before
 noticing).
 
+## 460: nbody's opcode histogram -- 40% of executed instructions are register shuffling
+
+`WUA_BCPROF` on nbody.lua (10k steps), top ops:
+
+    GETLOCAL   198295   20.8%
+    SETTOP     188195   19.7%
+    MUL        145163   15.2%
+    GETFIELDK  135205   14.2%
+    ADD         65085    6.8%
+    SUB         60080    6.3%
+    SETFIELDK   60043    6.3%
+    FORLOOP     21035    2.2%
+
+GETLOCAL + SETTOP are 40% of everything the VM executes in this benchmark, and neither exists in PUC's stream for
+the same program: PUC's register allocator reads a local where it lives and never copies it into a scratch
+register, and it does not emit a STACK-TOP fixup between statements.
+
+That, not the dispatch loop, is why nbody is 6x the reference (0.12 vs 0.02) while the tight integer loop is only
+2.5x (0.141 vs 0.057 at -O2): the micro loop is already close to one instruction per operation, and nbody is paying
+for 40% extra instructions that do no arithmetic at all.
+
+**Next**: attack the emission sites, in this order:
+1. `SETTOP` -- find why one is emitted between statements in a loop body and elide it when the following
+   instructions overwrite every temp it would clear (the dirty-range check exists; the emission decision does not
+   use it).
+2. `GETLOCAL` -- the direct-operand path (`s = s + i` -> one ADD) exists; the remaining GETLOCALs come from
+   operands of the form `local.field`, `local[index]` and from call arguments, where the operand is materialised
+   into a scratch register first.
+
