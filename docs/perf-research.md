@@ -778,3 +778,25 @@ That is the conclusion to act on: instruction COUNT is not the wall, the SIZE of
 across 10 files stand between the current 24-byte {tag, union, size_t slen} and a 16-byte value whose string
 length lives in the interned string, as PUC's TValue/TString split does.
 
+## 417: where the 3.2x per-instruction gap is NOT
+
+`WUA_BCPROF` on the 20M-iteration loop reports exactly 40,000,011 instructions -- ADD 20M, FORLOOP 20M, both
+50% -- so our loop executes the SAME instruction count as PUC. Time per instruction:
+
+    PUC   0.064 s / 40M = 1.6 ns
+    ours  0.206 s / 40M = 5.15 ns
+
+Three experiments, all measured, all negative:
+
+* Narrowing the int fast path's store from a whole `wb_lv_value` compound literal to field writes
+  (`R[a].t = ...; R[a].as.i = ...`) -- 0.207 vs 0.206. GCC was already dropping the dead field.
+* `-O2` instead of `-O1` on the micro-loop: 0.205 -> 0.164 (20%). On the real benchmarks it does NOT generalise:
+  nbody 0.12 -> 0.09, spectralnorm 0.58 -> 0.55, fannkuchredux 0.40 -> 0.41, binarytrees 0.36 -> 0.39. Mixed, and
+  inside this host's noise. Do not switch the build default on the strength of one micro-benchmark -- that is the
+  same trap as the "newest binary by name" mistake.
+* Publishing the loop variable from FORLOOP (item 416): one instruction fewer per iteration, zero time change.
+
+So the gap is not instruction count, not the store width of one opcode, and not the optimiser level. What is left
+is the shape of the datum: 24 bytes moved on every register write versus PUC's 16, plus a dispatch that pays two
+branches (bounds, line-change) and a `bc_slow` load per instruction where PUC pays one `hookmask` test.
+
