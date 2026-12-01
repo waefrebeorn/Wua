@@ -1,0 +1,90 @@
+diff --git a/src/wb_lv_bc.c b/src/wb_lv_bc.c
+index 888f7c0..9198cfa 100644
+--- a/src/wb_lv_bc.c
++++ b/src/wb_lv_bc.c
+@@ -396,7 +396,21 @@ static int expr(bcst *s, ex *e, int dest) {
+             /* `{n = select('#', ...), ...}`: a vararg item inside a constructor is
+              * not compiled yet -- refusing keeps it on the AST instead of
+              * silently dropping the values (vararg.lua:7). */
+-            if (e->list[i] && e->list[i]->t == N_VARARG) { bc_err(s); return r; }
++            if (e->list[i] && e->list[i]->t == N_VARARG) {
++                /* `{...}`: VARARGS copies the varargs into a register block and
++                 * publishes the count; SETLIST appends that many from pos+1. */
++                if (!e->keys[i] && i == e->nlist - 1 && s->p->isvararg) {
++                    int src = newreg(s);
++                    int t0c = s->nextreg;
++                    s->nextreg = src;
++                    emit(s, BC_VARARGS, src, 0, 0, 0);
++                    emit(s, BC_SETLIST, r, src, 0, (int)pos + 1);
++                    s->nextreg = t0c;
++                    tbl_end = 1;
++                    break;
++                }
++                bc_err(s); return r;
++            }
+             if (!e->keys[i] && i == e->nlist - 1 && e->list[i] &&
+                 (e->list[i]->t == N_CALL || e->list[i]->t == N_METHOD)) {
+                 /* the LAST positional item expands (`{unpack(a)}`, `{f()}`):
+@@ -877,6 +891,24 @@ static void expr_multi(bcst *s, ex *e, int base, int nres) {
+     for (int i = 1; i < nres; i++) emit(s, BC_LOADNIL, base + i, 0, 0, 0);
+ }
+ 
++/* `_ENV = setmetatable({}, {__index=_G})` rebinds the chunk's environment: every later
++ * global access must go through the NEW table (events.lua:10 makes `X = X+10` give 30
++ * while _G.X stays 20). The VM resolves globals against one table, so a statement that
++ * rebinds or declares _ENV refuses the proto, and the chunk runs on the evaluator,
++ * which does consult the binding. */
++static int stmt_touches_env(ex *e) {
++    if (!e) return 0;
++    if (e->t == N_ASSIGN && e->list)
++        for (int i = 0; i < e->nlist; i++) {
++            ex *t = e->list[i];
++            if (t && t->t == N_NAME && t->name && !strcmp(t->name, "_ENV")) return 1;
++        }
++    if ((e->t == N_LOCAL || e->t == N_LOCALFUNC) && e->names)
++        for (int i = 0; i < e->nlist; i++)
++            if (e->names[i] && !strcmp(e->names[i], "_ENV")) return 1;
++    return 0;
++}
++
+ static void stmt_do(bcst *s, ex *e);
+ 
+ /* Every statement leaves its temporaries in the registers above `nextreg`, and a VM
+@@ -896,6 +928,7 @@ static void stmt(bcst *s, ex *e) {
+ 
+ static void stmt_do(bcst *s, ex *e) {
+     if (!e || !s->ok) return;
++    if (stmt_touches_env(e)) { bc_err(s); return; }
+     s->last_t = (int)e->t; s->last_line = e->line;
+     switch (e->t) {
+     case N_BLOCK: block(s, e); return;
+@@ -1259,14 +1292,14 @@ static void stmt_do(bcst *s, ex *e) {
+             /* function t.f / function o:m -- set the field on the table named by
+              * e->e1, walking e->names[] for the path */
+             int t0 = s->nextreg;
+-            int obj = newreg(s);
+             if (!e->e1 || e->e1->t != N_NAME) { bc_err(s); return; }
+-            int oslot = find_local(s, e->e1->name);
+-            if (oslot >= 0) emit(s, BC_GETLOCAL, obj, oslot, 0, 0);
+-            else if (e->e1->i < 0)
+-                emit(s, BC_GETGLOBAL, obj, 0, 0,
+-                     addk(s, wb_lv_strl(wb_lv_intern(s->L, e->e1->name, strlen(e->e1->name)), strlen(e->e1->name))));
+-            else { bc_err(s); return; }
++            /* Resolve the base the SAME way any other name is resolved. The old
++             * local/global/else ladder tested `e->e1->i < 0` to spot a global, but a
++             * freshly spawned N_NAME carries i == 0, so `function a:f(...)` -- an
++             * ordinary global method -- took the failure branch and refused the
++             * whole chunk (db.lua:467). */
++            int obj = expr(s, e->e1, -1);
++            if (!s->ok || obj < 0) return;
+             for (int i = 0; i < e->nlist - 1; i++) {
+                 int nx = newreg(s);
+                 emit(s, BC_GETFIELDK, nx, obj, 0,
+@@ -2023,6 +2056,7 @@ L_VARARGS: {
+     int d = BC_A(I);
+     if (d < 0 || d + va_n > BC_VARBASE) { L->bc_unsupported = 1; goto L_ERR; }
+     for (int i = 0; i < va_n; i++) R[d + i] = R[BC_VARBASE + i];
++    last_n = va_n; last_multi = 0;    /* a following SETLIST appends exactly these */
+     NEXT();
+ }
+ L_SETLIST: {

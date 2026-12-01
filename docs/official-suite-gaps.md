@@ -7552,3 +7552,36 @@ all, so every `function NAME(...) ... end` statement refuses the chunk. Implemen
 through the same store path N_ASSIGN uses, plus a leading `self` for the `a:f` form) is the next real step
 and would unblock a lot more than db.lua.
 
+## 388: `{...}` ships; `_ENV` rebinding refuses the proto
+
+Two things landed together, suite 25/25 on both executors:
+
+* `{...}` in a constructor: `BC_VARARGS` copies the varargs into a register block and publishes the count
+  (`last_n = va_n`), `BC_SETLIST` appends that many from `pos+1`. Verified against PUC: `f(1,2,3) -> 3 1 3`,
+  `f() -> 0 nil nil`, `{a, ...}` with `g(9,8,7) -> 3 8`, `{...}` then `t[#t+1]=99 -> a,b,99`.
+* With `{...}` compiling, events.lua's chunk reached the VM and `events.lua:15` failed, because the VM
+  resolves globals against ONE table while events.lua:10 rebinds `_ENV = setmetatable({}, {__index=_G})` and
+  then requires `X = X+10` to write the new table (30) while `_G.X` stays 20. A statement that assigns or
+  declares `_ENV` now refuses the proto, so the chunk runs on the evaluator, which does consult the binding.
+  That is parity by construction rather than a VM bug hidden by the AST.
+
+## The funcstat base-resolution bug that keeps db.lua off the VM (patch saved, not applied)
+
+`function t.f(...)` / `function a:f(...)` resolve the base through a local/global/else ladder that tests
+`e->e1->i < 0` to recognise a global. A freshly spawned `N_NAME` carries `i == 0`, so an ordinary global base
+took the FAILURE branch and refused the whole chunk. With the ladder replaced by the normal name resolution
+(`expr(s, e->e1, -1)`), measured:
+
+    db.lua  BC: compile=1 ncode=3337        (was compile=0, refusal at line 467)
+    db.lua  runs to :44 on the VM           (was :411 on the AST, chunk refused)
+    probe   15 / 42 / p / 3 identical to PUC (`function a:f`, `function t.g`, `function plain`, method)
+
+Not applied because it makes two more chunks reach the VM and they hit real bugs there:
+
+    bitwise.lua:176  assertion failed      (`bit.lrotate` -- `return a & 0xFFFFFFFF`)
+    calls.lua        exit 3221225477       (0xC0000005, segfault)
+
+Both files pass on the AST. The shape reproducer for bitwise (`function bit.lrotate`, `function lr`,
+`x & 0xFFFFFFFF`, `(x<<3)|(x>>29)`) is identical to PUC on both executors, so the trigger is elsewhere in
+that file. The diff is in `docs/patches/funcstat-base-resolution.patch`; apply it once those two are fixed.
+
