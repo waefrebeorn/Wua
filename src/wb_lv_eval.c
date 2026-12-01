@@ -1948,6 +1948,7 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
             L->fnamek[L->nframes] = pn ? pk : NULL;
             L->fchunks[L->nframes] = L->chunkname;
             L->flines[L->nframes] = (unsigned short)(L->call_line > 0 ? L->call_line : L->curline);
+            if (L->nframes < 512) L->ftops[L->nframes] = 0;   /* AST frames have no register callee */
             L->nframes++;
             /* a NEW frame's first instruction is always a line event: PUC's
              * traceexec is per frame, while one global last-line could swallow

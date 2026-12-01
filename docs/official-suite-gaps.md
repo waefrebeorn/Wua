@@ -8424,3 +8424,22 @@ index at every `L_CALL`/`L_CALLALL`/`L_CALLVAR`, zeroed when the frame is pushed
 This is the slot-inventory divergence carried since item 122, seen from the caller's side. :411 was blocked on it
 and now passes, which unblocks the constructor expansion of item 421.
 
+## 423: CORRECTION -- :411 passes on the VM, not on the AST; and the constructor fix still bails
+
+Item 422 reported that db.lua:411 "now passes". That is only true on the VM. Rebuilding with the pre-ftops
+binary shows the AST executor failing db.lua at **:411 in every earlier build too** -- it never passed there, and
+I had only read the VM's failure line. The AST executor never calls at a register index, so `ftops` is unknown
+for its frames; `d_getlocal` now falls back to the slot-after-the-named-locals rule when `limit <= 0`, and the AST
+frame push zeroes `ftops` so a stale VM value can never leak into an AST frame.
+
+State, measured:
+
+    VM   db.lua :446      zz_slot2 (x=1 y=2 nil nil nil)  == PUC
+    AST  db.lua :411      pre-existing; the AST has no (temporary) publication for the caller
+
+The constructor expansion of item 419/421 was re-applied on top of this: the probe is still exact
+(`{f(unpack(a,1,30))}` -> 31) and the suite subset stays green, but the VM run of db.lua ends in an UNNAMED
+assertion with the banner printed twice -- a runtime bail that `WUA_BCDBG` no longer names (zero BAIL lines in
+that build). So the bail path is real but silent; the next step is to print `L->bc_unsupported` at the L_ERR
+label with the pc, not to guess again.
+

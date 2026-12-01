@@ -2531,6 +2531,10 @@ static wb_lv_value d_getlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         int limit = (frameno >= 0 && frameno < 512) ? (int)L->ftops[frameno] : 0;
         int nslots = 0;
         for (int i = 0; i < bp->nrname; i++) if (bp->rname && bp->rname[i]) nslots = i + 1;
+        /* ftops is only known for VM frames (the AST executor never calls at a register
+         * index), so fall back to the slot after the named locals there -- db.lua:411
+         * expects the caller's `(a+1)` temporary and runs on both executors. */
+        if (limit <= 0) limit = nslots + 1;
         if (idx > limit) return wb_lv_nil();
         wb_lv_value out2[2];
         out2[0] = wb_lv_str(wb_lv_intern(L, "(temporary)", 11));
