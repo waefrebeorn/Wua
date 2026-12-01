@@ -8297,3 +8297,36 @@ C==0 and CALLALL can use it.
 
 Tree is back at 582e0c0: suite 25/25 both executors, db.lua at :446.
 
+## 414: what PUC actually does with a call's result count (read, then measured)
+
+`lparser.c` uses MULTRET in exactly four places, and `luaK_setoneret` everywhere else:
+
+    489  adjust_assign    luaK_setreturns(fs, e, extra)   -- multi-target assignment, explicit count
+    882  lastlistfield    luaK_setmultret(cc->v)           -- table constructor's last field
+   1037  funcargs         luaK_setmultret(&args)          -- a call's LAST argument
+   1823  retstat          luaK_setmultret(&e)             -- return's last expression
+   1395  assignment       luaK_setoneret(...)             -- `x = f()` clamps to ONE value
+
+and `luaK_setreturns` writes `C = nresults + 1`, so PUC's "all results" is C==0 and one result is C==2.
+
+That says precisely where our `C==0` should be allowed, and it is NOT "everywhere expr() compiles a call".
+
+Implementation attempted, and REVERTED again: `need_expand(p, pc, a)` decides from the NEXT instruction and the
+register it reads -- CALLALL/CALLVAR take arguments from A+1 with B fixed ones (`a == na + 1 && nb >= 1`),
+SETLIST reads B, RETVAR reads A -- while `L_CALL` keeps a MULTI + `last_n` only in those spots, and CALLALL
+assembles the list from it. That combination made the probes exact:
+
+    {f(table.unpack(a,1,30))}   -> 31 values (was 2)
+    {g()}                        -> 31          `not debug.gethook()` -> fine
+    suite                        25/25 both executors
+
+but db.lua regressed to an UNNAMED "assertion failed!" (an assert inside a load()ed chunk) and its stdout
+showed '+' BEFORE the banner -- the duplicate-execution signature of a chunk-level bail, so something in the new
+path sets `bc_unsupported`. Adding a `last_n/last_multi` reset at the start of L_CALL did not change it.
+
+Also learned, and worth keeping: the first version of `need_expand` used `na == a + 1`, which never matched --
+the callee sits in A and the arguments from A+1, so the relation is `a == na + 1`. Getting that wrong made t3
+come out as 4 instead of 31, a size that looks like progress and is not.
+
+Next: find what bails. `WUA_BCDBG` prints "BAIL at ..." with the pc, so run db.lua with it and read the last one.
+
