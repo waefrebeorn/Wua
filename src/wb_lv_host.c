@@ -1449,6 +1449,25 @@ static wb_lv_value dump_reload(wb_lv *L, wb_lv_func *orig, int strip) {
             if (cp->upboxidx) cp->upboxidx[ui] = ui;
         }
     }
+    /* The VM reads upvalues through `upvals` (a cell per upvalue), NOT through the
+     * AST's `upbox`. A shallow struct copy left the reloaded closure pointing at the
+     * CREATOR's cells, so `string.dump` + `load(..., "b")` answered the live value
+     * (`x() == 20` where the reference gives nil) and reported the wrong upvalue name
+     * (calls.lua:400). Build fresh cells here: nil, or the globals table for _ENV. */
+    if (cp->bc && cp->nup > 0) {
+        int nu = cp->nup;
+        cp->upvals = (wb_lv_value **)WB_LV_ALLOCN(wb_lv_value *, (size_t)nu, L);
+        cp->nupvals = cp->upvals ? nu : 0;
+        for (int ui = 0; cp->upvals && ui < nu; ui++) {
+            wb_lv_value *cell = (wb_lv_value *)WB_LV_ALLOCN(wb_lv_value, 1, L);
+            if (!cell) { cp->nupvals = ui; break; }
+            *cell = wb_lv_nil();
+            if (cp->upname && cp->upname[ui] && !strcmp(cp->upname[ui], "_ENV")) {
+                cell->t = WB_LV_TABLE; cell->as.tab = L->globals;
+            }
+            cp->upvals[ui] = cell;
+        }
+    }
     if (strip) { cp->strip = 1; }
     cp->defline = -1; cp->endline = -1;
     cp->activelines = NULL; cp->nactivelines = 0;

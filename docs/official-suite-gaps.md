@@ -8696,3 +8696,22 @@ only round-trips through its own loader, so it is not the failure.
 Next: make the VM-side binary load build fresh upvalue boxes from the proto's upnames (nil or `_ENV`), the way the
 AST loader already does, instead of wiring the loaded closure to the creator's boxes.
 
+## 436: binary load now builds FRESH upvalue cells for the VM (calls.lua :400 -> :404)
+
+`dump_reload` gave the AST path fresh boxes but copied the `upvals` array by struct assignment, so a reloaded
+closure on the VM still pointed at its CREATOR's cells:
+
+    string.dump(function() ... a, b ... end) -> load(..., "b") -> x()
+    PUC  nil        VM (before) 20        VM (now) nil
+    debug.setupvalue(x,1,"hi")  PUC "a"   ours "b"
+
+Fixed by allocating `cp->upvals` + one fresh cell per upvalue (nil, or the globals table for `_ENV`) when the
+reloaded function carries bytecode. calls.lua :400 -> :404, no other file changed state.
+
+**Still wrong: the upvalue ORDER.** `debug.setupvalue(x, 1, "hi")` reports `"b"` where the reference reports `"a"`.
+PUC's `assignment` parses the TARGET list before the value expressions, so upvalue indices follow the order names
+appear on the LEFT; our compiler emits the right-hand side first, registering `b` before `a` for `a = 10+b`.
+Pre-resolving the name targets with `resolve_upval` before compiling the values DOES fix the reported name -- and
+breaks the chunk at calls.lua:1, so it is reverted here. The next attempt has to keep whatever the chunk-level
+`_ENV` resolution expects (the pre-pass ran outside the scope where `resolve_upval` is valid).
+
