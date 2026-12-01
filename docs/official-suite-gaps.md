@@ -8075,3 +8075,26 @@ Next attempt should resolve the teardown crash FIRST: the arena copy is not in t
 the frame's life, so a collection between the bail point and the call can move/free what `vas` points at -- that
 is the prime suspect, and it explains why an allocator layout that happens to defer collection (gdb) hides it.
 
+## 405: the 1000-argument crash is a REGISTER-WINDOW OVERRUN in CALLVAR (exact site)
+
+Second attempt at the vararg redesign, instrumented this time. Trace of
+`foo(table.unpack(b))` with 1000 elements (`zz_tb2.lua`):
+
+    DBG callvm a=5 n2=40  regs=1        <- 40 args: OK, callee entered with nargs=40
+    DBG big ok nva=40
+    DBG body n=11
+                                       <- crash, NO "enter ... nargs=1000"
+
+So the fault is in the CHUNK's own CALLVAR, before the callee is entered, and the mechanism is now pinned:
+`argv = &R[a + 1]` with `n2 = 1000` feeds the call a pointer into a 256-register window that ends at
+BC_VARBASE (224). Reading R[a+1 .. a+1001] is an out-of-bounds read of the VM's stack array -- 0xC0000005,
+deterministic standalone, and invisible under gdb because the layout happens to place the stack in mapped memory.
+
+The values are not there anyway: `table.unpack` returns them as ONE MULTI in R[a] (`last_multi`), so the tail has
+to be assembled from `R[a].as.multi->v`. The attempted fix built exactly that buffer and still crashed, so a
+second factor remains -- most likely `last_multi` being set while `R[a]` no longer holds the MULTI by the time
+CALLVAR runs (an intervening GETFIELD/name load reuses R[a]).
+
+Reverted again; suite 25/25 both executors on the clean tree. Third attempt should start from the disassembly
+(`WUA_BCDUMP`) of `foo(table.unpack(b))` and confirm what R[a] holds at the CALLVAR, rather than assuming.
+
