@@ -404,7 +404,11 @@ int wb_lv_table_aget(wb_lv_table *t, int64_t i, wb_lv_value *out) {
 /* Grow the block that backs the array part to hold at least `need` values. Capacity only:
  * alen (the visible extent) is moved by an append and by nothing else. */
 static int agrow(wb_lv *L, wb_lv_table *t, size_t need) {
-    size_t nc = t->acap ? t->acap : 8;
+    /* The first block is sized to what is actually needed, not to a floor of 8: a table
+     * holding one element paid for eight (measured: `{i}` in 100k tables cost 255 bytes
+     * per table against the reference's 91, and 112 of the difference was the unused seven
+     * slots). Growth past the first block doubles as before. */
+    size_t nc = t->acap ? t->acap : (need < 8 ? need : 8);
     while (nc < need) nc *= 2;
     if (nc > ((size_t)1 << 28)) return 0;          /* 268M elements: past this, stay sparse */
     /* In place when the old block is alone in the newest slab: the arena cannot free, so a
@@ -430,8 +434,21 @@ struct wb_lv_cf *wb_lv_cf_make(wb_lv *L, wb_lv_cfn f, void *ud) {
 }
 
 wb_lv_table *wb_lv_table_new(wb_lv *L, int narr, int nrec) {
-    (void)narr; (void)nrec;
-    return WB_LV_ALLOC(wb_lv_table, L);
+    (void)nrec;
+    wb_lv_table *t = WB_LV_ALLOC(wb_lv_table, L);
+    if (!t) return NULL;
+    /* A table constructor knows how many array fields it will set, so the array part is
+     * allocated at that size once instead of growing 1,2,4,8 with a leaked block per step.
+     * `alen` stays 0: capacity is not content, and `next` must still refuse a key that was
+     * never written (nextvar.lua). */
+    if (narr > 0) {
+        wb_lv_value *a = (wb_lv_value *)wb_lv_arena_alloc(L, (size_t)narr * sizeof *a);
+        if (!a) return t;
+        for (int i = 0; i < narr; i++) a[i] = wb_lv_nil();
+        t->aidx = a;
+        t->acap = (size_t)narr;
+    }
+    return t;
 }
 
 void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {

@@ -96,3 +96,35 @@ Two things fall out of that:
   crashed in `gcmark` at -O2 (and passed at -O0, which is what made it a layout
   question instead of a correctness one). The window is cleared unconditionally again.
 
+## Per shape, against the reference
+
+`tests/mem_parity.py` is the gate: each case runs under Wua and under `lua54ref.exe` and
+prints both numbers and the ratio. The bound is stated there and printed every run (1.30
+by default, `MEM_BOUND=` to move it). Measured:
+
+```
+case                  wua        ref   ratio  what is counted
+int-array-1m        16399      16404   1.000  the array part, values only
+hash-1m             39078      24596   1.589  the hash part: keys and values, no array
+str-200k             4111      12303   0.334  interned short strings
+tables-100k         13782      10662   1.293  one table per element: header + array part
+closures-100k        2063       9881   0.209  closures over an upvalue
+mixed-50k            1039       4496   0.231  strings in the array part, not interned
+```
+
+Three cases are one third of PUC's footprint because short strings are interned once and
+each element is 16 bytes; the array part matches to 0.1%. The two that were over the bound
+and what took them there:
+
+- **tables-100k, 2.392x -> 1.293x.** Two causes, both measured. A table's array part
+  started at 8 slots, so `{i}` in 100,000 tables paid for seven unused values (255 bytes a
+  table against 91); the first block is now sized to what is needed, and a table
+  constructor that knows its field count (`wb_lv_table_new(L, nlist, nlist)`) allocates
+  that size once. And the header itself: six `int` flags became one bitfield word, 112
+  bytes -> 88 (PUC's is 56 plus its node array).
+- **hash-1m, still 1.589x, and this is the open one.** A hash entry is 40 bytes
+  (`wb_lv_kv`: key 16 + value 16 + two flag bytes plus alignment) against PUC's 24-byte
+  node, and the table grows at 3/4 load. Making an entry 32 bytes means folding
+  `used`/`tomb`/`dead` into the key slot -- a nil key is never legal in Lua, so `k.t` can
+  carry the state -- which touches every hash path; that is the next step, and the gate
+  will say when it lands.

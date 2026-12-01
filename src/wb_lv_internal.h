@@ -361,21 +361,22 @@ struct wb_lv_table {
     unsigned ver;                    /* bumped on every write and on a metatable
                                       * change: inline caches validate against it */
     size_t seq;                      /* cached array-part length for `#`     */
-    int seq_dirty;
-    unsigned gcgen;                  /* last mark generation (0 = none)     */
-    int gc_done;                     /* __gc already ran                     */
-    int gc_fin;                      /* unreachable but revived this cycle for
+    unsigned seq_dirty:1;            /* one 4-byte word for the flags, not six: a table
+                                      * header is 112 bytes against PUC's 56, and those
+                                      * six ints were 24 of them. Bitfields keep every use
+                                      * site (`t->is_thread = 1`) reading the same. */
+    unsigned gc_done:1;              /* __gc already ran                     */
+    unsigned gc_fin:1;               /* unreachable but revived this cycle for
                                       * its finalizer, so weak entries it holds
                                       * are cleared before __gc runs          */
+    unsigned is_thread:1;
+    unsigned is_userdata:1;          /* a file handle: type(v) == "userdata" */
+    unsigned is_lightud:1;           /* a light userdata (debug.upvalueid)   */
+    unsigned gcgen;                  /* last mark generation (0 = none)     */
     /* A coroutine handle. Los Wua represents a coroutine as a table with a
      * hidden `_co` pointer, so `type(co)` said "table" while Lua says
      * "thread" -- coroutine.lua asserts on that in its first lines. The flag
      * keeps the internal representation and fixes what Lua sees. */
-    int is_thread;
-    int is_userdata;                 /* a file handle: type(v) == "userdata" */
-    int is_lightud;                  /* a light userdata (debug.upvalueid): type()
-                                      * says "userdata" but messages say
-                                      * "light userdata" and it has no uservalue */
     void *ud_ptr;                    /* the identity a light userdata stands for */
 };
 /* the integer-key mirror (wb_lv_value.c): a fast `a[i]` path for the VM */
