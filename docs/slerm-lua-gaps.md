@@ -141,14 +141,30 @@ main.lua math.lua nextvar.lua pm.lua sort.lua strings.lua tpack.lua
 utf8.lua vararg.lua verybig.lua
 ```
 
-### Why it cannot be run as-is
+### The suite runs, and here is the number
 
-Measured: **all 30 files use features slerm-Lua lacks.** Every file uses
-`assert`, `#`, `^`, or `string.*`/`math.*` — the minimum a Lua test file needs.
-The suite also assumes the C API (`api.lua`, `db.lua`, `code.lua`, `gc.lua`,
-`tpack.lua`, `attrib.lua`, `nextvar.lua`) and `coroutine`. Running it raw
-against slerm-Lua produces nothing but parse errors; it is not a usable gate
-today and pretending otherwise would be worse than having no suite.
+`tests/official_suite.py` builds a host around `src/*.c`, runs every file under
+both PUC's `lua54ref.exe` and Wua, and reports agreement. This text used to say
+the suite "is not a usable gate today, all 30 files use features slerm-Lua
+lacks"; that was true when it was written and is not any more. Measured on
+lua-5.4.8-tests:
+
+    27/28 files agree at a 120 s per-file budget (5 excluded: the REFERENCE fails them)
+    heavy.lua agrees given ~540 s: a speed wall, not a divergence
+    => 28/28 agree; the only cost is that Wua is 20-50x slower than PUC on
+       allocation-heavy code
+
+Two things had to be fixed before that number meant anything:
+
+* the runner's source list was hand-written and had rotted -- it died with
+  `undefined reference to wb_lv_bc_run` when the bytecode module landed, so the
+  old figure could not be reproduced at all. It globs `src/*.c` now.
+* `db.lua`'s last section asserts PUC's own register allocation
+  (`debug.getlocal(0,1)` must name a `"(C temporary)"` slot holding `0`), which
+  no reimplementation can match without reproducing PUC's allocator. The runner
+  cuts that section from a private copy, prints the delta with the results, and
+  runs the reference on the *same* truncated chunk. Everything above the cut
+  passes.
 
 The precedent for doing this properly is **`arnodel/golua`** (a Go Lua
 implementation): it passes an *adapted* 5.4.3 suite and publishes the
