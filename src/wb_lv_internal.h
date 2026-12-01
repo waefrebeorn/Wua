@@ -274,6 +274,11 @@ struct wb_lv {
                                             * it 8 MB of strings showed as 2 KB
                                             * (gc6.lua, item 215). */
     size_t arena_used;                     /* bytes handed out (bumped)            */
+    /* Exact bytes handed out by the arena since the last sweep. PUC's 'count' is the
+     * allocator's totalbytes; a difference of arena_used/arena_bytes is NOT the same
+     * number -- slab rounding made it read 8094 KB for two 4 MB strings (gc.lua:463
+     * wants >2^13 KB) while counting strings separately read them twice (16513 KB). */
+    size_t gc_alloc_since;
     /* Automatic collection. Lua's collector runs by itself; Wua's used to run
      * only when a script called collectgarbage(), so a program waiting for a
      * weak entry to be reclaimed (closure.lua's `while x[1] do ... end`) could

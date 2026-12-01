@@ -18,6 +18,7 @@ void *wb_lv_arena_alloc(wb_lv *L, size_t n) {
     if (L->prof_on) L->prof.alloc++;
     size_t need = (n + WB_LV_ALIGN - 1) & ~(size_t)(WB_LV_ALIGN - 1);
     if (need == 0) need = WB_LV_ALIGN;
+    L->gc_alloc_since += need;
     anode *slab = L->arena_slab;
     if (!slab || slab->used + need > slab->cap) {
         /* full or no slab yet: spawn a new one. Oversized requests (<anode> +

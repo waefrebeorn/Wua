@@ -3262,9 +3262,8 @@ int wb_lv_debug_local(wb_lv *L, int frameno, int idx, const char **name,
  * reachable bytes plus everything allocated since the last collection. */
 size_t wb_lv_gc_pace_bytes(wb_lv *L) {
     if (!L) return 0;
-    size_t since = (L->arena_used > L->gc_arena_at_collect)
-                 ? L->arena_used - L->gc_arena_at_collect : 0;
-    return L->gc_live_bytes + L->lstr_bytes + since;
+    size_t since = L->gc_alloc_since;
+    return L->gc_live_bytes + since;
 }
 
 size_t wb_lv_gc_count(wb_lv *L) {
@@ -3282,7 +3281,7 @@ size_t wb_lv_gc_count(wb_lv *L) {
      * AST hold identifier pointers), so counting them made "count" grow without
      * bound and never fall -- gc.lua's `count <= m + 1` at :477 saw a 4 KB residue
      * that was dead short strings. Long strings ARE swept, so they can be counted. */
-    return (L->gc_live_bytes + L->lstr_bytes + since) / 1024;
+    return (L->gc_live_bytes + since) / 1024;
 }
 
 /* Weak-table support for the collector. "Dead this cycle" means a collectable
@@ -3472,6 +3471,7 @@ void wb_lv_gc_collect(wb_lv *L) {
         }
         L->gc_live_bytes = live;
         L->gc_arena_at_collect = L->arena_bytes;
+        L->gc_alloc_since = 0;
         L->gc_live_valid = 1;
     }
 
@@ -3481,6 +3481,11 @@ void wb_lv_gc_collect(wb_lv *L) {
      * slot is reused by the next long string. */
     {
         int keep = 0;
+        /* Long strings ARE arena bytes, so the LIVE figure has to include the ones that
+         * survive -- otherwise `count` right after a collection reported 1 KB while the
+         * reference reported the 4 MB string still reachable through a weak table
+         * (gc.lua:465). */
+        size_t keep_bytes = 0;
         for (int i = 0; i < L->nlstr; i++) {
             char *p = L->lstr[i];
             if (!p) continue;
@@ -3490,8 +3495,8 @@ void wb_lv_gc_collect(wb_lv *L) {
              * the script already dropped (gc.lua:464 frees a 2^22-byte key with ONE call;
              * with the epoch rule applied there too it took a second one and the count
              * window at :465 failed). */
-            if (!L->gc_explicit && hd->gen == L->gc_birth_epoch) { L->lstr[keep++] = p; continue; }
-            if (strset_has(&g, p)) { L->lstr[keep++] = p; }
+            if (!L->gc_explicit && hd->gen == L->gc_birth_epoch) { keep_bytes += sizeof(*hd) + hd->len + 1; L->lstr[keep++] = p; continue; }
+            if (strset_has(&g, p)) { keep_bytes += sizeof(*hd) + hd->len + 1; L->lstr[keep++] = p; }
             else {
                 if (L->str_bytes >= hd->len + 1) L->str_bytes -= hd->len + 1;
                 else L->str_bytes = 0;
@@ -3509,6 +3514,7 @@ void wb_lv_gc_collect(wb_lv *L) {
             }
         }
         L->nlstr = keep;
+        L->gc_live_bytes += keep_bytes;
         L->gc_birth_epoch++;      /* from here on, everything in the registry predates a cycle */
     }
 

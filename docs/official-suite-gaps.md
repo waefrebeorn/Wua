@@ -8357,3 +8357,28 @@ Reverted; tree green again (suite 25/25, db.lua :446). Next attempt must keep th
 discipline identical to the old loop's -- the cell plan is keyed by SLOT, and `compile_args_at` allocates its
 arguments from `src+1` while the old code allocated them with `newreg()` in a different order.
 
+## 420: `collectgarbage("count")` is now real allocator usage -- gc.lua passes
+
+Our count was `gc_live_bytes + lstr_bytes + (arena_bytes - at_collect)`, and every term was wrong in a
+different way:
+
+| term | what it did | what it should be |
+|---|---|---|
+| `lstr_bytes` | added on top of arena bytes -- long strings are `arena_alloc`ed (wb_lv_value.c:236), so this counted them TWICE: gc.lua's two 4 MB weak keys read **16513 KB** where the reference reads 8192 |
+| `arena_bytes - at_collect` | capacity, not usage. After earlier sweeps the slabs are reused, so 8 MB of new strings fitted existing capacity and the delta was **0** |
+| `arena_used - at_collect` | usage, but slab rounding/oversizing lost ~100 KB (read **8094** for 2^13 KB of strings) |
+
+Replaced with an explicit counter, the way PUC tracks `totalbytes`: `L->gc_alloc_since` grows by the exact
+aligned size in `wb_lv_arena_alloc`, the sweep zeroes it and recomputes `gc_live_bytes` -- which now also adds
+`sizeof(lstrhdr) + len + 1` for every long string that SURVIVES the sweep. Without that last part `count` right
+after an explicit `collectgarbage()` reported 1 KB while a 4 MB string was still reachable through a weak table
+(gc.lua:465).
+
+    probe (2x 4 MB weak keys)      PUC after a 4096 / after b 8192 / after collect 4096
+                                   ours       4160 /           8321 /             4097
+    gc.lua                         1 -> 0   (was :194 or :463 assertion failed)
+    matrix                         56/57 both executors; only db.lua :446 left
+
+The +1 KB and +64 KB offsets are interned-table and header bytes PUC also carries; the assertions are deltas
+with slack, and every one of them now passes.
+
