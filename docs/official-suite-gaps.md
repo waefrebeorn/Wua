@@ -8054,3 +8054,24 @@ returning.
 Next: give the VM a vararg representation that does not need the fixed 32-slot copy (PUC keeps `...` in the
 frame and reads it by index), which removes the bail for the common `f(table.unpack(t))` shape entirely.
 
+## 404: the vararg-by-pointer redesign -- works, but crashes at teardown (REVERTED)
+
+Attempted the structural fix from item 403: above BC_VARMAX the varargs live in an ARENA buffer (`vas`) instead
+of the reserved registers, `L_VARARG`/`L_VARARGS` read `vas`, and `L_CALLVAR` assembles the argument list in an
+arena buffer when it does not fit the window (`var_in_regs` tracks whether the preceding VARARGS copied them).
+
+Measured result: the CORRECT output, and the duplicate-execution symptom is gone --
+
+    PUC:  small 3 / 40 40 / 1000 1000
+    ours: small 3 / 40 40 / 1000 1000        (was: the first line printed twice, then a bail)
+
+but the O1 binary exits with 0xC0000005 after the last print, and the SAME binary under gdb prints all three
+lines and exits normally. A layout-dependent crash at teardown, not a wrong answer.
+
+Reverted in full (`git checkout -- src/wb_lv_bc.c`); suite 25/25 both executors on the reverted tree. A crash is
+worse than the bail it replaces, and this must not be left in the tree half-diagnosed.
+
+Next attempt should resolve the teardown crash FIRST: the arena copy is not in the VM root set for the rest of
+the frame's life, so a collection between the bail point and the call can move/free what `vas` points at -- that
+is the prime suspect, and it explains why an allocator layout that happens to defer collection (gdb) hides it.
+
