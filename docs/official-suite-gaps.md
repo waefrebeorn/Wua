@@ -8462,3 +8462,22 @@ Reverted to the diagnostic alone; VM db.lua :446, AST :411, suite subset green. 
 instrument `L_CLOSURE` to print each upvalue's `instack`/`idx`/`nupvals` for the proto at line 473 and compare
 with the parent's cell table at that point.
 
+## 425: the refusing frame runs with cur_fn = the MAIN chunk (nupvals=0, defline=0)
+
+Instrumented `L_GETUPVAL`'s refusal and ran db.lua under the constructor-expansion build:
+
+    UPDBG idx=1 nupvals=0 nup=1 cur_defline=0 proto_defline=468 cur_hasup=0
+
+The proto being executed is the hook defined at db.lua:468, but `L->cur_fn` is the MAIN chunk: `defline 0`,
+`nupvals 0`, `upvals NULL`, while `nup 1`. So the instruction is not wrong -- the frame's identity is. A Lua
+function body is running without its own function published as `cur_fn`, and `GETUPVAL 1` (bx=1) therefore looks
+up an upvalue the main chunk does not have.
+
+Setting `L->cur_fn = L->hook_fn.as.fn` around `wb_lv_call_value` in `fire_hook` did NOT change it (identical
+UPDBG line, identical bails), so the overwrite happens INSIDE `wb_lv_call_value`'s Lua branch -- which is where
+to look next: it must set `cur_fn` from the function it is about to run and restore it on the way out, exactly
+as the four `wb_lv_bc_run` call sites do.
+
+Reverted. Tree green: 56/57 both executors, VM db.lua :446, AST :411, `{f(unpack(a,1,30))}` still 31 under the
+probe when the constructor patch is applied.
+
