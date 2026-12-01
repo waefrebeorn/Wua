@@ -7736,3 +7736,16 @@ either the register window of that `CALLVAR`/`CALLALL` pair or which closure the
 
 Next: print `p->nparams`, the callee value's type/bc and `a`/`nfixed` for that CALLVAR inside bc_run_body.
 
+## Tried: compile `load`ed chunks on first call -- 9 files red, reverted
+
+Mixing executors inside one call chain is where the calls.lua argument-count failure lives, so the obvious
+fix is to stop mixing: when `call_lua_results_inner` sees an AST function with a body and no proto, compile it
+once and run it on the VM (the same lazy path `N_FUNC` closures already use). Measured, suite on the VM:
+
+    before:  25/25
+    after:   16/25   (locals, math, nextvar, events, literals, calls, errors, coroutine, files red)
+
+A `load`ed chunk is not shaped like a nested `N_FUNC`: it has no `params`, its `src`/chunkname is the caller's,
+and a mid-function bail leaves `bc_unsupported` set for code that expected the evaluator. Reverted; the AST
+stays the executor for `load`ed chunks until the chunk-proto path is made to carry its own source name.
+
