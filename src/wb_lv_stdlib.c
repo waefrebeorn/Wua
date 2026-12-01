@@ -2928,7 +2928,7 @@ static wb_lv_value d_upvaluejoin(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         i1 >= 1 && i1 <= f1->bc->nup && i2 >= 1 && i2 <= f2->bc->nup &&
         i1 <= f1->nupvals && i2 <= f2->nupvals) {
         f1->upvals[i1 - 1] = f2->upvals[i2 - 1];
-        return wb_lv_nil();
+        return wb_lv_multi_value(L, NULL, 0);   /* upvaluejoin returns NO results (PUC) */
     }
     if (i1 < 1 || i1 > f1->nup) { wb_lv_error(L, "invalid upvalue index"); return wb_lv_nil(); }
     if (i2 < 1 || i2 > f2->nup) { wb_lv_error(L, "invalid upvalue index"); return wb_lv_nil(); }
@@ -2939,7 +2939,7 @@ static wb_lv_value d_upvaluejoin(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         f1->upbox[i1 - 1] = f2->upbox[i2 - 1];
         if (f1->upboxenv) f1->upboxenv[i1 - 1] = f2->upboxenv ? f2->upboxenv[i2 - 1] : NULL;
         f1->upboxidx[i1 - 1] = f2->upboxidx ? f2->upboxidx[i2 - 1] : -1;
-        return wb_lv_nil();
+        return wb_lv_multi_value(L, NULL, 0);
     }
     return wb_lv_nil();
 }

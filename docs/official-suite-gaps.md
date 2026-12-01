@@ -8801,3 +8801,17 @@ Also measured, same area: `pcall(debug.upvaluejoin, f, 1, h, 1)` yields `true ni
 apply) or whether the box path must be authoritative for bc-less closures. The first is the one that makes the
 dump path a real bytecode round-trip.
 
+## 441: `debug.upvaluejoin` returns no results (was: one nil)
+
+    pcall(debug.upvaluejoin, f, 1, h, 1)
+    PUC  true
+    ours true nil     ->   true
+
+Both success paths (VM cell rebind and box rebind) now `return wb_lv_multi_value(L, NULL, 0)`, the engine's
+zero-results idiom. closure/calls/db/errors/pm/sort/strings/locals/coroutine/gc unchanged.
+
+Note on reading calls.lua's failure line: the 200-upvalue block reports the INNER chunk's line
+(`calls.lua:1: attempt to perform arithmetic on a nil value (global 'a1')`) rather than the outer assert's line,
+so this is the same failure item 440 describes, not an earlier one. The place to confirm is the message, not the
+number.
+
