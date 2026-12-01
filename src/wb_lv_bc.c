@@ -2514,8 +2514,19 @@ L_SETUPVAL: {
 }
 
 L_ERR:
-    if (L->bc_unsupported && wb_lv_env_cached("WUA_BCDBG"))
-        fprintf(stderr, "BC: BAIL at pc=%d/%d line=%d\n", pc, p->ncode, L->curline);
+    /* Name the INSTRUCTION, not just the pc. A silent refusal is the hardest thing to
+     * chase in this VM: db.lua:446 cost three attempts aimed at the wrong opcode because
+     * the bail only reported a line number. */
+    if (L->bc_unsupported && wb_lv_env_cached("WUA_BCDBG")) {
+        if (pc > 0 && pc - 1 < p->ncode) {
+            bc_ins *bi = &p->code[pc - 1];
+            fprintf(stderr, "BC: BAIL at pc=%d/%d line=%d op=%d a=%d b=%d c=%d bx=%d\n",
+                    pc, p->ncode, L->curline, (int)(bi->ins & 0xff),
+                    BC_A(bi), BC_B(bi), BC_C(bi), BC_BX(bi));
+        } else {
+            fprintf(stderr, "BC: BAIL at pc=%d/%d line=%d op=?\n", pc, p->ncode, L->curline);
+        }
+    }
 L_RETURN_DONE:
     /* leaving the function closes whatever is still pending (return, fall-off-end,
      * or an error unwinding). Skipped when bailing to the AST: that path re-runs

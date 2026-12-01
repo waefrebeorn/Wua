@@ -8443,3 +8443,22 @@ assertion with the banner printed twice -- a runtime bail that `WUA_BCDBG` no lo
 that build). So the bail path is real but silent; the next step is to print `L->bc_unsupported` at the L_ERR
 label with the pc, not to guess again.
 
+## 424: the bail now names its instruction -- and the constructor bail is an unset UPVALUE
+
+`WUA_BCDBG`'s bail line reported only `pc` and `line`, so three attempts at db.lua:446 were aimed at
+instructions I had guessed from a disassembly dump. `L_ERR` now prints the raw opcode byte and all four operands
+of the instruction that refused:
+
+    BC: BAIL at pc=21/27 line=473 op=51 a=2 b=0 c=0 bx=1
+    BC: BAIL at pc=1458/3336 line=467 op=38 a=21 b=6 c=0 bx=0
+
+op=38 is CALL (the same numbering `WUA_BCDUMP` prints), and op=51 is the third `GETUPVAL`-family entry with an
+upvalue index in `bx` -- bx=1. So the constructor expansion does not break a table or a call: the function being
+executed at db.lua:473 is reading upvalue 1 of a frame whose upvalue array does not hold it. That is the same
+CLOSURE/upvalue-plan family as item 419's `cells[idx] == NULL`, reached through `GETUPVAL` instead of `CLOSURE`,
+and it fires only when a table constructor's last argument makes the compiler emit `BC_CALLVAR`.
+
+Reverted to the diagnostic alone; VM db.lua :446, AST :411, suite subset green. Next step is no longer a guess:
+instrument `L_CLOSURE` to print each upvalue's `instack`/`idx`/`nupvals` for the proto at line 473 and compare
+with the parent's cell table at that point.
+
