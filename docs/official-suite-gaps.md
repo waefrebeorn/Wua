@@ -8715,3 +8715,21 @@ Pre-resolving the name targets with `resolve_upval` before compiling the values 
 breaks the chunk at calls.lua:1, so it is reverted here. The next attempt has to keep whatever the chunk-level
 `_ENV` resolution expects (the pre-pass ran outside the scope where `resolve_upval` is valid).
 
+## 437: upvalue ORDER is a PARSER question -- pre-resolving in the compiler shifts live indices
+
+Two attempts at the `debug.setupvalue(x,1,...) == "a"` ordering, both reverted:
+
+1. pre-resolve every `N_NAME` target whose node carries `i >= 0` -- fixed the reported name, broke the chunk:
+   `calls.lua:1: attempt to perform arithmetic on a nil value (global 'a1')`.
+2. the same with guards (skip `_ENV`, only inside a nested function) -- identical failure, so neither guard was
+   the issue.
+
+Read `resolve_upval` afterwards and the reason is plain: it scans the parent for a CELL and CHAINS to the
+grandparent, appending `(instack, cellidx)` to `s->ups[]`. The name nodes already carry their upvalue index from
+the PARSER (`tx->i`), so calling `resolve_upval` early APPENDS an entry and shifts every index the parser had
+already assigned -- `a1` then reads the wrong cell (nil) and the arithmetic fails.
+
+So the ordering is decided during parsing, not during bytecode emission, and the fix belongs in `wb_lv_parse.c`'s
+assignment node: resolve the target list before the value expressions, exactly as PUC's `assignment`/`restassign`
+parse the target list first. A compiler-side pre-pass cannot express this without renumbering.
+
