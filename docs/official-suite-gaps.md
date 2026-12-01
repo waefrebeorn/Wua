@@ -7714,3 +7714,25 @@ remaining defect is the AST fallback passing the wrong argument count, not the p
 Suite 25/25 both executors with this fix alone; the funcstat patch on top gives 24/25 (calls.lua now fails
 loudly instead of crashing, bitwise.lua passes).
 
+## calls.lua's remaining failure, traced (funcstat patch + params fix)
+
+Under gdb with the patch applied the chain is now:
+
+    #0 call_lua_results_impl (fn=0x52829f8, nargs=0)     <- AST binding loop, params ok now
+    #2 wb_lv_call_lua_results  (nargs=0)
+    #3 wb_lv_call_value        (nargs=0)
+    #4 bc_run_body (p=0x1d2098, nargs=1)                 <- a VM frame
+    #5 wb_lv_bc_run (p=0x1d2098, nargs=1)
+    #6 call_lua_results_inner  (fn=0x527c4a8, nargs=1)
+    #8 wb_lv_call_value        (nargs=1)
+    #9 wb_lv_eval_multi (e->t = N_CALL, e->line = 1)     <- `return fat(5)`, the loaded chunk
+
+So: an AST chunk (`return fat(x-1)`, a one-line chunk from `load`) calls a function with ONE argument, that
+call enters a VM frame correctly, and inside that VM frame a call goes out with **zero** arguments to a
+function whose body then fails at `calls.lua:80` (`x*load(...)()`) because `x` is nil. The VM frame is `fat`
+and the zero-argument call is its `load(...)()` tail -- which is correct in the source, so the mismatch is
+either the register window of that `CALLVAR`/`CALLALL` pair or which closure the AST picks up for `fat`
+(a VM closure and an AST closure can coexist once the chunk has been re-run on the evaluator).
+
+Next: print `p->nparams`, the callee value's type/bc and `a`/`nfixed` for that CALLVAR inside bc_run_body.
+
