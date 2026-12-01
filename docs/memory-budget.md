@@ -56,9 +56,43 @@ contract matches a problem that exists today.
 For scale, with the array part in place (`docs/perf-research.md`), 1,000,000 integer
 elements:
 
-- Wua: 24,576 KB counted by `collectgarbage("count")` -- 16 MB of values plus the
-  growth blocks the arena cannot return.
+- Wua: **16,400 KB** counted by `collectgarbage("count")`.
 - PUC 5.4.8: 16,384 KB.
 
-The 1.5x is the arena's bump-only growth, not the layout. Returning those blocks is the
-tagheap question above.
+16 KB on 16 MB, i.e. the same number to within 0.1%.
+
+It used to be 24,576 KB, and this file used to explain that as "the arena's bump-only
+growth, not the layout". That explanation was wrong, and the measurement says so:
+`collectgarbage("count")` reports the LIVE set, and the live set was 24 bytes per
+element because `wb_lv_value` was 24 bytes -- PUC's `TValue` is 16. The growth blocks
+are real, but they live in `arena_bytes`, not in `count`:
+
+```
+sizeof(wb_lv_value)                     24 -> 16
+count, 1M integers                 24,576 -> 16,400 KB   (PUC 16,384)
+arena_bytes, same program      64,586,264 -> 47,710,696
+```
+
+The 8 bytes were one member: `struct { wb_lv_cfn f; void *ud; } cf` inside the value
+union. Everything else in the union is pointer-sized, so the pair alone forced the whole
+union to 16 bytes and every value to 24. The pair now sits behind a pointer
+(`struct wb_lv_cf *cf`) allocated once per C function -- a few hundred in a whole
+interpreter -- and a value is 16 bytes, the same as PUC's. Nothing else about a value
+changed: the tag, the length, the union members and their meanings are all as before.
+
+Two things fall out of that:
+
+- The arena still holds about 31 MB of growth blocks above the 16 MB live set; `count`
+  does not report them because they are not live. Returning them is still the tagheap
+  question above. An in-place grow (realloc the slab when the array is alone in it) was
+  measured at 37.3 MB of arena, but a moving block is only safe where no live pointer
+  into it exists, and `agrow`'s callers can hold one across the call. It is not shipped.
+- The 16-byte layout exposed a latent GC bug rather than causing one: `bc_run_body`
+  skipped clearing the register window for protos that "cannot allocate", on the theory
+  that no collection can run inside such a frame. A collection can still run *under* it,
+  and the frame's root entry is still registered, so the collector walked slots that
+  held whatever the previous call at that C stack depth had left. With 24-byte values
+  that garbage usually did not look like a pointer; with 16 it did, and `cstack.lua`
+  crashed in `gcmark` at -O2 (and passed at -O0, which is what made it a layout
+  question instead of a correctness one). The window is cleared unconditionally again.
+

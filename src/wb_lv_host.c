@@ -108,7 +108,7 @@ void wb_lv_free(wb_lv *L) {
 }
 
 void wb_lv_register_global(wb_lv *L, const char *name, wb_lv_cfn fn, void *ud) {
-    wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf.f = fn; v.as.cf.ud = ud;
+    wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf = wb_lv_cf_make(L, fn, ud);
     wb_lv_table_set(L, L->globals, wb_lv_str(name), v);
 }
 
@@ -242,7 +242,7 @@ const char *wb_lv_run_args(wb_lv *L, const char *src, const char *chunkname,
 
 wb_lv_value wb_lv_call(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs) {
     if (fn.t == WB_LV_FUNCTION) return wb_lv_call_lua(L, fn.as.fn, args, nargs);
-    if (fn.t == WB_LV_CFUNCTION) return fn.as.cf.f(L, args, nargs, fn.as.cf.ud);
+    if (fn.t == WB_LV_CFUNCTION) return fn.as.cf->f(L, args, nargs, fn.as.cf->ud);
     return wb_lv_nil();
 }
 
@@ -897,7 +897,7 @@ static wb_lv_value cfn_pairs(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         }
     }
     wb_lv_value all[3];
-    all[0].t = WB_LV_CFUNCTION; all[0].as.cf.f = iter_next; all[0].as.cf.ud = NULL;
+    all[0].t = WB_LV_CFUNCTION; all[0].as.cf = wb_lv_cf_make(L, iter_next, NULL);
     all[1] = args[0];
     all[2] = wb_lv_nil();
     return wb_lv_multi_value(L, all, 3);
@@ -918,7 +918,7 @@ static wb_lv_value cfn_ipairs(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     (void)ud;
     if (n < 1) { wb_lv_error(L, "bad argument #1 to 'ipairs' (table expected)"); return wb_lv_nil(); }
     wb_lv_value all[3];
-    all[0].t = WB_LV_CFUNCTION; all[0].as.cf.f = iter_ipairs; all[0].as.cf.ud = NULL;
+    all[0].t = WB_LV_CFUNCTION; all[0].as.cf = wb_lv_cf_make(L, iter_ipairs, NULL);
     all[1] = args[0];
     all[2] = wb_lv_integer(0);
     return wb_lv_multi_value(L, all, 3);
@@ -1936,9 +1936,9 @@ void wb_lv_register_builtins(wb_lv *L) {
             if (g.t != WB_LV_NIL) wb_lv_table_set(L, loaded.as.tab, wb_lv_str(mods[i]), g);
         }
         wb_lv_table_set(L, pkg.as.tab, wb_lv_str("loaded"), loaded);
-        wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf.f = cfn_pkg_loadlib; v.as.cf.ud = NULL;
+        wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf = wb_lv_cf_make(L, cfn_pkg_loadlib, NULL);
         wb_lv_table_set(L, pkg.as.tab, wb_lv_str("loadlib"), v);
-        v.as.cf.f = cfn_pkg_searchpath;
+        v.as.cf->f = cfn_pkg_searchpath;
         wb_lv_table_set(L, pkg.as.tab, wb_lv_str("searchpath"), v);
         /* LUA_PATH overrides the default, exactly as in PUC; the default looks
          * in the CWD and a sibling lua/ tree, which is where a stock Lua
@@ -1997,9 +1997,9 @@ void wb_lv_register_builtins(wb_lv *L) {
     /* dofile / loadfile: load and run a script from the real filesystem.
      * require is registered for real above (a package table + preloaded libs). */
     { /* loadfile -> a function the official tests call */
-        wb_lv_value lf; lf.t = WB_LV_CFUNCTION; lf.as.cf.f = cfn_loadfile; lf.as.cf.ud = NULL;
+        wb_lv_value lf; lf.t = WB_LV_CFUNCTION; lf.as.cf = wb_lv_cf_make(L, cfn_loadfile, NULL);
         wb_lv_set_global(L, "loadfile", lf);
-        wb_lv_value df; df.t = WB_LV_CFUNCTION; df.as.cf.f = cfn_dofile; df.as.cf.ud = NULL;
+        wb_lv_value df; df.t = WB_LV_CFUNCTION; df.as.cf = wb_lv_cf_make(L, cfn_dofile, NULL);
         wb_lv_set_global(L, "dofile", df);
     }
 

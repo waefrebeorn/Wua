@@ -776,7 +776,7 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
             switch (v.t) {
             case WB_LV_TABLE:    pp = v.as.tab; break;
             case WB_LV_FUNCTION: pp = v.as.fn; break;
-            case WB_LV_CFUNCTION: pp = (const void *)(uintptr_t)v.as.cf.f; break;
+            case WB_LV_CFUNCTION: pp = (const void *)(uintptr_t)v.as.cf->f; break;
             case WB_LV_STR:      pp = v.as.s; break;
             default: pp = NULL; break;
             }
@@ -929,7 +929,7 @@ static wb_lv_value s_gmatch(wb_lv *L, wb_lv_value *a, int n) {
         if ((size_t)(pos - 1) > st->ls) st->done = 1;   /* start after the end: no matches */
         else st->pos = (size_t)(pos - 1);
     }
-    wb_lv_value it; it.t = WB_LV_CFUNCTION; it.as.cf.f = iter_gmatch; it.as.cf.ud = st;
+    wb_lv_value it; it.t = WB_LV_CFUNCTION; it.as.cf = wb_lv_cf_make(L, iter_gmatch, st);
     return it;
 }
 
@@ -1728,7 +1728,7 @@ void wb_lv_register_string(wb_lv *L) { cfname_prefix = "string.";
     wb_lv_table *t = wb_lv_table_new(L, 0, 16);
     wb_lv_set_global(L, "string", (wb_lv_value){.t = WB_LV_TABLE, .as.tab = t});
 
-#define S(name, fn) { wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf.f = fn; v.as.cf.ud = NULL; \
+#define S(name, fn) { wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf = wb_lv_cf_make(L, fn, NULL); \
     wb_lv_table_set(L, t, wb_lv_str(name), v); cfname_set2(L, (void *)(fn), NULL, name); }
     S("len", cfn_len);
     S("sub", cfn_sub);

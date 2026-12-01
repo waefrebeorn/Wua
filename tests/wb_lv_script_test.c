@@ -45,8 +45,8 @@ int main(void) {
         wb_lv_value wb;
         wb.t = WB_LV_TABLE; wb.as.tab = wb_lv_table_new(L, 0, 2);
         wb_lv_value spawn, cnt;
-        spawn.t = WB_LV_CFUNCTION; spawn.as.cf.f = cfn_spawn; spawn.as.cf.ud = &reg;
-        cnt.t   = WB_LV_CFUNCTION; cnt.as.cf.f   = cfn_count; cnt.as.cf.ud   = &reg;
+        spawn.t = WB_LV_CFUNCTION; spawn.as.cf = wb_lv_cf_make(L, cfn_spawn, &reg);
+        cnt.t   = WB_LV_CFUNCTION; cnt.as.cf = wb_lv_cf_make(L, cfn_count, &reg);
         wb_lv_table_set(L, wb.as.tab, wb_lv_str(wb_lv_intern(L,"spawn",5)), spawn);
         wb_lv_table_set(L, wb.as.tab, wb_lv_str(wb_lv_intern(L,"count",5)), cnt);
         wb_lv_set_global(L, "wb", wb);

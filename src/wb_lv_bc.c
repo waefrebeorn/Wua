@@ -1897,15 +1897,15 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
     /* Clear only what this proto can address. memset over the whole 256-register
      * frame is 4 KB + 2 KB of stores on EVERY call -- on a 1M-call benchmark that
      * is 6 GB of stores, and it showed up as most of the remaining gap. */
-    if (!p->may_alloc) {
-        /* Nothing in this frame can allocate, so no collection can run inside it:
-         * the register window needs no clearing and no root entry. The parameters
-         * are copied below, and a missing argument is written as nil. */
-        for (int i = 0; i < p->nparams && i < nargs; i++) R[i] = args[i];
-        for (int i = nargs; i < p->nparams; i++) R[i] = wb_lv_nil();
-        root.n = nregs_live;
-        goto BODY;
-    }
+    /* NOTE: there used to be a shortcut here for frames that cannot allocate -- "no collection
+     * can run inside it, so the window needs no clearing". That is wrong in one direction: a
+     * collection CAN still run *under* this frame (any callee that allocates triggers one) and
+     * this frame's root entry is still registered, so the collector walked slots this frame
+     * never wrote. Reusing a C stack frame left them holding whatever the previous call at that
+     * depth had, and one of those stale values was read as a function whose `defining` pointer
+     * was garbage: an access violation in gcmark, reproducible on cstack.lua at -O2 and not at
+     * -O0. Clearing the addressed window is the invariant the collector relies on, so it is
+     * unconditional again; the 6% the shortcut bought was not a valid saving. */
     if (p->isvararg) {
         /* varargs live in the reserved top registers, so they must be cleared
          * AND rooted (the GC walks R[0..root.n)). More than BC_VARMAX values is

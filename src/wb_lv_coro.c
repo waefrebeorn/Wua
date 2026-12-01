@@ -775,7 +775,7 @@ void wb_lv_register_coro(wb_lv *L) {
     }
 #endif
     wb_lv_table *t = wb_lv_table_new(L, 0, 8);
-#define C(name, fn) { wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf.f = fn; v.as.cf.ud = NULL; \
+#define C(name, fn) { wb_lv_value v; v.t = WB_LV_CFUNCTION; v.as.cf = wb_lv_cf_make(L, fn, NULL); \
     wb_lv_table_set(L, t, wb_lv_str(name), v); }
     C("create", cfn_create);
     C("resume", cfn_resume);

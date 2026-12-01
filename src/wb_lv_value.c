@@ -35,7 +35,7 @@ int wb_lv_rawequal(wb_lv_value a, wb_lv_value b) {
      * `coroutine.wrap` closure equal (same cfn_wrap_call, different co), so a chain
      * of wrapped generators collapsed to one identity and coroutine.lua's sieve
      * resumed itself: "cannot resume non-suspended coroutine". */
-    case WB_LV_CFUNCTION: return a.as.cf.f == b.as.cf.f && a.as.cf.ud == b.as.cf.ud;
+    case WB_LV_CFUNCTION: return a.as.cf->f == b.as.cf->f && a.as.cf->ud == b.as.cf->ud;
     case WB_LV_MULTI: return 0;
     }
     return 0;
@@ -119,7 +119,7 @@ const char *wb_lv_tostring_intern(wb_lv *L, wb_lv_value v) {
         return wb_lv_intern(L, buf, strlen(buf));
     }
     case WB_LV_FUNCTION: snprintf(buf, sizeof buf, "function: %p", (void *)v.as.fn); return wb_lv_intern(L, buf, strlen(buf));
-    case WB_LV_CFUNCTION: snprintf(buf, sizeof buf, "function: %p", (void *)(v.as.cf.ud ? v.as.cf.ud : (void *)v.as.cf.f)); return wb_lv_intern(L, buf, strlen(buf));
+    case WB_LV_CFUNCTION: snprintf(buf, sizeof buf, "function: %p", (void *)(v.as.cf->ud ? v.as.cf->ud : (void *)v.as.cf->f)); return wb_lv_intern(L, buf, strlen(buf));
     case WB_LV_MULTI: return wb_lv_intern(L, "(multi)", 8);
     }
     return wb_lv_intern(L, "(?)", 3);
@@ -143,7 +143,7 @@ const char *wb_lv_tostring(wb_lv_value v) {
     case WB_LV_BOOL:  return v.as.b ? "true" : "false";
     case WB_LV_TABLE: snprintf(fb, sizeof fb, "table: %p", (void *)v.as.tab); return fb;
     case WB_LV_FUNCTION: snprintf(fb, sizeof fb, "function: %p", (void *)v.as.fn); return fb;
-    case WB_LV_CFUNCTION: snprintf(fb, sizeof fb, "function: %p", (void *)v.as.cf.f); return fb;
+    case WB_LV_CFUNCTION: snprintf(fb, sizeof fb, "function: %p", (void *)v.as.cf->f); return fb;
     default: return "(?)";
     }
 }
@@ -407,6 +407,10 @@ static int agrow(wb_lv *L, wb_lv_table *t, size_t need) {
     size_t nc = t->acap ? t->acap : 8;
     while (nc < need) nc *= 2;
     if (nc > ((size_t)1 << 28)) return 0;          /* 268M elements: past this, stay sparse */
+    /* In place when the old block is alone in the newest slab: the arena cannot free, so a
+     * copy would keep the old block forever (a table grown to 1M elements counted 1.5x what
+     * PUC counts). Otherwise allocate and copy, which is the safe answer for every layout
+     * where something else shares the slab. */
     wb_lv_value *na = (wb_lv_value *)wb_lv_arena_alloc(L, nc * sizeof(*na));
     if (!na) return 0;
     for (size_t i = 0; i < nc; i++) na[i] = wb_lv_nil();
@@ -417,6 +421,13 @@ static int agrow(wb_lv *L, wb_lv_table *t, size_t need) {
 
 /* Public accessor so the VM can take the array-part path without a call into this file's
  * internals on every `a[i]`. */
+
+struct wb_lv_cf *wb_lv_cf_make(wb_lv *L, wb_lv_cfn f, void *ud) {
+    struct wb_lv_cf *p = (struct wb_lv_cf *)wb_lv_arena_alloc(L, sizeof *p);
+    if (!p) return NULL;
+    p->f = f; p->ud = ud;
+    return p;
+}
 
 wb_lv_table *wb_lv_table_new(wb_lv *L, int narr, int nrec) {
     (void)narr; (void)nrec;

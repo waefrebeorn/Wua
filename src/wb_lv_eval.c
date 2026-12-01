@@ -1164,7 +1164,7 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
      * semantics through coroutine.wrap and turned locals.lua red. */
     if (fn.t == WB_LV_FUNCTION && fn.as.fn && fn.as.fn->nat) {
         wb_lv_value cf;
-        cf.t = WB_LV_CFUNCTION; cf.as.cf.f = fn.as.fn->nat; cf.as.cf.ud = fn.as.fn->nat_ud;
+        cf.t = WB_LV_CFUNCTION; cf.as.cf = wb_lv_cf_make(L, fn.as.fn->nat, fn.as.fn->nat_ud);
         fn = cf;
     }
     /* debug.sethook(f, "c"): a CALL event for every function, Lua or C. It had no caller
@@ -1193,7 +1193,7 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
             L->nframes = fi + 1;
         }
         const char *cname = L->pending_name;
-        wb_lv_value r = fn.as.cf.f(L, args, nargs, fn.as.cf.ud);
+        wb_lv_value r = fn.as.cf->f(L, args, nargs, fn.as.cf->ud);
         if (L->nframes > fi) L->nframes = fi;
         if (!L->has_err) fire_hook(L, 2, cname);
         if (L->has_err) return 0;

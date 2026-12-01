@@ -43,6 +43,13 @@ typedef enum {
  * Dropping the length ENTIRELY would need every string value to carry an interned
  * header, and that means an lua_State at every construction site (wb_lv_str() has none):
  * ~350 call sites, not the 73 `.slen` uses. Not worth it; the reorder is free. */
+/* A C function and its upvalue, kept OUT of the value union on purpose: as a 16-byte member it
+ * forced every value to 24 bytes, and 24 vs PUC's 16 is exactly the 1.5x in
+ * docs/memory-budget.md (1,000,000 integers: 24,597 KB against 16,384 KB). Behind a pointer the
+ * union is 8 bytes and a value is 16 -- the same size as PUC's TValue -- at the cost of one
+ * small arena block per C function, of which there are a few hundred. */
+struct wb_lv_cf { wb_lv_cfn f; void *ud; };
+
 struct wb_lv_value {
     union {
         int         b;
@@ -51,7 +58,7 @@ struct wb_lv_value {
         const char *s;
         wb_lv_table *tab;
         wb_lv_func  *fn;
-        struct { wb_lv_cfn f; void *ud; } cf;
+        struct wb_lv_cf *cf;
         struct wb_lv_multi *multi;
     } as;
     unsigned slen;                   /* byte length when t == WB_LV_STR       */
@@ -81,6 +88,11 @@ wb_lv_value wb_lv_multi_value(wb_lv *L, wb_lv_value *v, int n);
 wb_lv *wb_lv_new(void);          /* state + base library                        */
 wb_lv *wb_lv_alloc(void);        /* state only (tests / embedders)               */
 void         wb_lv_free(wb_lv *L);
+/* Build the C function + upvalue pair a WB_LV_CFUNCTION value points at. Hosts and tests that
+ * construct such values directly need this: the pair lives behind a pointer so that a value is
+ * 16 bytes rather than 24 (see struct wb_lv_cf above). */
+struct wb_lv_cf *wb_lv_cf_make(struct wb_lv *L, wb_lv_cfn f, void *ud);
+
 /* Bound the interpreter's memory, in bytes (0 removes the limit). Every arena allocation
  * is charged to the hive substrate's budget (thirdparty/wubuhive); the first charge past
  * the limit raises "not enough memory" where the script can catch it. Returns 1 when the
