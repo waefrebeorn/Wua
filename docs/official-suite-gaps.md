@@ -8520,3 +8520,31 @@ So the frame identity is still wrong after an error is caught, and the catch tha
 `wb_lv_pcall`'s. Next step: print `L->cur_fn->defline` at every `wb_lv_pop_catch` exit and at `wb_lv_call_value`'s
 error return, so the exact unwind path that leaves the wrong function published is named instead of assumed.
 
+## 428: the VM column has never run calls.lua -- it bails and the AST re-runs the chunk
+
+Ran calls.lua under `WUA_VM=1 WUA_BCDBG=1` against the last green build:
+
+    BC: compile=1 ncode=1903
+    BC: BAIL at pc=12/18 line=101 op=51 a=1 b=0 c=0 bx=1
+    BC: BAIL at pc=377/1903 line=101 op=38 a=9 b=1 c=0 bx=0
+    BC: ran, unsupported=1        <- the AST re-runs the WHOLE chunk
+
+So "calls.lua passes on the VM" has always meant "the VM refused it at line 101 and the AST ran it". The suite
+matrix's VM column therefore overstates native coverage for every file that bails. The bail is the same
+`GETUPVAL` refusal as db.lua:473, one instruction family, two files.
+
+`self_fn` -- resolving upvalues/_ENV from the frame's own function instead of the ambient `cur_fn` -- removes that
+bail: calls.lua then runs NATIVELY and fails at line 119 on `deep(30000)` with "stack overflow", because the VM has
+no tail calls at all. PUC's `luaD_pretailcall` reuses the CallInfo; ours compiles `return f(...)` to
+`CALLALL`+`RETVAR`, which recurses in C. Every earlier build only "passed" this test because the AST ran it.
+
+That makes VM tail calls the next real piece of work, in this order:
+1. `self_fn` (bails at GETUPVAL disappear, db.lua advances past :446 to :474 with zero bails);
+2. a `BC_TAILCALL` for `return f(...)` whose callee is a Lua closure, reusing the frame: close <close> slots, copy
+   args down to R[0..n), swap `p`/`self_fn`/cells, re-enter after the root registration and frame push;
+3. only then is the VM matrix a measurement of the VM.
+
+A/B measured while chasing this, recorded so it is not retried blindly: restoring `cur_fn` across
+`cfn_pcall`'s setjmp fixes db.lua:446 (advances to :474, zero bails) but breaks tail recursion
+(calls.lua:119 stack overflow); restoring only `cur_cf` is harmless. Both reverted.
+
