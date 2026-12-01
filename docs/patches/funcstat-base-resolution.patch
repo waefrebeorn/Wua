@@ -1,32 +1,8 @@
 diff --git a/src/wb_lv_bc.c b/src/wb_lv_bc.c
-index 140e716..3e250f6 100644
+index 9188bed..eef031a 100644
 --- a/src/wb_lv_bc.c
 +++ b/src/wb_lv_bc.c
-@@ -308,7 +308,12 @@ static int le_safe_inplace(ex *e) {
- /* Compile a value into a fresh (or given) register. */
- static int expr(bcst *s, ex *e, int dest) {
-     if (!e || !s->ok) { bc_err(s); return 0; }
--    s->last_t = (int)e->t; s->last_line = e->line;
-+    s->last_t = (int)e->t;
-+    /* Only a node WITH a line may move the line: nodes that carry none (synthetic
-+     * wrappers, some expression nodes) were resetting it to 0, and every following
-+     * instruction then inherited whatever line was last emitted -- a whole block of
-+     * bitwise.lua reported line 216, so a failing assert named a line 40 away. */
-+    if (e->line > 0) s->last_line = e->line;
-     int r = (dest >= 0) ? dest : newreg(s);
-     switch (e->t) {
-     case N_NIL:  emit(s, BC_LOADNIL, r, 0, 0, 0); return r;
-@@ -931,7 +936,8 @@ static void stmt(bcst *s, ex *e) {
- static void stmt_do(bcst *s, ex *e) {
-     if (!e || !s->ok) return;
-     if (stmt_touches_env(e)) { bc_err(s); return; }
--    s->last_t = (int)e->t; s->last_line = e->line;
-+    s->last_t = (int)e->t;
-+    if (e->line > 0) s->last_line = e->line;
-     switch (e->t) {
-     case N_BLOCK: block(s, e); return;
-     case N_DO: block(s, e->e1 ? e->e1 : e); return;
-@@ -1294,14 +1300,12 @@ static void stmt_do(bcst *s, ex *e) {
+@@ -1300,14 +1300,12 @@ static void stmt_do(bcst *s, ex *e) {
              /* function t.f / function o:m -- set the field on the table named by
               * e->e1, walking e->names[] for the path */
              int t0 = s->nextreg;
@@ -38,55 +14,11 @@ index 140e716..3e250f6 100644
 -                emit(s, BC_GETGLOBAL, obj, 0, 0,
 -                     addk(s, wb_lv_strl(wb_lv_intern(s->L, e->e1->name, strlen(e->e1->name)), strlen(e->e1->name))));
 -            else { bc_err(s); return; }
-+            /* A fresh N_NAME carries i == 0, so the old `e->e1->i < 0` test for "is a
-+             * global" failed on ordinary globals and `function a:f(...)` refused the
++            /* A fresh N_NAME carries i == 0, so `e->e1->i < 0` (the old test for "is a
++             * global") failed on ordinary globals and `function a:f(...)` refused the
 +             * whole chunk (db.lua:467). Resolve the base like any other name. */
 +            int obj = expr(s, e->e1, -1);
 +            if (!s->ok || obj < 0) return;
              for (int i = 0; i < e->nlist - 1; i++) {
                  int nx = newreg(s);
                  emit(s, BC_GETFIELDK, nx, obj, 0,
-@@ -1491,7 +1495,8 @@ static void bc_dump(bc_proto *p, int depth) {
-     for (int i = 0; i < p->ncode; i++) {
-         bc_ins *I = &p->code[i];
-         int op = BC_OP(I);
--        fprintf(stderr, "  %3d %-11s a=%d b=%d c=%d bx=%d%s\n", i,
-+        fprintf(stderr, "  %3d [L%-3d] %-11s a=%d b=%d c=%d bx=%d%s\n",
-+                i, (int)I->line,
-                 (op >= 0 && op < (int)(sizeof bc_opname / sizeof bc_opname[0])) ? bc_opname[op] : "?",
-                 BC_A(I), BC_B(I), BC_C(I), BC_BX(I),
-                 (op == BC_CALL && BC_C(I) > 0) ? "  (multi)" : "");
-@@ -1587,7 +1592,14 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
-         wb_lv_func *vfn = L->cur_fn;
-         int rootrun = L->bc_root_noframe;   /* the chunk's frame already exists */
-         L->bc_root_noframe = 0;
--        if (!rootrun && L->nframes < 512 && L->nframes >= 0) {
-+        if (rootrun) {
-+            /* The chunk's frame ALREADY exists (bc_root_noframe), so vslot used to stay
-+             * -1 and the dispatch never refreshed its line: getinfo(2,"l") from a
-+             * function the chunk called reported the chunk's FIRST line forever, and a
-+             * failing assert named a line 40 lines away. Point vslot at the frame
-+             * that is already there. */
-+            vslot = (L->nframes > 0) ? L->nframes - 1 : -1;
-+        } else if (L->nframes < 512 && L->nframes >= 0) {
-             vslot = L->nframes;
-             /* FOUR stores, not ten: the metadata arrays are separate cache lines and
-              * writing all of them cost 27% of every call. Only the frame pointer, the
-@@ -2121,6 +2133,8 @@ L_CALLVAR: {
-             L->cur_fn = callee;
-             wb_lv_value r = wb_lv_bc_run(L, callee->bc, &R[a + 1], n2e);
-             L->cur_fn = save;
-+            L->curline = lastline;
-+            if (vslot >= 0 && lastline > 0) L->flines[vslot] = (unsigned short)lastline;
-             if (L->has_err || L->bc_unsupported) goto L_ERR;
-             int got = (r.t == WB_LV_MULTI && r.as.multi) ? (int)r.as.multi->n : 1;
-             if (a + got > BC_VARBASE) { R[a] = r; last_n = got; last_multi = 1; NEXT(); }
-@@ -2131,6 +2145,8 @@ L_CALLVAR: {
-         }
-         wb_lv_value *out = NULL;
-         int got = wb_lv_call_value(L, R[a], &R[a + 1], n2e, &out);
-+        L->curline = lastline;
-+        if (vslot >= 0 && lastline > 0) L->flines[vslot] = (unsigned short)lastline;
-         if (L->has_err) goto L_ERR;
-         if (a + got > BC_VARBASE) { R[a] = wb_lv_multi_value(L, out, got); last_n = got; last_multi = 1; NEXT(); }
-         last_multi = 0;
