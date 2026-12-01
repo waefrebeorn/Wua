@@ -8629,3 +8629,28 @@ not expanded, so `ret2(f())` is called with ONE argument. Routing it through `co
 so the C/BX encoding of CALLVAR's result count is not what that emit assumed and must be read out of `L_CALLVAR`
 before it is tried again.
 
+## 433: the CALLVAR result count is `c==1 && bx=N` -- the truncation is exact, the build crashes
+
+Read the encoding out of `L_CALLVAR` instead of assuming it (item 432 guessed and made things worse):
+
+    int nres3 = (BC_C(I) == 3) ? BC_BX(I) : 0;        /* current */
+    int nvt = (BC_C(I) == 1 || BC_C(I) == 2) ? last_n : va_n;
+
+c==3 takes its ARGUMENTS from the frame's varargs (`va_n`), which is why item 432's emit produced garbage: it
+wanted last_n arguments. The encoding that means "arguments from the previous expansion, exactly N results" is
+`c == 1` (nvt = last_n) with `bx = N`, so `nres3` has to accept c==1 as well. No other c==1 site passes a non-zero
+bx, so existing code is unaffected.
+
+With that, plus `expr_multi` emitting `BC_CALLVAR base, nargs, 1, nres` for a trailing call argument, the probe is
+EXACT:
+
+    local a,b,c,d = ret2(f()), ret2(f())     PUC 1 1 2 nil   ours 1 1 2 nil
+    local p,q = ret2(f())                    PUC 1 2         ours 1 2
+    {ret2(f()), ret2(f())}                   PUC 3 1 1       ours 3 1 1
+
+But calls.lua then dies with **0xC0000005** (no message, no line), and the standalone probes for the same
+constructs all pass, so the fault is in another construct that now reaches the new path. Reverted to 390f890
+rather than ship a crash; the two edits to re-apply are one line in `L_CALLVAR` and the trailing-argument branch in
+`expr_multi`, and the next step is a line-bisect of calls.lua with them applied (the technique that localized
+db.lua's :25 to a three-line `while ... break ... end` shape).
+
