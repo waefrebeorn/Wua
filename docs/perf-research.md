@@ -819,3 +819,37 @@ would need an interned header, which means an lua_State at every construction si
 ~350 times with a bare literal and has none. 73 `.slen` uses was the misleading number; the construction sites
 are the real cost.
 
+## 429: VM tail calls -- the reference behaviour, and the shape it implies here
+
+PUC implements proper tail calls by REUSING the call's stack entry, not by growing it:
+
+    lvm.c  vmcase(OP_TAILCALL):
+        if (b != 0) L->top.p = ra + b; else b = cast_int(L->top.p - ra);
+        savepc(ci);
+        if (TESTARG_k(i)) luaF_closeupval(L, base);      /* close upvalues of the frame */
+        if ((n = luaD_pretailcall(L, ci, ra, b, delta)) < 0)
+          goto startfunc;                                 /* Lua function: same CallInfo */
+        else { luaD_poscall(L, ci, n); goto ret; }        /* C function: caller returns */
+
+    ldo.c  luaD_pretailcall: "Prepare a function for a tail call, building its call info on top of the
+    current call info." It moves the function and its arguments DOWN to ci->func, fills missing parameters
+    with nil, sets ci->top from the new proto's maxstacksize, points savedpc at the new code and sets
+    CIST_TAIL -- then the VM jumps to the interpreter loop for that code.
+
+The manual states the property that matters for the test: "in a tail call, the called function reuses the stack
+entry of the calling function. Therefore, there is no limit on the depth of nested tail calls."
+
+Shape for this VM (`BC_TAILCALL`, emitted for `return f(...)` where the callee is a register and the results are
+the whole return list):
+
+1. close `<close>` slots of the current frame (vm_close_slots) and drop its captured cells;
+2. copy the callee's arguments down to R[0..n), nil-fill missing parameters;
+3. swap `p` and `self_fn` to the callee's proto/closure, clear `cells[]`, reset `tbc_slot`/`ntbc`;
+4. `goto` a REENTRY label placed AFTER the vmroot registration and frame push, so the root is not
+   registered twice (the 64-slot root stack is the limit that would otherwise break deep recursion);
+5. update the frame row (L->frames[vslot], flines) instead of pushing a new one -- PUC's CIST_TAIL elides the row,
+   which is also what debug.getinfo must report.
+
+Not attempted yet: db.lua cannot be closed without it (`deep`-style recursion in calls.lua:119 overflows), and
+`self_fn` (item 428) has to land first or the chunk bails before reaching the tail calls.
+
