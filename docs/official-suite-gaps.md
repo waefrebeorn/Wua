@@ -8179,3 +8179,23 @@ to the count without exposing the upvalue would pass db.lua:360 and break the ge
 
 Suite 25/25 both executors with these two changes.
 
+## 409: _ENV groundwork -- the closure owns its environment, the cache validates the table
+
+First half of making `_ENV` a real upvalue (item 408). Behaviour-neutral on its own; the suite and every
+benchmark are unchanged, which is the point of landing it separately.
+
+* `wb_lv_func` gained `envt` (NULL = the globals table). `L_CLOSURE` inherits it from the creating closure, so
+  a nested function sees its parent's environment; the chunk's stays NULL/globals.
+* VM `GETGLOBAL`/`SETGLOBAL` resolve through `cur_fn->envt` when set. `local _ENV = t` will therefore change
+  what a closure's globals mean, rather than being cosmetic.
+* The inline cache for globals now validates `cache->tab == envt` as well as the version. Two closures can share
+  one proto with different environments, so a version-only check would hand one of them the other's value.
+* `bc_proto` gained `has_env`, for the compiler to set when it emits a global access.
+
+Still to do, in order: set `has_env` at the global-access emit sites; give `bc_proto` the upvalue NAMES
+(`collect_nested` has the (instack, index) plan in `cs.ups` but not the names, so it must record them);
+then `getinfo` can report `nup + has_env` and `getupvalue`/`setupvalue` can expose `_ENV` at that index -- with
+`getupvalue` also needing a bytecode branch, since it currently indexes `fn->upname`, which a compiled closure
+does not have (nup was 0 before, so the out-of-range check hid it; now that `nup` is real for VM closures that
+is a NULL deref waiting to happen and must be fixed together).
+

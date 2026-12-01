@@ -486,6 +486,11 @@ struct wb_lv_func {
     int *activelines; int nactivelines;   /* lines of code inside the function */
     const char *src;           /* chunk name where this function was defined */
     const char *rawname;       /* getinfo().source: the name exactly as given */
+    struct wb_lv_table *envt;  /* this closure's _ENV: NULL means the globals table.
+                                * PUC makes _ENV an ordinary upvalue of every function
+                                * that touches a global; we keep the pointer on the
+                                * closure so getupvalue/setupvalue can expose it and a
+                                * global lookup can honour it. */
     const char **upname; int nup;   /* upvalues in first-use order (PUC's order) */
     int *updecl;               /* declaration id of each upvalue (upvalueid) */
     const void *chunkroot;     /* the AST pool of the chunk: cell identity    */

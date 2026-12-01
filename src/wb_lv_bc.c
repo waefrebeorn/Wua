@@ -1856,9 +1856,13 @@ L_GETLOCAL: {
 L_SETLOCAL:  R[BC_A(I)] = R[BC_B(I)]; NEXT();
 L_GETGLOBAL: {
     bc_ic *cache = (I->ic >= 0) ? &p->ics[I->ic] : NULL;
-    if (cache && cache->filled && cache->tab->ver == cache->ver) { R[BC_A(I)] = cache->v; NEXT(); }
     wb_lv_value k = p->k[BC_BX(I)];
-    wb_lv_value v = wb_lv_table_get(L, L->globals, k);
+    /* `_ENV`: the closure's own environment when it has one (PUC's upvalue), else the
+     * globals table. The inline cache below must also match the TABLE, not just its
+     * version -- `local _ENV = t` makes two closures share a proto with different envs. */
+    wb_lv_table *envt = (L->cur_fn && L->cur_fn->envt) ? L->cur_fn->envt : L->globals;
+    if (cache && cache->filled && cache->tab == envt && cache->tab->ver == cache->ver) { R[BC_A(I)] = cache->v; NEXT(); }
+    wb_lv_value v = wb_lv_table_get(L, envt, k);
     if (L->has_err) goto L_ERR;
     R[BC_A(I)] = v;
     /* A metatable would let __index answer differently, so those tables are
@@ -1871,7 +1875,8 @@ L_GETGLOBAL: {
 
 L_SETGLOBAL: {
     wb_lv_value k = p->k[BC_BX(I)];
-    wb_lv_table_set(L, L->globals, k, R[BC_A(I)]);
+    wb_lv_table *envt = (L->cur_fn && L->cur_fn->envt) ? L->cur_fn->envt : L->globals;
+    wb_lv_table_set(L, envt, k, R[BC_A(I)]);
     if (L->has_err) goto L_ERR;
     NEXT();
 }
@@ -2172,6 +2177,9 @@ L_CLOSURE: {
      * defline..endline range, which satisfies exactly those four probes. */
     fn->activelines = NULL; fn->nactivelines = 0;
     fn->upname = NULL; fn->nup = 0; fn->updecl = NULL;
+    /* _ENV is inherited from the creating closure, and the chunk's is the globals
+     * table (NULL here means exactly that). */
+    fn->envt = (L->cur_fn && L->cur_fn->envt) ? L->cur_fn->envt : NULL;
     fn->chunkroot = L->pool;
     fn->nparams = kid->nparams;
     /* PARAMETER NAMES. The register VM binds by position, but a VM closure can still be
