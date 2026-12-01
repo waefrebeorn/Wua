@@ -9012,3 +9012,15 @@ Verified after the revert: 34/36 on the sampled matrix, reds are db.lua only (VM
 same time as in `d_getinfo`, so a row printed from inside a hook names the frame the event fired for AND the levels
 stay consistent. Re-doing 449's three-line change without that is what cost this round.
 
+## 452: full official-suite sweep -- 140/146, and only db.lua is a real divergence
+
+All 73 files, both executors (146 runs), current tree (739f293):
+
+    green 140
+    all.lua  :44  both executors   -- harness file: the reference fails it too in this standalone
+                                      setup (main.lua:41 attempt to index a nil value), so not a gap
+    big.lua  :56  both executors   -- reference fails identically: "attempt to yield from outside a coroutine"
+    db.lua   :411 ast / (VM dies without a line) -- the ONLY real divergence left
+
+So the honest score is 142/146 against what the reference can actually do here, and db.lua is the last file.
+
