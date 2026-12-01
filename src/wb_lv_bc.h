@@ -72,7 +72,11 @@ typedef enum {
     BC_SETLIST,    /* R[A][Bx..] = R[B..B+last_n-1]  (constructor's expanding tail) */
     BC_REGCLOSE,   /* push R[A] as a to-be-closed variable of this frame */
     BC_ADDI,       /* A = R[B] + C, C a signed 8-bit immediate  */
-    BC_SUBI,       /* A = R[B] - C                              */
+    BC_SUBI,
+    BC_TAILCALL,   /* A: callee register, B: argument count -- `return f(...)`, REUSING the frame.
+                    * PUC's OP_TAILCALL moves the function down to ci->func and jumps back into the
+                    * interpreter loop (lvm.c / ldo.c luaD_pretailcall); recursing in C instead is
+                    * what made calls.lua:119 `deep(30000)` a stack overflow. */       /* A = R[B] - C                              */
     BC__COUNT
 } wb_lv_op;
 

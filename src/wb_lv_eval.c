@@ -1221,21 +1221,38 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
         L->sp = base;
         *out = res; return n;
     }
-    /* __call metamethod */
-    wb_lv_table *m = wb_lv_getmetatable(L, fn);
-    if (m) {
-        wb_lv_value h = wb_lv_table_get(L, m, wb_lv_str("__call"));
-        /* A __call may itself be a table with a __call: recurse until a real
-         * function is reached (calls.lua:181 builds a chain 100 deep). */
-        if (h.t != WB_LV_NIL) {
-            wb_lv_value *a2 = (wb_lv_value *)malloc((size_t)(nargs + 1) * sizeof(*a2));
-            if (!a2) { wb_lv_error(L, "out of memory"); return 0; }
-            a2[0] = fn;
-            if (nargs) memcpy(a2 + 1, args, (size_t)nargs * sizeof(*a2));
-            int r = wb_lv_call_value(L, h, a2, nargs + 1, out);
+    /* __call metamethod -- unwrapped ITERATIVELY, the way PUC's luaD_pretailcall does
+     * with its `retry:` loop. Recursing once per link meant a chain of __call tables
+     * 10000 deep (calls.lua:171-200) overflowed the C stack even under a proper tail
+     * call, because the chain is traversed BEFORE the tail call exists. */
+    {
+        int nchain = 0, cap = 8;
+        wb_lv_value *selfs = (wb_lv_value *)malloc((size_t)cap * sizeof(*selfs));
+        while (selfs) {
+            wb_lv_table *m = wb_lv_getmetatable(L, fn);
+            if (!m) break;
+            wb_lv_value h = wb_lv_table_get(L, m, wb_lv_str("__call"));
+            if (h.t == WB_LV_NIL) break;
+            if (nchain == cap) {
+                cap *= 2;
+                wb_lv_value *ns = (wb_lv_value *)realloc(selfs, (size_t)cap * sizeof(*ns));
+                if (!ns) break;
+                selfs = ns;
+            }
+            selfs[nchain++] = fn;
+            fn = h;
+        }
+        if (selfs && nchain > 0) {
+            wb_lv_value *a2 = (wb_lv_value *)malloc((size_t)(nargs + nchain) * sizeof(*a2));
+            if (!a2) { free(selfs); wb_lv_error(L, "out of memory"); return 0; }
+            for (int i = 0; i < nchain; i++) a2[i] = selfs[nchain - 1 - i];
+            if (nargs) memcpy(a2 + nchain, args, (size_t)nargs * sizeof(*a2));
+            free(selfs);
+            int r = wb_lv_call_value(L, fn, a2, nargs + nchain, out);
             free(a2);
             return r;
         }
+        free(selfs);
     }
     if (wb_lv_env_cached("WUA_TRACE")) fprintf(stderr, "CALLNIL fn type=%d at %s:%d\n", (int)fn.t, L->chunkname ? L->chunkname : "?", L->curline);
     /* PUC names the variable when it can: "attempt to call a number value

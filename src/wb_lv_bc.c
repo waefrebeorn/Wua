@@ -125,7 +125,7 @@ static int emit(bcst *s, int op, int a, int b, int c, int bx) {
         p->code = nn; p->ccode = nc;
     }
     switch (op) {
-    case BC_CALL: case BC_CALLALL: case BC_CALLVAR: case BC_RETVAR:
+    case BC_CALL: case BC_CALLALL: case BC_CALLVAR: case BC_RETVAR: case BC_TAILCALL:
     case BC_NEWTABLE: case BC_CLOSURE: case BC_SETLIST: case BC_VARARGS:
     case BC_CONCAT: case BC_NEWCELL:
         p->may_alloc = 1;
@@ -1284,9 +1284,12 @@ static void stmt_do(bcst *s, ex *e) {
             if (n2a < 0 || !s->ok) return;
             if (exp_tail == 2) { emit(s, BC_VARARGS, fnr + 1 + n2a, 0, 0, 0);
                                  emit(s, BC_CALLVAR, fnr, n2a, 7, 0); }
-            else if (exp_tail == 1) emit(s, BC_CALLVAR, fnr, n2a, 2, 0);
-            else emit(s, BC_CALLALL, fnr, n2a, 0, 0);
-            emit(s, BC_RETVAR, base, 0, 2, 0);
+            else if (exp_tail == 1) { emit(s, BC_CALLVAR, fnr, n2a, 2, 0);
+                                       emit(s, BC_RETVAR, base, 0, 2, 0); }
+            /* A FIXED argument list in tail position: the callee REUSES this frame
+             * (PUC's OP_TAILCALL, lvm.c). CALLALL+RETVAR recursed in C instead, which is
+             * why `deep(30000)` hit the depth guard (calls.lua:119). */
+            else { emit(s, BC_TAILCALL, fnr, n2a, 0, 0); return; }
             return;
         }
         if (e->nlist > 1) {
@@ -1338,8 +1341,7 @@ static void stmt_do(bcst *s, ex *e) {
                 int n2b = 1;
                 for (int i = 0; i < m->nlist; i++) { int ar = newreg(s); expr(s, m->list[i], ar); n2b++; }
                 if (!s->ok) return;
-                emit(s, BC_CALLALL, fnr, n2b, 0, 0);
-                emit(s, BC_RETVAR, fnr, 0, 2, 0);
+                emit(s, BC_TAILCALL, fnr, n2b, 0, 0);   /* frame reuse, see L_TAILCALL */
                 return;
             }
             int base = s->nextreg;
@@ -1348,8 +1350,7 @@ static void stmt_do(bcst *s, ex *e) {
             int n2a = 0;
             for (int i = 0; i < e->list[0]->nlist; i++) { int ar = newreg(s); expr(s, e->list[0]->list[i], ar); n2a++; }
             if (!s->ok) return;
-            emit(s, BC_CALLALL, fnr, n2a, 0, 0);
-            emit(s, BC_RETVAR, fnr, 0, 2, 0);
+            emit(s, BC_TAILCALL, fnr, n2a, 0, 0);   /* frame reuse, see L_TAILCALL */
             (void)base;
             return;
         }
@@ -1582,7 +1583,7 @@ static const char *bc_opname[] = { "NOP","LOADK","LOADINT","LOADNIL","LOADBOOL",
     "EQ","LT","LE","NE","GT","GE","JMP","JMPIF","JMPIFNOT","FORPREP","FORLOOP",
     "CALL","RETURN","CLOSE","SETTOP","NEWTABLE","GETFIELD","GETFIELDK",
     "SETFIELD","SETFIELDK","CLOSURE","NEWCELL","GETCELL","SETCELL","GETUPVAL",
-    "SETUPVAL","VARARG","VARARGS","CALLVAR","RETVAR","CALLALL","SETLIST","REGCLOSE" };
+    "SETUPVAL","VARARG","VARARGS","CALLVAR","RETVAR","CALLALL","SETLIST","REGCLOSE","ADDI","SUBI","TAILCALL" };
 
 /* WUA_BCDUMP=1: disassemble every proto after compilation. The first thing worth
  * having when a compiled chunk misbehaves -- reading the register numbers beats
@@ -1694,6 +1695,11 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
      * (errors.lua:528 scores that; docs/perf-research.md). The AST path pushes the
      * same set of slots at its call site; the VM has the callee in L->cur_fn. */
     int vslot = -1;
+    /* The function THIS frame runs. `cur_fn` is ambient state that a return hook, a C
+     * callback or a caught error can leave pointing elsewhere; upvalues and _ENV belong
+     * to the frame, exactly as PUC's ci_func(ci) does (db.lua:473 read upvalue 1 of a
+     * load()ed chunk from inside a hook). */
+    wb_lv_func *self_fn = L->cur_fn;
     {
         wb_lv_func *vfn = L->cur_fn;
         int rootrun = L->bc_root_noframe;   /* the chunk's frame already exists */
@@ -1818,7 +1824,7 @@ BODY:
         &&L_CLOSURE, &&L_NEWCELL, &&L_GETCELL, &&L_SETCELL, &&L_GETUPVAL,
         &&L_SETUPVAL,
         &&L_VARARG, &&L_VARARGS, &&L_CALLVAR, &&L_RETVAR, &&L_CALLALL, &&L_SETLIST,
-        &&L_REGCLOSE, &&L_ADDI, &&L_SUBI
+        &&L_REGCLOSE, &&L_ADDI, &&L_SUBI, &&L_TAILCALL
     };
 /* The dispatch fast path touches ONE volatile-ish global (`bc_slow`) instead of
  * two counters plus a `wb_lv_env_cached` lookup. Measured cost of the old form:
@@ -1872,7 +1878,7 @@ L_GETGLOBAL: {
     /* `_ENV`: the closure's own environment when it has one (PUC's upvalue), else the
      * globals table. The inline cache below must also match the TABLE, not just its
      * version -- `local _ENV = t` makes two closures share a proto with different envs. */
-    wb_lv_table *envt = (L->cur_fn && L->cur_fn->envt) ? L->cur_fn->envt : L->globals;
+    wb_lv_table *envt = (self_fn && self_fn->envt) ? self_fn->envt : L->globals;
     if (cache && cache->filled && cache->tab == envt && cache->tab->ver == cache->ver) { R[BC_A(I)] = cache->v; NEXT(); }
     wb_lv_value v = wb_lv_table_get(L, envt, k);
     if (L->has_err) goto L_ERR;
@@ -1887,7 +1893,7 @@ L_GETGLOBAL: {
 
 L_SETGLOBAL: {
     wb_lv_value k = p->k[BC_BX(I)];
-    wb_lv_table *envt = (L->cur_fn && L->cur_fn->envt) ? L->cur_fn->envt : L->globals;
+    wb_lv_table *envt = (self_fn && self_fn->envt) ? self_fn->envt : L->globals;
     wb_lv_table_set(L, envt, k, R[BC_A(I)]);
     if (L->has_err) goto L_ERR;
     NEXT();
@@ -2211,7 +2217,7 @@ L_CLOSURE: {
     fn->upname = NULL; fn->nup = 0; fn->updecl = NULL;
     /* _ENV is inherited from the creating closure, and the chunk's is the globals
      * table (NULL here means exactly that). */
-    fn->envt = (L->cur_fn && L->cur_fn->envt) ? L->cur_fn->envt : NULL;
+    fn->envt = (self_fn && self_fn->envt) ? self_fn->envt : NULL;
     fn->chunkroot = L->pool;
     fn->nparams = kid->nparams;
     /* PARAMETER NAMES. The register VM binds by position, but a VM closure can still be
@@ -2245,9 +2251,9 @@ L_CLOSURE: {
                 if (wb_lv_env_cached("WUA_BCDBG")) fprintf(stderr, "CLOSURE %s up%d <- box=%p\n", kid->name ? kid->name : "?", u, (void *)uv[u]);
             } else {
                 /* the parent holds it as its OWN upvalue: share that cell */
-                if (!L->cur_fn || idx >= L->cur_fn->nupvals || !L->cur_fn->upvals ||
-                    !L->cur_fn->upvals[idx]) { L->bc_unsupported = 1; goto L_ERR; }
-                uv[u] = L->cur_fn->upvals[idx];
+                if (!self_fn || idx >= self_fn->nupvals || !self_fn->upvals ||
+                    !self_fn->upvals[idx]) { L->bc_unsupported = 1; goto L_ERR; }
+                uv[u] = self_fn->upvals[idx];
             }
         }
         fn->upvals = uv;
@@ -2502,15 +2508,73 @@ L_SETCELL: {
 }
 L_GETUPVAL: {
     int idx = BC_BX(I);
-    if (!L->cur_fn || idx < 0 || idx >= L->cur_fn->nupvals) { L->bc_unsupported = 1; goto L_ERR; }
-    R[BC_A(I)] = *L->cur_fn->upvals[idx];
+    if (!self_fn || idx < 0 || idx >= self_fn->nupvals) { L->bc_unsupported = 1; goto L_ERR; }
+    R[BC_A(I)] = *self_fn->upvals[idx];
     NEXT();
 }
 L_SETUPVAL: {
     int idx = BC_BX(I);
-    if (!L->cur_fn || idx < 0 || idx >= L->cur_fn->nupvals) { L->bc_unsupported = 1; goto L_ERR; }
-    *L->cur_fn->upvals[idx] = R[BC_A(I)];
+    if (!self_fn || idx < 0 || idx >= self_fn->nupvals) { L->bc_unsupported = 1; goto L_ERR; }
+    *self_fn->upvals[idx] = R[BC_A(I)];
     NEXT();
+}
+
+L_TAILCALL: {
+    int a = BC_A(I), n = BC_B(I);
+    if (L->nframes > 0) L->ftops[L->nframes - 1] = (unsigned short)a;
+    wb_lv_value callee = R[a];
+    wb_lv_value *cargs = NULL;      /* resolved argument list when __call links exist */
+    int cn = n;
+    /* Walk a chain of __call metamethods BEFORE deciding anything: `return t()` where
+     * t is a table whose __call is another such table is a TAIL call in PUC, and its
+     * luaD_pretailcall keeps walking (`retry:`) until it reaches a real function
+     * (calls.lua:171-187 builds 100 links and recurses 10000 times through them). */
+    while (callee.t != WB_LV_FUNCTION && callee.t != WB_LV_CFUNCTION) {
+        wb_lv_table *m = wb_lv_getmetatable(L, callee);
+        if (!m) break;
+        wb_lv_value h = wb_lv_table_get(L, m, wb_lv_str("__call"));
+        if (h.t == WB_LV_NIL) break;
+        /* one self prepended per link; collected in the arena so the list stays
+         * contiguous for the frame swap below */
+        wb_lv_value *buf = (wb_lv_value *)wb_lv_arena_alloc(L, (size_t)(cn + 1) * sizeof(wb_lv_value));
+        if (!buf) { L->bc_unsupported = 1; goto L_ERR; }
+        buf[0] = callee;
+        for (int i2 = 0; i2 < cn; i2++) buf[i2 + 1] = cargs ? cargs[i2] : R[a + 1 + i2];
+        cargs = buf; cn++;
+        callee = h;
+    }
+    if (callee.t == WB_LV_FUNCTION && callee.as.fn && callee.as.fn->bc && !callee.as.fn->bc->isvararg) {
+        wb_lv_func *cf = callee.as.fn;
+        bc_proto *np = cf->bc;
+        vm_close_slots(L, R, tbc_slot, &ntbc, 0);
+        for (int i2 = 0; i2 < cn && i2 < 256; i2++) R[i2] = cargs ? cargs[i2] : R[a + 1 + i2];
+        for (int i2 = cn; i2 < np->nparams && i2 < 256; i2++) R[i2] = wb_lv_nil();
+        p = np; self_fn = cf;
+        memset(cells, 0, sizeof cells);
+        ncells_live = np->ncells > 256 ? 256 : (np->ncells > 0 ? np->ncells : 0);
+        nregs_live = np->maxregs > 256 ? 256 : (np->maxregs > 0 ? np->maxregs : 8);
+        root.n = nregs_live; root.cells = cells; root.ncells = ncells_live;
+        var_in_regs = 1; last_n = 0; last_multi = 0; vas = R + BC_VARBASE;
+        if (vslot >= 0 && vslot < 512) {
+            L->frames[vslot] = cf;
+            L->flines[vslot] = (unsigned short)(L->curline > 0 ? L->curline : 0);
+            L->ftops[vslot] = 0;
+        }
+        pc = 0;
+        goto BODY;
+    }
+    /* C function, vararg callee, or a chain that does not end in a function: run it
+     * normally and RETURN its results from this frame (still no extra return frame). */
+    {
+        wb_lv_value *out = NULL;
+        wb_lv_value *argv = cargs ? cargs : &R[a + 1];
+        int got = wb_lv_call_value(L, callee, argv, cn, &out);
+        if (L->has_err) goto L_ERR;
+        if (got <= 0) { ret = wb_lv_multi_value(L, NULL, 0); goto L_RETURN_DONE; }
+        if (got == 1) { ret = out[0]; goto L_RETURN_DONE; }
+        ret = wb_lv_multi_value(L, out, got);
+        goto L_RETURN_DONE;
+    }
 }
 
 L_ERR:

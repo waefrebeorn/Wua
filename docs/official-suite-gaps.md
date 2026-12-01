@@ -8548,3 +8548,35 @@ A/B measured while chasing this, recorded so it is not retried blindly: restorin
 `cfn_pcall`'s setjmp fixes db.lua:446 (advances to :474, zero bails) but breaks tail recursion
 (calls.lua:119 stack overflow); restoring only `cur_cf` is harmless. Both reverted.
 
+## 430: VM tail calls exist now -- `deep(30000)` works, calls.lua runs natively to :278
+
+Three changes, each measured:
+
+**`BC_TAILCALL`** (emitted for `return f(<fixed args>)`). PUC's shape, per lvm.c/luaD_pretailcall: close the
+frame's `<close>` slots, move the arguments down to R[0..n), nil-fill missing parameters, swap `p`/`self_fn`/
+`cells`, update the frame row in place, and re-enter the dispatch at pc 0 of the new proto. The GC root, register
+window and frame row are the SAME -- nothing is registered twice, which is what capped depth before (64 vmroots).
+Vararg callees and C functions take a slow path that still returns from the same frame.
+
+    probe `deep(30000)`        stack overflow -> 101 101
+    calls.lua (VM)            :119 (stack overflow) -> :174 -> :278
+    matrix                    91/94 before the __call work; no new failures outside calls.lua
+
+**`__call` chains unwrapped iteratively** (`wb_lv_call_value`), and inside `L_TAILCALL` before the frame swap.
+calls.lua:171-187 builds 100 links of `setmetatable({}, {__call = ...})` and recurses 10000 times THROUGH them;
+one C frame per link overflowed even with proper tail calls, because the chain is traversed before a tail call
+exists. PUC walks it in `luaD_pretailcall`'s `retry:` loop.
+
+**`self_fn`**: upvalues, `_ENV` and `CLOSURE` resolve from the frame's own function (`self_fn`, captured at
+`bc_run_body` entry) instead of ambient `cur_fn`, which a return hook, a C callback or a caught error can leave
+pointing elsewhere. This is what removed calls.lua's line-101 `GETUPVAL` bail, i.e. what let the file run on the
+VM at all (item 428).
+
+**The trade, stated plainly:** calls.lua used to be "green" on the VM column because the VM refused the chunk at
+:101 and the AST re-ran it. It is now RED at :278 -- natively, in the VM -- and the AST still passes it. That is
+progress disguised as a regression: the matrix's VM column finally measures the VM for this file.
+
+**Next**: calls.lua:277 `a,b,c,d = ret2(f()), ret2(f())` expects `1,1,2,nil` -- a multi-assignment where every
+value but the LAST must be truncated to one. That is the `C==0` overload of item 413 again, now in the assignment
+path rather than a table constructor.
+
