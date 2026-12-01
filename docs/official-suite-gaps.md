@@ -8580,3 +8580,25 @@ progress disguised as a regression: the matrix's VM column finally measures the 
 value but the LAST must be truncated to one. That is the `C==0` overload of item 413 again, now in the assignment
 path rather than a table constructor.
 
+## 431: `expr()` emitting C==1 is NOT the lever -- it moves db.lua backwards
+
+Tried the structural form of item 413: `expr()`'s N_CALL now emits `BC_CALL ... c=1` (one result), leaving `c=0`
+to mean "expands only", which `compile_args_at` and `CALLALL` already produce. `expr_multi()` -- `local a,b = f()`
+-- already emits `c=nres` and is untouched.
+
+Measured:
+
+    calls.lua (VM)   :278 -> :278     (no change)
+    db.lua    (VM)   :446 -> :360     (a WORSE, earlier failure)
+    everything else  green
+
+So the change is not the fix and it costs ground: some consumer of `expr()`'s result relies on the expansion
+being available in consecutive registers, and truncating at emission removes it. PUC decides this per USE, not per
+expression: `luaK_exp2nextreg` calls `luaK_setoneret` on a VCALL when one value is wanted, while
+`luaK_setmultret`/`luaK_setreturns` is used in the expanding positions.
+
+The lever therefore has to be a consumer-side helper that rewrites the just-emitted call instruction to one result
+(`single_result(s, at)`), applied at exactly the sites that want one value: binary/unary operands, a single
+assignment value, non-final table items, and every call argument except a trailing one. Reverted; tree green at
+75c957a (calls.lua :278 on the VM, AST green; db.lua :446 VM / :411 AST).
+
