@@ -8481,3 +8481,23 @@ as the four `wb_lv_bc_run` call sites do.
 Reverted. Tree green: 56/57 both executors, VM db.lua :446, AST :411, `{f(unpack(a,1,30))}` still 31 under the
 probe when the constructor patch is applied.
 
+## 426: the duplicate banner is the HOOK calling the root chunk
+
+Publishing `cur_fn = fn.as.fn` around `wb_lv_call_lua_results` in `wb_lv_call_value`'s Lua branch (the fix item 425
+pointed at) is correct and now in place, and it did NOT clear the bail -- because the hook is entered properly.
+Logging the Lua-branch entries under `WUA_BCDBG` shows the real sequence:
+
+    CVLUA defline=468 nupvals=4 save=467     <- the hook at db.lua:468, entered from the chunk (467)
+    CVLUA defline=0   nupvals=0 save=468     <- called BY the hook: the ROOT CHUNK function
+    UPDBG idx=1 nupvals=0 defline=0 hook=468 inhook=1
+
+So while the hook body runs, it calls a function whose `defline` is 0 and whose `nupvals` is 0 -- the chunk
+itself. That single fact explains the symptom that has been visible since the first constructor attempt: db.lua's
+banner printed TWICE. The "AST fallback re-ran the chunk" story was wrong; the chunk is being re-entered
+recursively from inside the hook, on the VM, and the second entry is what prints the banner and then trips
+`GETUPVAL 1` (the chunk has no upvalue 1).
+
+What still has to be found is which call inside the hook resolves to the root chunk closure -- i.e. which value on
+the stack that `CALL` reads is the chunk instead of the intended global/local. That is a callee-operand bug, not
+an upvalue bug, and the constructor change is what exposes it.
+
