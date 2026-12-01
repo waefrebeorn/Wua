@@ -7913,3 +7913,20 @@ db.lua:91 still fails, and the reason is now a different one: `getinfo` RE-DERIV
 `L->cur_env` when the recorded kind is local/global, and `cur_env` is the CALLEE's scope, where the caller's
 name is not visible. The recorded `fwhats[ix]` should win; the patch for that is the next step.
 
+## Where db.lua:91 stands (state, not a fix)
+
+`getinfo`'s namewhat block already prefers the recorded frame kind:
+
+    if (ix >= 0 && ix < L->nframes && L->fwhats[ix]) nw = L->fwhats[ix];
+    else nw = fn ? "local" : "";
+
+and with item 398 the frame IS named `f:96` in the WUA_TRACE dump. So the assert at db.lua:91
+(`a.name == 'f' and a.namewhat == 'local'` for `getinfo(2)` from inside `g.x`) should hold, yet it still
+fails -- which means `nm` (the NAME half) is not coming from the frame. Reading `getinfo` next: the name is
+built earlier in the function from `L->pending_name`/`fnames[ix]` and the file is long enough that the wrong
+variable is easy to hit.
+
+Next: print `a.name`/`a.namewhat` from inside that exact context. The trick that does NOT shift db.lua's line
+numbers is a wrapper that loads it (`dofile`) with `assert` overridden -- but that also changes the executor to
+the AST, so the compiled path needs the same trick applied from a C-side env var or a hook instead.
+
