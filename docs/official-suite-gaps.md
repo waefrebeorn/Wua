@@ -8778,3 +8778,26 @@ standalone reproducer is `probes/zz_200b.lua` (lines 414-435 of calls.lua); it f
 Lesson for the log: when a suite's failure LINE moves forward after a change, that is progress; verify against the
 previous build before calling it a regression.
 
+## 440: a reloaded closure has NO bytecode -- that is the 200-upvalue failure (calls.lua:434)
+
+`debug.upvaluejoin(f, 1, h, 1)` printed nothing on a 200-upvalue closure reloaded from `string.dump`. Instrumenting
+the guards (`WUA_UJDBG`) gave the answer in one run:
+
+    UJ f1bc=0 f2bc=0x2baaf952bc8 f1up=0 f2up=0x2baaf9e3458 nup1=-1 nup2=1 nv1=0 nv2=1 i1=1 i2=1
+
+`f1->bc == NULL && f1->upvals == NULL` -- the reloaded closure has no bytecode proto and no VM cells, while the
+same object reports `nup=200 upbox=... nupbox=200` to `debug.getupvalue` (`WUA_UPDBG`). Both are right: `load` of a
+dumped chunk builds an AST-side closure (upbox only), so the VM never runs it and falls back; `dump_reload`'s
+`if (cp->bc && cp->nup > 0)` block from item 436 therefore never fires for it either.
+
+So `debug.upvaluejoin` takes its FAST path for VM closures, its box path otherwise -- and for this shape the fast
+path is unreachable (no bc) while the box path rebinds `upbox` that `getupvalue` does not read back for a
+bc-less function. The simple 2-upvalue case works (`after: 10`), which is why this stayed hidden.
+
+Also measured, same area: `pcall(debug.upvaluejoin, f, 1, h, 1)` yields `true nil` where the reference yields
+`true` -- upvaluejoin must return NO results, not one nil.
+
+**Next**: decide whether `load` of a dumped chunk should revive a `bc_proto` (so the VM runs it and items 436/439
+apply) or whether the box path must be authoritative for bc-less closures. The first is the one that makes the
+dump path a real bytecode round-trip.
+
