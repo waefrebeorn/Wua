@@ -7815,3 +7815,27 @@ Two things stay open for db.lua:
   compiled closure keeps `activelines = NULL` and `getinfo("L")` reports the defline..endline range, which
   passes exactly those probes.
 
+## db.lua depends on HOW it is run -- and that is the fastest way to see where it stands
+
+Loading the same file two ways gives two different first failures, which is itself the measurement:
+
+    wua db.lua                 (main chunk, COMPILED by the VM)   :91, with 0 frames and an EMPTY chunk name
+    dofile("db.lua") via a wrapper (load()ed chunk, AST)          :411, both executors
+
+The AST path reaching :411 is real progress -- that is the temporary-slot test that needs
+`debug.getlocal(2,3)` to see the in-flight `(a+1)`, i.e. the string of debug fixes in items 387-395.
+
+The compiled path stopping at `:91` with **zero frames recorded and an empty chunk name** is a
+VM-specific hole: an error raised with nframes == 0 and L->chunkname == "" cannot be attributed, and
+db.lua builds exactly such a state itself (`dostring(a, "")` at :72 loads a chunk with the empty name, whose
+body defines the global `f` that :101 onwards exercises). Until a raise from that context reports the frame
+that raised, the number 91 cannot be trusted either.
+
+### Instrumentation trap (cost two dead ends)
+
+db.lua asserts its OWN line numbers (`testline = 19`, `b.lastlinedefined == b.linedefined + 10`,
+`db5.lua:3` in the reference run). Inserting a single `print` into a copy SHIFTS those numbers and makes the
+file fail on the insertion, under PUC as well as under us. Instrument it by loading it from a wrapper
+(`dofile`) so its own text is untouched, or by overriding `assert` in the wrapper -- appending the override at
+the TOP of a copy invalidates every line-number assertion in the file.
+
