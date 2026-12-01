@@ -8673,3 +8673,26 @@ replace() return.
 
 **Next**: calls.lua:400.
 
+## 435: calls.lua:400 is the dump/undump upvalue contract -- three divergences measured
+
+Probe (`string.dump` a closure over `a, b`, `load(d, "", "b", nil)`, call it, inspect upvalues):
+
+    local a, b = 20, 30
+    local x = load(string.dump(function (x) if x == "set" then a = 10+b; b = b+1 else return a end end), "", "b", nil)
+
+    PUC   #dump 152   x() -> nil    setupvalue(x,1,"hi") -> "a"    (name preserved, value FRESH/nil)
+    VM    #dump 53    x() -> 20     setupvalue(x,1,"hi") -> "b"    (value carried over, name order wrong)
+    AST   #dump 53    x() -> nil    setupvalue(x,1,"hi") -> "a"    (correct)
+
+The load-time contract in `lua_load`/`luaF_newLclosure` for a binary chunk is: the dumped closure carries upvalue
+NAMES and COUNT, never VALUES -- the loader creates n fresh upvalues initialised to nil (or to the `_ENV` table
+when the name is `_ENV`), which is exactly what the AST path does (`wb_lv_host.c`, the `cp->upname[ui] == "_ENV"`
+loop). The VM path instead reaches the SOURCE closure's upvalue, so `x()` answers 20 and the first upvalue reports
+`b`.
+
+The 53-vs-152 byte dump difference is expected -- this engine dumps its own bytecode, not PUC's -- and the test
+only round-trips through its own loader, so it is not the failure.
+
+Next: make the VM-side binary load build fresh upvalue boxes from the proto's upnames (nil or `_ENV`), the way the
+AST loader already does, instead of wiring the loaded closure to the creator's boxes.
+
