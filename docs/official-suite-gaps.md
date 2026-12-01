@@ -9118,3 +9118,20 @@ again after `wb_lv_call_lua_results` returned. The probe showed it plainly:
 The general path now fires only for callees that have no bytecode (the AST-only ones). Matrix 26/28, db.lua the only
 red; locals/calls/closure/coroutine/errors/pm/gc/strings/sort/vararg/code/api/events unchanged.
 
+## 458: the transfer window, second attempt -- copied values, still wrong inside db.lua
+
+Copying the arguments at fire time (instead of pointing at the caller's registers) fixed the standalone probe's CALL
+window but not the file: db.lua's params test STILL reads table addresses, and the RETURN window now reports one
+value instead of three. Reverted again.
+
+What the two attempts together establish, and what the next attempt must start from:
+
+* the ENCODING is right -- `call ft=1 nt=nargs`, `return ft=nparams+1 nt=nresults`, values in order;
+* db.lua does not read its values through the window I built: its hook calls `debug.getlocal(2, i)` with ABSOLUTE
+  slot numbers, so the lookup goes through `wb_lv_debug_local` for a real frame, not through any window branch.
+  PUC's level 2 in a call event is the CALLEE, whose slots 1..nparams ARE the arguments; ours has no frame there,
+  so the query lands on the wrong frame and answers whatever that frame holds (a table).
+* so the real work is in `debug.getlocal`'s slot model for hook levels, not in the hook window fields.
+
+Reverted to HEAD (5e3031a): 140/146, db.lua the only real red.
+
