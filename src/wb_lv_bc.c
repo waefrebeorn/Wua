@@ -1027,6 +1027,46 @@ static void expr_multi(bcst *s, ex *e, int base, int nres) {
         s->nextreg = t0;
         return;
     }
+    if (e->t == N_METHOD) {
+        /* `local a, b, c = o:m()` -- a METHOD call in a multi-result position. Falling through
+         * to expr() gave ONE result and nils for the rest, so `local x, y = s:find(p)` returned
+         * 1, nil while the reference returned 1, 20001. Plain calls were handled above; method
+         * calls were simply missing from this list. The layout mirrors N_METHOD in expr():
+         * fn at base, self at base+1, arguments from base+2, and the object above them while it
+         * is being computed. */
+        ex *idx = e->e1;
+        if (!idx || idx->t != N_INDEX) { bc_err(s); return; }
+        int t0 = s->nextreg;
+        s->nextreg = base + 3;
+        int obj = expr(s, idx->e1, base + 2);
+        s->nextreg = base + 3;
+        if (idx->e2 && idx->e2->t == N_STR)
+            emit(s, BC_GETFIELDK, base, obj, 0,
+                 addk(s, wb_lv_strl(wb_lv_intern(s->L, idx->e2->str, idx->e2->slen), idx->e2->slen)));
+        else {
+            int kr = expr(s, idx->e2, -1);
+            emit(s, BC_GETFIELD, base, obj, kr, 0);
+        }
+        emit(s, BC_MOVE, base + 1, obj, 0, 0);
+        s->nextreg = base + 2;
+        int nargs = 1;                                  /* self */
+        for (int i = 0; i < e->nlist; i++) {
+            ex *a = e->list[i];
+            /* An expanding last argument needs the CALLVAR path; leave that to the AST rather
+             * than compile it wrongly. */
+            if (i == e->nlist - 1 && a && (a->t == N_CALL || a->t == N_METHOD || a->t == N_VARARG)) {
+                bc_err(s);
+                return;
+            }
+            int ar = newreg(s);
+            expr(s, a, ar);
+            nargs++;
+        }
+        emit_call(s, BC_CALL, base, nargs, nres, 0, e->e1,
+                  (e->e2 && e->e2->t == N_STR) ? e->e2->str : NULL);
+        s->nextreg = t0;
+        return;
+    }
     expr(s, e, base);
     for (int i = 1; i < nres; i++) emit(s, BC_LOADNIL, base + i, 0, 0, 0);
 }
@@ -2212,6 +2252,12 @@ L_SETTOP: {
     int lim = BC_B(I) > 0 ? BC_B(I) : (p->maxregs > 256 ? 256 : p->maxregs);
     if (lim > 256) lim = 256;
     for (int i = a; i < lim; i++) R[i] = wb_lv_nil();
+    /* A statement boundary is the VM's safe point for an implicit collection, and this is
+     * where it has to happen: the AST evaluator calls wb_lv_gc_maybe() as it works, the VM
+     * never did, so under the VM a script that allocates in a loop (and waits for a weak
+     * table entry to be dropped) never saw the collector run at all. The probe that caught
+     * it is tests/wb_lv_script_test.c's w1, a 500,000-iteration allocation loop. */
+    wb_lv_gc_maybe(L);
     NEXT();
 }
 L_NEWTABLE: {

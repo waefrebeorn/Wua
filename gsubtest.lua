@@ -1,0 +1,7 @@
+print((string.gsub('abc', '%a', {a='X', b='Y'})))
+print('---')
+print(string.gsub('abc', '%a', {a='X', b='Y'}))
+print('---')
+print((('abc'):gsub('%a', {a='X'})))
+print('---')
+print(string.gsub('abc', '%a', function(c) return c:upper() end))

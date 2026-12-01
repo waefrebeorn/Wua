@@ -15,9 +15,14 @@ def norm(out):
     out = re.sub(r"function: [0-9A-Fa-f]+", "function: <addr>", out)
     return out
 
-WF = r"C:/Users/eman5/AppData/Local/hermes/cache/scratch/wf.exe"
-REF = r"c:/Users/eman5/WuBu/repos/WWW/~WuBu~/thirdparty/build/lua54ref.exe"
-TMP = r"C:/Users/eman5/AppData/Local/hermes/cache/scratch/fuzz_tmp.lua"
+# Paths are derived from this file's location, not hard-coded: the previous values pointed at a
+# scratch file that no longer existed and at a third-party build directory that no longer held
+# the binary, so `make fuzz` compared nothing (or died on a missing file) without saying so.
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+WF = os.environ.get("WUA_WF", os.path.join(REPO, "build", "wf.exe"))
+REF = os.environ.get("WUA_REF", os.path.join(REPO, "lua54ref.exe"))
+TMP = os.path.join(os.environ.get("TMPDIR", os.path.dirname(HERE)), "fuzz_tmp.lua")
 SEED = 20261109
 KEYS = ["a", "b", "v", "key", "n", "k"]
 

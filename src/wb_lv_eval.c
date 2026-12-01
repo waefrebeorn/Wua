@@ -3036,7 +3036,7 @@ wb_lv_value wb_lv_exec_root(wb_lv *L, ex *root) {
     /* The bytecode path runs first when asked for and when the whole chunk
      * compiles; anything it refuses falls through to the AST evaluator, which
      * stays the oracle (docs/perf-research.md). */
-    if (wb_lv_env_cached("WUA_VM")) {
+    if (wb_lv_bc_enabled()) {
         bc_proto *p = NULL;
         int okc = wb_lv_bc_compile(L, root, NULL, 0, "main", &p);
         if (wb_lv_env_cached("WUA_BCDBG")) fprintf(stderr, "BC: compile=%d ncode=%d\n", okc, p ? p->ncode : -1);

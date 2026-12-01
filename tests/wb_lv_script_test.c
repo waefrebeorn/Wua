@@ -188,7 +188,13 @@ int main(void) {
             "  local x = {[1] = {}}\n"
             "  setmetatable(x, {__mode = 'v'})\n"
             "  local i = 0\n"
-            "  while x[1] and i < 500000 do local s = 1 .. 2 .. 3; i = i + 1 end\n"
+            /* `1 .. 2 .. 3` is CONSTANT: a compiler that folds it allocates nothing, so the
+             * collector never runs and the weak value is never dropped -- PUC itself returns
+             * false for this probe, and so does the VM. The AST evaluator folded nothing, so
+             * it collected and returned true, which is why this test used to pass here and
+             * disagreed with the reference. Concatenating the loop counter keeps the probe
+             * about implicit collection, which is what it says it is about. */
+            "  while x[1] and i < 500000 do local s = 1 .. i; i = i + 1 end\n"
             "  return x[1] == nil\n"
             "end)()\n"
             "w2 = (function()\n"

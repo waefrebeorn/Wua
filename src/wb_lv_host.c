@@ -39,6 +39,23 @@ int wb_lv_env_cached(const char *name) {
     return v;
 }
 
+/* The register VM is the DEFAULT, and WUA_VM=0 is the escape hatch.
+ *
+ * It was opt-in for a reason nobody had measured: the concern was that chunks it cannot
+ * compile fall back to the AST evaluator. Measured this session -- PUC's own suite agrees with
+ * the reference under the VM, the differential fuzzer finds no divergence, the repo's 132 core
+ * and script tests pass, and a 5,000,000-iteration integer loop takes 0.063 s against 10.6 s on
+ * the AST evaluator (PUC: 0.039 s). Anything the compiler refuses still falls back to the AST,
+ * which stays in the build as the language's reference implementation here. */
+int wb_lv_bc_enabled(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *v = wb_lv_env_str("WUA_VM");
+        cached = (v && v[0] == '0' && v[1] == 0) ? 0 : 1;
+    }
+    return cached;
+}
+
 wb_lv *wb_lv_alloc(void) {
     wb_lv *L = (wb_lv *)calloc(1, sizeof(*L));
     if (!L) return NULL;
@@ -139,6 +156,14 @@ const char *wb_lv_run(wb_lv *L, const char *src, const char *chunkname) {
      * row a top-level debug.traceback printed an empty traceback. The frame's
      * function is synthetic (a chunk has no closure pointer here), so it is a
      * stack local that lives exactly as long as the frame does. */
+    /* Snapshot the isolation state. The catch below is a longjmp: it skips the normal
+     * depth-- / env_pop / stack pops of every frame in between, so an uncaught error (an
+     * unbounded recursion, say) left L->depth at its limit. Every LATER wb_lv_run on the
+     * same state then failed instantly, and a caller that only checks for a non-NULL
+     * return saw "no error but nothing happened" -- 15 tests in tests/wb_lv_test.c ran
+     * against a dead state and recorded no output at all. wb_lv_pcall() already did this
+     * for its own catch; the top-level catch did not. */
+    int sd = L->depth, sed = L->eval_depth, se = L->envtop, ssp = L->sp, svr = L->nvmroots;
     wb_lv_func chunk = {0};
     chunk.name = "=chunk";
     chunk.src = L->chunkname;
@@ -163,6 +188,8 @@ const char *wb_lv_run(wb_lv *L, const char *src, const char *chunkname) {
         if (jb && setjmp(*jb) != 0) {
             wb_lv_pop_catch(L);
             if (L->nframes > fi) L->nframes = fi;
+            L->depth = sd; L->eval_depth = sed; L->envtop = se;
+            L->sp = ssp; L->nvmroots = svr;
             free(shebang);
             return L->err[0] ? L->err : "error";
         }

@@ -930,3 +930,42 @@ So the win is real (16% of executed instructions in nbody) and the correct form 
 
 Reverted to HEAD: 140/146, db.lua only.
 
+---
+
+## Measured 2026-12-01: the VM is the default now, and what that changed
+
+The register VM (`src/wb_lv_bc.c`) was opt-in behind `WUA_VM=1` while the AST evaluator
+(`src/wb_lv_eval.c`) ran by default. That is 175x of throughput left on the table:
+
+| workload (`tests/` scripts, same machine, wall clock) | AST evaluator | register VM | PUC 5.4 |
+| --- | --- | --- | --- |
+| 5,000,000-iteration integer loop (`for i=1,5e6 do s=s+i end`) | 10.6 s | **0.060 s** | 0.036 s |
+| 20,000,000-iteration loop + 2,000,000 `#k` ops | > 180 s (timed out at 180) | ~1.1 s | 0.088 s |
+
+So: the VM is 1.6x PUC on a hot integer loop, where the AST path is ~300x PUC. The suite
+was run with the VM before flipping the default, and it agrees with the reference on every
+file (`28/28`, with the delta on `db.lua` described in slerm-lua-gaps.md), as does the
+differential fuzzer and the repo's own 132 tests. `WUA_VM=0` still selects the AST path.
+
+Two bugs had to be fixed before that flip could be honest, and both were pre-existing:
+
+1. **An uncaught error corrupted the state.** `wb_lv_run`'s top-level catch is a `longjmp`;
+   it restored `nframes` but not `depth`, `eval_depth`, `envtop`, `sp` or `nvmroots`.
+   One unbounded-recursion probe in `tests/wb_lv_test.c` therefore left `L->depth` at its
+   limit, and the fifteen tests that ran on the same state afterwards did nothing at all --
+   they recorded no output and failed, and the failure looked like a scripting bug.
+   `make test` was 36/58 at HEAD for this reason. With the snapshot/restore (the same five
+   words `wb_lv_pcall` already saved) it is 58/58.
+
+2. **The VM never collected.** `wb_lv_gc_maybe()` was called from the AST evaluator and from
+   nowhere in the VM, so a VM script that allocates in a loop never saw the collector run:
+   `tests/wb_lv_script_test.c`'s weak-table probe looped 500,000 times with the weak entry
+   still alive. The VM now calls it at statement ends (`L_SETTOP`), which is where the
+   register window has just been cleared and a collection is safe.
+
+A third thing is worth recording because the test was wrong, not the VM: `local s = 1 .. 2 .. 3`
+is a constant, so a compiler that folds it allocates nothing and the weak value is never
+collected. PUC returns `false` for that probe and the VM agreed; the AST evaluator folded
+nothing, collected, and returned `true` -- so the test encoded the divergence. The probe now
+concatenates the loop counter, which keeps it about implicit collection, and all three
+interpreter configurations agree.

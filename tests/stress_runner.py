@@ -14,9 +14,15 @@
 #   python3 tests/stress_runner.py [N-repeats]
 import subprocess, sys, os, time, glob, re
 
-SCRATCH = r"C:/Users/eman5/AppData/Local/hermes/cache/scratch"
-WF   = SCRATCH + "/wf.exe"
-REF  = r"c:/Users/eman5/WuBu/repos/WWW/~WuBu~/thirdparty/build/lua54ref.exe"
+# Paths come from this file's location. The hard-coded ones pointed at a scratch binary that
+# had been pruned and at a third-party build directory that no longer holds lua54ref.exe, so
+# `make stress` died with FileNotFoundError instead of running anything -- and a harness that
+# cannot find its binary reports no failures at all.
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+SCRATCH = os.environ.get("TMPDIR", HERE)
+WF   = os.environ.get("WUA_WF", os.path.join(REPO, "build", "wf.exe"))
+REF  = os.environ.get("WUA_REF", os.path.join(REPO, "lua54ref.exe"))
 STRESS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stress")
 TIMEOUT = 30   # generous; sized to run well under this on Wua's slower walker
 
