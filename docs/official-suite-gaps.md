@@ -7963,3 +7963,23 @@ inside a compiled function whose last line we report differently).
 Next instrument: a line-event log (WUA_HOOKDBG logs call/return only) that prints (event, line, nframes) from
 `fire_line_hook`, then run db.lua and diff the first twenty events against the expected list.
 
+## 400: WUA_LINEDBG, and the first four db.lua trace tests are exact
+
+`fire_line_hook` logs the events it actually fires (`WUA_LINEDBG`: `EVL line=N nf=K`, printed AFTER the
+in_hook/lastline guards -- `WUA_HOOKDBG`'s `HC` lines print BEFORE them, so they include the rejected calls the
+hook makes on its own body and are not a trace).
+
+Running db.lua with it gives the event stream, and the first four `test()` calls are byte-exact against the
+reference:
+
+    test 1  {2,3,4,7}                  ours 2,3,4,7          ok
+    test 2  {2,3,2,4,5,6}              ours 2,3,2,4,5,6      ok
+    test 3  {2,5,6}                    ours 2,5,6            ok
+    test 4  {1,3,4,3,4}                ours 1,3,4,3,4        ok
+    test 5  {1,2,3,4,3,4,3,4,3,5}      ours 2,1,...          divergence starts here
+
+Each of those five chunks reproduces EXACTLY in isolation on the VM (`local a`/`a=1`/`while` -> 1,2,3,4,3,4,3,4,3,5
+on all three executors), so whatever adds the stray leading `2` before the `1` is context-dependent. Next: run
+`WUA_LINEDBG` on db.lua truncated to just the `test` definition plus the fifth call, and compare with the
+standalone run of the same chunk -- the difference will be in how the chunk's FIRST instruction is attributed.
+

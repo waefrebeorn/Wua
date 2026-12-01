@@ -1115,6 +1115,7 @@ static void fire_line_hook(wb_lv *L, int line) {
     if (L->in_hook || L->hook_fn.t == WB_LV_NIL || !(L->hook_mask & 4)) return;
     if (line <= 0 || line == L->hook_lastline) return;
     if (L->has_err) return;
+    if (wb_lv_env_cached("WUA_LINEDBG")) fprintf(stderr, "EVL line=%d nf=%d\n", line, L->nframes);
     L->in_hook = 1;
     L->hook_lastline = line;
     wb_lv_value ev[2];
