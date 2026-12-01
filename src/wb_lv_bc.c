@@ -1727,6 +1727,16 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
         if (nva > BC_VARMAX) { L->bc_unsupported = 1; return wb_lv_nil(); }
         for (int i = 0; i < nva; i++) R[BC_VARBASE + i] = args[p->nparams + i];
         va_n = nva;
+        /* debug.getlocal(level, -1) reads the frame's VARARG list. The AST path sets
+         * fvas to its own buffer; in the VM the live copy is the reserved register
+         * slice, so point the frame at R[BC_VARBASE]. Without this a negative index
+         * found a stale list and answered nil (db.lua:286 checks name "(vararg)" and
+         * the value for every extra argument). */
+        if (L->nframes > 0) {
+            int fi_ = L->nframes - 1;
+            L->fvas[fi_] = R + BC_VARBASE;
+            L->fvan[fi_] = nva;
+        }
     } else
     memset(R, 0, (size_t)nregs_live * sizeof(wb_lv_value));
     if (ncells_live > 0) memset(cells, 0, (size_t)ncells_live * sizeof(wb_lv_value *));

@@ -8009,3 +8009,22 @@ expected lines). A compiled proto has a real per-instruction line table, so the 
 Suite 25/25 on both executors; benchmarks unchanged (binarytrees 0.38 vs PUC 0.25, fannkuchredux 0.58,
 nbody 0.12).
 
+## 402: the VM's varargs were invisible to debug.getlocal (db.lua :286 -> :314)
+
+`debug.getlocal(level, -1)` reads the frame's vararg list. The AST call path sets `fvas`/`fvan`; the VM copies
+its varargs into the reserved top registers (`R[BC_VARBASE + i]`) and left `fvas` pointing at the AST's stale
+buffer, so every negative index answered nil:
+
+    -1 nil nil / -2 nil nil / -3 nil nil        (AST and PUC: "(vararg)", x / y / z)
+
+`bc_run_body` now points the frame at the live register slice (`L->fvas[fi] = R + BC_VARBASE`,
+`L->fvan[fi] = nva`). Identical to PUC for -1..-4 and for a function called with no extra arguments.
+
+db.lua: :286 -> :314. Suite 25/25 both executors.
+
+:314 is the next wall: inside a line hook, `string.match(debug.traceback(), "\n(.-)\n")` returns nil. The
+exact block reproduces faithfully standalone (PUC, VM and AST all print
+`\tprobes/zz_hk2.lua:5: in hook '?'`, count 3), so -- as with :25 -- the trigger is upstream state, and the
+line-cut bisect that found that one is the tool: cuts 296/300/305 pass, 310+ are mid-block parse errors, so the
+next slice must include the whole `do` block (308..~323).
+
