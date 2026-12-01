@@ -1096,3 +1096,24 @@ PUC 0.029 s). The dense-array cost is therefore NOT in the probe walk -- it is t
 hash-plus-mirror path itself (valhash, keyeq, ver++, seq_dirty, aidx_put, and 16-byte value
 copies) where PUC does a bounds check into a flat array part. That is the array-part change,
 still not started.
+
+## heavy.lua standalone: the memory ceiling, measured on both engines
+
+`heavy.lua` passed under both at a 290 s budget, so the suite says nothing about *where* each
+engine ran out. Running the file directly says it (same machine, same file, wall clock):
+
+| | wall clock | entries in the array before "not enough memory" |
+| --- | --- | --- |
+| PUC 5.4.8 (`lua54ref.exe`) | 152 s | 1,073,741,824 |
+| Wua (`build/wf.exe`) | 34 s | 100,663,296 |
+
+`toomanyidx()` fills a table until allocation fails and prints `#a` at the failure point; the
+exact number is not asserted, which is why both engines "pass". Ours gets there 4.5x faster and
+with a ceiling 10.7x lower in element count, and that ratio is the per-entry footprint: PUC
+stores a sequence element in a flat array slot (one 16-byte TValue plus its array growth),
+while `wb_lv_table` stores every integer key as a hash entry (16-byte key plus 16-byte value)
+AND keeps an 8-byte-per-index mirror -- roughly 40 bytes per element against PUC's 16.
+
+So the array-part change is not only the 11.7x speed row measured earlier; it is also a ~2.5x
+memory reduction for sequences, and it is the difference between a 96 MiB ceiling and a
+gigabyte one on this host.
