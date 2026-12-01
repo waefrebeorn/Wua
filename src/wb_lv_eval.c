@@ -1204,7 +1204,15 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
     }
     if (fn.t == WB_LV_FUNCTION) {
         int base = L->sp;
+        /* PUBLISH the callee as the running function. A body reached through this path
+         * (the AST executor, hooks, C callbacks into Lua) ran with `cur_fn` still
+         * pointing at its CALLER -- measured as `nupvals=0 nup=1 defline=0` while the
+         * executing proto was db.lua:468, so GETUPVAL found no such upvalue and the VM
+         * refused the instruction (docs/official-suite-gaps.md 425). */
+        wb_lv_func *save_cur = L->cur_fn;
+        L->cur_fn = fn.as.fn;
         int n = wb_lv_call_lua_results(L, fn.as.fn, args, nargs);
+        L->cur_fn = save_cur;
         if (!L->has_err) fire_hook(L, 2, L->pending_name ? L->pending_name : fn.as.fn->name);
         if (L->has_err) { L->sp = base; return 0; }
         if (n <= 0) { L->sp = base; return 0; }
