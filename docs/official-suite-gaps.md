@@ -7585,3 +7585,50 @@ Both files pass on the AST. The shape reproducer for bitwise (`function bit.lrot
 `x & 0xFFFFFFFF`, `(x<<3)|(x>>29)`) is identical to PUC on both executors, so the trigger is elsewhere in
 that file. The diff is in `docs/patches/funcstat-base-resolution.patch`; apply it once those two are fixed.
 
+## 389: compiled functions report their real defline/endline
+
+`L_CLOSURE` hardcoded `fn->defline = 0; fn->endline = 0`, so every function created on the bytecode path
+reported `linedefined = 0` and `lastlinedefined = 0` while PUC reports the real lines:
+
+    local function test() local x = 1 end
+    PUC:  linedefined 1  lastlinedefined 1
+    was:  linedefined 0  lastlinedefined 0
+    now:  linedefined 1  lastlinedefined 1
+
+`bc_proto` gained `defline`/`endline`, filled in `addkid` from the N_FUNC node and copied at CLOSURE.
+db.lua moved from :44 (this defect) to :91. Suite 25/25 both executors.
+
+## Two measured divergences found while chasing db.lua (not fixed)
+
+1. **A file chunk's error message still shows `[string "file"]`.** PUC's standalone prefixes the source name
+   with `@`, so an error reads `probes/zz_bg.lua:10: attempt to perform bitwise operation on a string value`,
+   ours reads `[string "probes/zz_bg.lua"]:10: ...`. `wb_lv_run` does keep the `@` marker (the branch is
+   right), and `wb_lv_format_err` strips a marker when it sees one, so the wrapping happens on a third path
+   that still has to be located. Visible to any user program that prints an error.
+
+2. **A failed assert inside a bytecode frame reports an unrelated line.** bitwise.lua fails at a check near
+   :212 but the message says `bitwise.lua:176` (a `return a & 0xFFFFFFFF` in a completely different
+   function). The value must be reported from the frame that raised, not a stale `curline`.
+
+## How to find the true failing line when the line is wrong
+
+Wrap `assert` in a copy of the file so the failure reports itself:
+
+    local _realassert = assert
+    function assert (v, m)
+      if not v then error("FAIL@"..tostring(debug.getinfo(2,"l").currentline), 2) end
+      return v
+    end
+
+That turned `bitwise.lua:176` into `:212` -- `assert(bit32.band() == bit32.bnot(0))`. Replacing that assert
+with a print showed the VALUES are correct (`band 4294967295`, `bnot 4294967295`, `eq true`), so the failure
+is a later check in the same block, still hidden behind the stale-line bug. Replicating the file's own
+`bit.band` / `bit.band(...)` / `{...}` shapes in isolation is bytecode-identical to PUC, so the trigger is
+specific to that file's execution order.
+
+## calls.lua crashes only when the funcstat patch is applied
+
+With `docs/patches/funcstat-base-resolution.patch` applied, calls.lua exits `0xC0000005` right after printing
+`+` (its first section marker). Both of those (and `bitwise`) run on the AST today because their chunks are
+refused; the patch is what lets them reach the VM. It stays unapplied until the crash is understood.
+

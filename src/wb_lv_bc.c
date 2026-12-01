@@ -776,6 +776,8 @@ static int addkid(bcst *s, ex *fnnode) {
     memset(kid, 0, sizeof(*kid));
     kid->name = (char *)(fnnode->name ? fnnode->name : "?");
     kid->src = p->src;
+    kid->defline = fnnode->line;
+    kid->endline = fnnode->endline;
     bcst cs;
     memset(&cs, 0, sizeof cs);
     cs.L = s->L; cs.p = kid; cs.ok = 1;
@@ -2016,7 +2018,7 @@ L_CLOSURE: {
     fn->body = NULL;
     fn->name = kid->name;
     fn->src = kid->src ? kid->src : L->chunkname;
-    fn->defline = 0; fn->endline = 0;
+    fn->defline = kid->defline; fn->endline = kid->endline;
     fn->activelines = NULL; fn->nactivelines = 0;
     fn->upname = NULL; fn->nup = 0; fn->updecl = NULL;
     fn->chunkroot = L->pool;

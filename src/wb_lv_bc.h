@@ -101,6 +101,10 @@ typedef struct bc_proto {
     wb_lv_value *k;               /* constants (strings interned, numbers) */
     int       nk, ck;
     int       nparams;
+    int       defline, endline;   /* where `function` opens and `end` closes: getinfo's
+                                   * linedefined/lastlinedefined for a compiled function
+                                   * (they were hardcoded to 0, so the VM reported
+                                   * 0/0 where PUC reports the real lines) */
     int       maxregs;
     int       isvararg;           /* the proto takes `...` */
     int       may_alloc;          /* can this proto allocate (call/newtable/closure)?
