@@ -902,3 +902,31 @@ for 40% extra instructions that do no arithmetic at all.
    operands of the form `local.field`, `local[index]` and from call arguments, where the operand is materialised
    into a scratch register first.
 
+## 461: deferring SETTOP -- 16% fewer instructions, and it segfaults. Placement, not principle
+
+Deferring the per-statement window clear and emitting it just before the next allocation point:
+
+    nbody total instructions   953,000 -> 799,248   (-16%)
+    SETTOP                     188,195 (19.7%) -> 32,063 (4.0%)
+    GETLOCAL                   198,295 (20.8%) -> 198,295 (24.8%, same count)
+    nbody output               -0.169087605  (correct)
+
+but calls.lua, pm.lua and gc.lua die with 0xC0000005 under WUA_VM=1.
+
+The cause is placement, not the idea: `emit()` is reached AFTER the call's arguments have been compiled into the registers
+above `nextreg`, so clearing "everything above nextreg" at that moment erases the arguments themselves. A clear
+emitted later cannot be safe without knowing the bound that was live at statement end, and that bound is only
+meaningful before the next statement starts allocating.
+
+So the win is real (16% of executed instructions in nbody) and the correct form is one of:
+
+* carry the statement-end bound in the compiler and emit the clear at the START of the next statement -- instruction
+  count identical to today, so only useful combined with (b);
+* clear only when the dirtied range could hold a COLLECTABLE: arithmetic, moves and comparisons cannot create one,
+  so a loop body of pure arithmetic needs no clear at all. Requires tracking value kinds per register (a `numeric`
+  flag set by ADD/SUB/MUL/DIV/MOD/ADDI/SUBI/MULI/UNM and cleared by GETFIELD/GETTABLE/GETGLOBAL/CALL/CONCAT/...).
+  nbody would still need clears because its loads are GETFIELDK (statically collectable) even though the values are
+  numbers at runtime.
+
+Reverted to HEAD: 140/146, db.lua only.
+
