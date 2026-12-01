@@ -197,6 +197,11 @@ def main(argv):
         if ref_timeouts:
             print(f"  REF-TIMEOUT {', '.join(ref_timeouts)} -- raise WUA_SUITE_TIMEOUT "
                   f"(currently {TIMEOUT} s); these are not measured\n")
+        if ref_fails:
+            # NAME THEM. "5 excluded: the reference fails them" is a number a reader cannot
+            # check, and a delta that hides which files it dropped is worse than a red run.
+            print(f"  REF-FAIL {', '.join(ref_fails)} -- the reference itself fails these, "
+                  f"so they are not a parity measurement\n")
         for name, wrc, msg in diverge:
             print(f"  FAIL {name:16s} rc={wrc:<4d} {msg}")
         if agree:

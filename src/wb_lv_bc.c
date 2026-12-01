@@ -35,6 +35,10 @@ typedef struct bcst {
                                         * the last SETTOP: SETTOP only has to
                                         * clear up to here, which is what made an
                                         * empty loop body cost 7 ns/iteration */
+    int stmt_garb;                     /* this statement emitted something that can
+                                        * leave a COLLECTABLE value above nextreg */
+    long garb_n;                       /* collectable-capable emits so far          */
+    long garb_seen;                    /* garb_n when the last window clear happened */
     bc_local loc[256];
     int nloc;
     int ncells;                        /* captured locals live in cells     */
@@ -136,6 +140,21 @@ static int emit(bcst *s, int op, int a, int b, int c, int bx) {
         break;
     default: break;
     }
+    /* The same set, plus the stores, is what can leave a COLLECTABLE value above the
+     * statement's base register -- which is the only reason stmt() has to clear the
+     * window at all. Anything else (arithmetic, a constant, a read of a name that some
+     * root still reaches) leaves values the collector can either not free or already
+     * reach. */
+    switch (op) {
+    case BC_CALL: case BC_CALLALL: case BC_CALLVAR: case BC_TAILCALL:
+    case BC_NEWTABLE: case BC_CLOSURE: case BC_SETLIST: case BC_VARARGS:
+    case BC_CONCAT: case BC_NEWCELL:
+    case BC_SETFIELD: case BC_SETFIELDK: case BC_SETUPVAL:
+        s->stmt_garb = 1;
+        s->garb_n++;
+        break;
+    default: break;
+    }
     if (op == BC_SETTOP) {
         /* A SETTOP must only clear what this frame could have left dirty. Every
          * emission site gets the bound here, so a body that wrote nothing clears
@@ -143,6 +162,7 @@ static int emit(bcst *s, int op, int a, int b, int c, int bx) {
          * is dirty at all the instruction is dropped: it would clear an empty range,
          * and in a loop it was one dispatch per iteration for no work. */
         int hi = s->dirty > a ? s->dirty : a;
+        s->garb_seen = s->garb_n;      /* whatever was collectable is gone either way */
         if (hi <= a) { s->dirty = a; return p->ncode; }
         if (b == 0 || b < hi) b = hi;
         s->dirty = a;
@@ -982,7 +1002,9 @@ static void block(bcst *s, ex *b) {
      * measured with WUA_VM=1, `do local t = {} w[1] = t end; collectgarbage()`
      * left `w[1]` alive while the AST path cleared it. Everything at or above the
      * block's own base register is dead once its statements are done. */
-    if (save_reg > 0) emit(s, BC_SETTOP, save_reg, 0, 0, 0);
+    /* Same test as stmt(): a block whose statements only computed numbers has nothing the
+     * collector could free above its base, and this clear sat in the body of every loop. */
+    if (save_reg > 0 && s->garb_n != s->garb_seen) emit(s, BC_SETTOP, save_reg, 0, 0, 0);
 }
 
 /* Compile `e` into consecutive registers base..base+nres-1, letting a call expand
@@ -1104,8 +1126,16 @@ static void stmt_do(bcst *s, ex *e);
  * statement is exact -- nothing above `nextreg` is live between statements. */
 static void stmt(bcst *s, ex *e) {
     if (!e || !s->ok) return;
+    s->stmt_garb = 0;
     stmt_do(s, e);
-    if (s->ok && s->nextreg > 0) {
+    /* Only a statement that could have PUT a collectable value above nextreg needs the
+     * window cleared: a call, a table/closure/string/concat creation, a store into a
+     * table, an upvalue write. `x = x + 1` allocates nothing, and its temporary number is
+     * not something the collector can free, so the dispatch it used to cost was pure
+     * overhead -- SETTOP was 12.9% of every instruction executed on tests/bench_ops.lua
+     * (WUA_BCPROF=1). The invariant the clear protects is unchanged: at the start of a
+     * statement nothing above nextreg is live. */
+    if (s->ok && s->nextreg > 0 && s->stmt_garb && s->dirty > s->nextreg && s->garb_n != s->garb_seen) {
         int hi = s->dirty > s->nextreg ? s->dirty : s->nextreg;
         emit(s, BC_SETTOP, s->nextreg, hi, 0, 0);
         s->dirty = s->nextreg;

@@ -1178,3 +1178,48 @@ stays; what changed is that a sequence is no longer half hash overhead.
 
 Gates: `LV TESTS 58/0`, `LV-SCRIPT 74/0`, stress `11 programs, 0 failing`, official suite
 `28/28` (nextvar.lua included, which is the one that catches the `alen` rule).
+
+## Instruction count is not the cost: the SETTOP experiment
+
+`WUA_BCPROF=1` counts every dispatch (`bc_count[]` in `wb_lv_bc.c`). On
+`tests/bench_ops.lua` the ranking was:
+
+| opcode | dispatches | share |
+|---|---|---|
+| FORLOOP | 7,670,000 | 14.0% |
+| SETTOP | 7,065,218 | 12.9% |
+| ADD | 6,500,000 | 11.9% |
+| GETLOCAL | 4,720,074 | 8.6% |
+| CALL | 3,130,050 | 5.7% |
+| ADDI / LOADK | 2,565,135 / 2,550,036 | 4.7% each |
+| RETURN | 2,300,025 | 4.2% |
+
+SETTOP exists only to protect the collector: a VM frame publishes its whole register window,
+so a temporary left above the statement's base register kept a table alive that a weak table
+should have dropped. It was emitted after *every* statement and at the end of *every* block,
+which in a `for` body is one dead dispatch per iteration.
+
+The narrowing: a clear is only needed when the statement could have put a **collectable**
+value above the base -- a call, a table/closure/concat/vararg/cell creation, or a store into a
+table or upvalue. `s->garb_n` counts those emits, `s->garb_seen` records the count at the last
+clear, and both sites (`stmt()` and `block()`) skip the clear when the two are equal.
+Arithmetic leaving a number in a register is not something `collectgarbage` can free.
+
+Result: **51,535,842 dispatches instead of 54,831,008 (-6%), SETTOP 3,770,052 (7.3%)**.
+
+And the wall-clock effect was **unmeasurable**: `loop` stayed at 0.0140 s for 2M iterations
+across five runs, `call` moved inside its own 0.037-0.041 s noise band, `fmod` 0.066-0.069 s.
+Six percent fewer instructions bought zero percent time.
+
+That is the useful finding. Dispatch count is not what this VM spends; the per-instruction
+cost is, and it is paid on FORLOOP, ADD and GETLOCAL -- the loop itself, not the bookkeeping
+around it. The next optimisation has to make *those* instructions cheaper (or remove the work
+they do), not remove instructions from the stream. The change is kept because it is free and
+it shrinks the code stream, not because it was faster: a claim of speed here would be a claim
+the measurement refuses.
+
+Gates for the narrowing: `LV TESTS 61/0`, `LV-SCRIPT 74/0` (the weak-value checks are the
+ones that exist to catch a missed clear), official suite `28/28` in three batches, with
+`gc`, `gengc`, `tracegc` and `events` run separately because they are the files that would
+break first.
+
