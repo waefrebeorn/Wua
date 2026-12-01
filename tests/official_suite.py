@@ -63,7 +63,11 @@ def build_runner(tmp):
     wf = os.path.join(tmp, "wf.exe" if os.name == "nt" else "wf")
     src = os.path.join(tmp, "wf.c")
     open(src, "w").write(RUNNER_C)
-    cmd = ["gcc", "-std=c11", "-O1", "-I" + SRC, src] + \
+    # -O2, not -O1: measured on this repo, -O2 is worth about 11% on the suite, and a suite
+    # that compiles the interpreter one notch slower than a release build measures the wrong
+    # thing. WB_LV_CFLAGS overrides it for A/B runs.
+    opt = os.environ.get("WB_LV_CFLAGS", "-O2")
+    cmd = ["gcc", "-std=c11", opt, "-I" + SRC, src] + \
           [os.path.join(SRC, c) for c in CORE_SRCS] + ["-lm", "-o", wf]
     if os.name == "nt":
         cmd.insert(-2, "-Wl,--stack,33554432")   # one C frame per Lua call
@@ -135,13 +139,17 @@ def find_suite():
 
 
 def run(exe, path, cwd):
+    """(rc, output, timed_out). A timeout is NOT reported as an exit code: -9 as a returncode
+    was indistinguishable from a program that exited 9, and a reference TIMEOUT was being
+    counted as "the reference fails this file too" -- which silently excluded heavy.lua from
+    the parity denominator when the budget was too small for the REFERENCE to finish."""
     try:
         r = subprocess.run([exe, os.path.basename(path)], capture_output=True,
                            timeout=TIMEOUT, cwd=cwd)
         out = ((r.stdout or b"") + (r.stderr or b"")).decode("utf-8", "replace")
-        return r.returncode, out
+        return r.returncode, out, False
     except subprocess.TimeoutExpired:
-        return -9, "TIMEOUT"
+        return -9, "TIMEOUT (budget %d s)" % TIMEOUT, True
 
 
 def main(argv):
@@ -151,6 +159,11 @@ def main(argv):
         want = set(argv)
         files = [f for f in files if os.path.splitext(os.path.basename(f))[0] in want]
     tmp = tempfile.mkdtemp(prefix="wua-suite-")
+    # WUA_KEEP_TMP=1 keeps the runner binary and the truncated copies around: the runner is the
+    # fastest way to time a script against this interpreter, and a failure is easier to read in
+    # a directory that still exists.
+    if os.environ.get("WUA_KEEP_TMP"):
+        print("tmp: " + tmp)
     try:
         suite = prepare_suite(suite, tmp)      # deltas applied to a private copy
         files = [os.path.join(suite, os.path.basename(f)) for f in files]
@@ -158,11 +171,16 @@ def main(argv):
         agree = []
         diverge = []
         ref_fails = []
+        ref_timeouts = []
         for f in files:
             name = os.path.basename(f)
-            rc, _ = run(REF, f, suite)
-            wrc, wout = run(wf, f, suite)
-            if rc != 0:
+            rc, _, rto = run(REF, f, suite)
+            wrc, wout, _ = run(wf, f, suite)
+            if rto:
+                # The reference could not finish inside the budget: this file says NOTHING
+                # about parity, and it is not an excuse either. Reported on its own line.
+                ref_timeouts.append(name)
+            elif rc != 0:
                 ref_fails.append(name)
             elif wrc == 0:
                 agree.append(name)
@@ -171,7 +189,11 @@ def main(argv):
                 diverge.append((name, wrc, last[-1] if last else ""))
         print(f"suite: {suite}")
         print(f"parity: {len(agree)}/{len(agree)+len(diverge)} files pass under both "
-              f"({len(ref_fails)} excluded: the reference fails them too)\n")
+              f"({len(ref_fails)} excluded: the reference fails them; "
+              f"{len(ref_timeouts)} excluded: the reference timed out)")
+        if ref_timeouts:
+            print(f"  REF-TIMEOUT {', '.join(ref_timeouts)} -- raise WUA_SUITE_TIMEOUT "
+                  f"(currently {TIMEOUT} s); these are not measured\n")
         for name, wrc, msg in diverge:
             print(f"  FAIL {name:16s} rc={wrc:<4d} {msg}")
         if agree:

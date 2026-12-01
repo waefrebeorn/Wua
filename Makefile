@@ -57,6 +57,16 @@ test-script: $(SCRIPT)
 
 test: test-core test-script
 
+# A host for timing one script against THIS interpreter, with the same stack budget the parity
+# runner gives it:
+#     make wf && ./build/wf.exe bench.lua
+WF      := build/wf$(EXE)
+WF_DEFS := -DWB_LV_MAX_EVAL_DEPTH=2000 -DWB_LV_MAX_CALL=2000
+
+wf: $(WF)
+$(WF): tests/wf.c $(LV_OBJS) | build
+	$(CC) $(CFLAGS) $(WF_DEFS) $(LV_OBJS) tests/wf.c -o $@ $(LDLIBS)
+
 # PUC Lua's OWN suite (33 files) diffed against lua54ref.exe. Needs the suite on
 # disk: curl -O https://www.lua.org/tests/lua-5.4.8-tests.tar.gz && tar xzf ...
 # Absolute parity gate for the language, where the fuzzers only cover the
