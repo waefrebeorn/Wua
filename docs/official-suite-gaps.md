@@ -8999,3 +8999,16 @@ same naming surface used by tracebacks -- so the fix must not change `nm` global
 before the frame push, so `fnames[]` gets "foo" like the reference. Then `getinfo(2).name` reads it through the
 existing `fnamed` path and nothing else moves.
 
+## 451: the hook-frame change is REVERTED -- it moved db.lua but broke locals.lua's traceback
+
+Item 449 recorded db.lua's VM run advancing :474 -> :514 by resolving `getinfo(2)` inside a hook from the recorded
+trigger frame. That change is now reverted: locals.lua:576 went red on BOTH executors, and :576 is `checktable`
+comparing traceback rows taken from inside a return hook. The same level mapping serves `debug.getinfo` and the
+traceback writer, so shifting one shifted the other.
+
+Verified after the revert: 34/36 on the sampled matrix, reds are db.lua only (VM :474, AST :411), locals green.
+
+**Next (the coupling is the point)**: the trigger-frame mapping has to be applied in the traceback writer at the
+same time as in `d_getinfo`, so a row printed from inside a hook names the frame the event fired for AND the levels
+stay consistent. Re-doing 449's three-line change without that is what cost this round.
+

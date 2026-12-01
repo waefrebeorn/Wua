@@ -200,11 +200,6 @@ struct wb_lv {
      * implemented; the hook sees a synthetic frame named after the function that
      * returned, so debug.getinfo(2).name works inside it. */
     wb_lv_value hook_fn; int hook_mask; int in_hook; int hook_lastline;
-    /* The frame and line the current hook event was fired for: getinfo(2) inside a
-     * hook must answer the TRIGGERING frame, and the hook body itself is a Lua frame
-     * reached through a C call, so the plain level arithmetic lands one frame short
-     * (db.lua:474). */
-    int hook_trig; int hook_line;
     int    hook_suppress;               /* >0 while PUC would attribute the child's
                                           * lines to its parent (binop left operand) */
     int body_returned;              /* the body just executed `return` explicitly:

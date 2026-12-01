@@ -2245,19 +2245,7 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         /* Inside a hook the hook's own frame is the innermost one, so level 1 is
          * the hook itself and level 2 is the function the hook fired for (PUC's
          * luaD_hook). Outside a hook, level 1 is the caller. */
-        /* getinfo's OWN C frame is the innermost entry whether or not a hook is
-         * running (C functions take frames here, unlike PUC). Inside a hook the level
-         * arithmetic is therefore the same: level 1 = the hook body (a Lua frame),
-         * level 2 = the function the hook fired for. Subtracting 0 while in a hook
-         * made level 2 answer the hook itself -- `getinfo(2,"l").currentline` then
-         * equalled the hook's line, not the event's (db.lua:474). */
-        /* Inside a hook, level 1 is the hook body (a Lua frame reached through a C
-         * call) and level 2 is the frame the event was fired for -- which we recorded,
-         * because the hook's own frame plus the C call make the plain arithmetic land
-         * one frame short (db.lua:474). */
-        int idx = L->nframes - 1 - (int)level;
-        if (L->in_hook && L->hook_trig >= 0 && L->hook_trig < L->nframes)
-            idx = (level == 1) ? L->nframes - 1 : L->hook_trig - ((int)level - 2);
+        int idx = L->nframes - (L->in_hook ? 0 : 1) - (int)level;
         /* the callee of a CALL hook has no frame yet, so it must be resolved
          * BEFORE the bounds check (a call to a C function can leave idx < 0) */
         if (L->in_hook && L->hooking_call && level == 2) {
@@ -2371,13 +2359,9 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
          * (measured 2 where the reference says 7 -- coroutine.lua:361). */
         int cl = -1;
         if (!is_c) {
-            int ix = (level >= 1) ? (L->nframes - 1 - (int)level) : -1;
-            if (L->in_hook && L->hook_trig >= 0 && L->hook_trig < L->nframes)
-                ix = (level == 1) ? L->nframes - 1 : L->hook_trig - ((int)level - 2);
+            int ix = (level >= 1) ? (L->nframes - (L->in_hook ? 0 : 1) - (int)level) : -1;
             if (ix >= 0 && ix < L->nframes && L->flines[ix]) cl = (int)L->flines[ix];
             else cl = L->curline;
-            /* the event's own line is what PUC reports for the triggering frame */
-            if (L->in_hook && level == 2 && L->hook_line > 0) cl = L->hook_line;
         }
         wb_lv_table_set(L, t, wb_lv_str("currentline"), wb_lv_integer(cl));
     }
