@@ -2809,18 +2809,41 @@ static wb_lv_value light_udata(wb_lv *L, void *ptr) {
 
 /* Only a FULL userdata has a uservalue; we have none (file handles carry no
  * uservalue either), so this always raises -- with PUC's wording. */
+static int is_full_userdata(const wb_lv_value *v) {
+    return v->t == WB_LV_TABLE && v->as.tab && v->as.tab->is_userdata;
+}
+
+/* PUC's ldblib.c: db_setuservalue checks the type (LUA_TUSERDATA, so light userdata
+ * is refused), requires a VALUE as argument 2, and then reports failure -- nil -- when
+ * lua_setiuservalue has no such slot. A file handle has ZERO uservalue slots, so every
+ * index fails: `assert(not debug.setuservalue(io.stdin, 10))` (db.lua:429). This used
+ * to raise unconditionally, which is a different answer for a real userdata. */
 static wb_lv_value d_setuservalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)ud; (void)n;
+    (void)ud;
     const char *nm = cfname_lookup(L, L->cur_cf);
-    wb_lv_error(L, "bad argument #1 to '%s' (userdata expected, got %s)",
-                nm ? nm : "setuservalue",
-                (a[0].t == WB_LV_TABLE && a[0].as.tab && a[0].as.tab->is_lightud)
-                    ? "light userdata" : wb_lv_type_name_of(a[0]));
-    return wb_lv_nil();
+    if (!is_full_userdata(&a[0])) {
+        wb_lv_error(L, "bad argument #1 to '%s' (userdata expected, got %s)",
+                    nm ? nm : "setuservalue",
+                    (a[0].t == WB_LV_TABLE && a[0].as.tab && a[0].as.tab->is_lightud)
+                        ? "light userdata" : wb_lv_type_name_of(a[0]));
+        return wb_lv_nil();
+    }
+    if (n < 2) {
+        wb_lv_error(L, "bad argument #2 to '%s' (value expected)", nm ? nm : "setuservalue");
+        return wb_lv_nil();
+    }
+    return wb_lv_nil();          /* no slot: lua_setiuservalue fails -> pushfail */
 }
 
 static wb_lv_value d_getuservalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
-    (void)L; (void)a; (void)n; (void)ud;
+    (void)ud; (void)n;
+    const char *nm = cfname_lookup(L, L->cur_cf);
+    if (!is_full_userdata(&a[0])) {
+        wb_lv_error(L, "bad argument #1 to '%s' (userdata expected, got %s)",
+                    nm ? nm : "getuservalue", wb_lv_type_name_of(a[0]));
+        return wb_lv_nil();
+    }
+    /* a file handle has no uservalue slots, so any index answers nil (one value) */
     return wb_lv_nil();
 }
 

@@ -8250,3 +8250,26 @@ stack itself is fine; it is the name assigned to the innermost frame.
 db.lua: :398 -> :429. Suite 25/25 both executors; benchmarks unchanged (binarytrees 0.33 vs PUC 0.25,
 fannkuchredux 0.59).
 
+## 412: setuservalue answers nil for a real userdata (db.lua :429 -> :446)
+
+Read from PUC's ldblib.c rather than assumed:
+
+    static int db_setuservalue (lua_State *L) {
+      int n = (int)luaL_optinteger(L, 3, 1);
+      luaL_checktype(L, 1, LUA_TUSERDATA);
+      luaL_checkany(L, 2);
+      lua_settop(L, 2);
+      if (!lua_setiuservalue(L, 1, n)) luaL_pushfail(L);
+      return 1;
+    }
+
+so: refuse a non-userdata (light userdata included), require argument 2, and REPORT FAILURE with nil when there
+is no such slot. A file handle has zero uservalue slots, so every index fails -- which is exactly what
+`assert(not debug.setuservalue(io.stdin, 10))` (db.lua:429) tests. Ours raised unconditionally, a different
+answer for a value that IS a userdata (our file handles are tables flagged `is_userdata`, and `type()` already
+reported "userdata" correctly).
+
+Probe now identical to the reference on all five calls (type, 2-arg set, index 10, index 2, pair return).
+
+db.lua: :429 -> :446. Suite 25/25 both executors.
+
