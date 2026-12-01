@@ -7860,3 +7860,33 @@ called** for `error("boom")` or for a failed `assert` -- those take a different 
 message itself and has the same empty-name problem. That path is where the next fix goes: find what
 `error`/`assert` call (not `wb_lv_error`), and give it the same source fallback.
 
+## 397: `error`/`assert` use `raise_at_level`, and it dropped the position too (fixed)
+
+The raise path for `error()` and a failed `assert` is `raise_at_level` in the host layer, not `wb_lv_error` --
+which is why arming WUA_ERRDBG showed nothing. It built the prefix from `L->fchunks[idx]` (or the global chunk
+name) and only prefixed when that name was non-empty; after a chunk named "" had run, every later message was
+bare, exactly like item 396's `wb_lv_error` case. It now derives the source from the frame's own function
+(`L->frames[idx]->src`) and then `cur_fn->src`:
+
+    d("x=1", ""); pcall(function() error("boom") end)
+    PUC: probes/zz_tail.lua:3: boom        ours: probes/zz_tail.lua:3: boom   (was bare "boom")
+
+Suite 25/25 both executors; benchmarks unchanged.
+
+## The remaining db.lua failure is FRAME NAMING, and the mechanism is now obvious
+
+With WUA_TRACE the failing frames print:
+
+    ERROR [value] at @db.lua:91
+      [2] C name:0
+      [1] Lua x:91
+      [0] Lua =chunk:97
+
+For `assert(f() == 'xixi')` the VM emits GETGLOBAL assert, GETLOCAL f, CALL f, CALL assert. `pending_name` is a
+SINGLE global pair, so by the time `f`'s frame is pushed the pair holds whatever the LAST name-load set -- in
+db.lua's case a name from the argument evaluation, not `f`. PUC does not have this problem because the name is
+debug info ON THE CALL INSTRUCTION (which register held the callee), not a global.
+
+The fix is to record name/namewhat per CALL instruction at COMPILE time (the compiler still has the callee
+expression) and read it in the CALL handlers; `pending_*` stays as the fallback for the AST path.
+

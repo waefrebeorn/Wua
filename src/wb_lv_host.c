@@ -490,7 +490,15 @@ static void raise_at_level(wb_lv *L, wb_lv_value v, int level) {
         int idx = L->nframes - 1 - level;
         const char *cn = NULL; int ln = 0;
         if (idx >= 0 && !L->cframes[idx]) {
-            cn = L->fchunks[idx] ? L->fchunks[idx] : L->chunkname;
+            /* The frame's OWN source first, then the function's: an empty name (a chunk
+             * loaded as load(src, "")) used to make raise_at_level drop the position
+             * entirely, and every later error in the run printed bare "boom" -- which is
+             * what made db.lua's failures read ":91:" with no file. */
+            cn = (L->fchunks[idx] && L->fchunks[idx][0]) ? L->fchunks[idx]
+               : (L->frames[idx] && L->frames[idx]->src && L->frames[idx]->src[0])
+                     ? L->frames[idx]->src
+               : (L->cur_fn && L->cur_fn->src && L->cur_fn->src[0]) ? L->cur_fn->src
+               : L->chunkname;
             ln = L->flines[idx];
         }
         if (cn && cn[0] && ln > 0) {
