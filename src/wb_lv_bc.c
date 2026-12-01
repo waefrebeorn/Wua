@@ -1186,7 +1186,10 @@ static void stmt_do(bcst *s, ex *e) {
          * iteration (Lua's per-iteration upvalue), filled from the counter. */
         if (name_is_nested(s, e->names[0])) declare(s, e->names[0], a);
         else if (uses_name(e->e4, e->names[0])) {
-            emit(s, BC_MOVE, var, a, 0, 0); declare(s, e->names[0], var);
+            /* FORLOOP writes the VISIBLE variable (a+3 = `var`) on every iteration, the
+             * way PUC's OP_FORLOOP does, so the body needs no per-iteration MOVE. That
+             * MOVE was a third of the instructions in `for i=1,N do s=s+i end`. */
+            declare(s, e->names[0], var);
         } else {
             /* the body never reads the control variable: skip the per-iteration
              * copy. `for i=1,N do end` was MOVE + SETTOP + FORLOOP per iteration. */
@@ -2007,6 +2010,9 @@ L_FORPREP: {
             R[a] = wb_lv_integer(iv[0]);
             R[a + 1] = wb_lv_integer(iv[1]);
             R[a + 2] = wb_lv_integer(iv[2]);
+            R[a + 3] = R[a];   /* the VISIBLE variable for the first iteration: this VM
+                                * enters the body straight from FORPREP, where PUC jumps
+                                * to FORLOOP, so FORPREP publishes it once */
             if ((iv[2] > 0) ? (iv[0] > iv[1]) : (iv[0] < iv[1])) pc += BC_BX(I);
             NEXT();
         }
@@ -2014,6 +2020,7 @@ L_FORPREP: {
         R[a] = wb_lv_number(dv[0]);
         R[a + 1] = wb_lv_number(dv[1]);
         R[a + 2] = wb_lv_number(dv[2]);
+        R[a + 3] = R[a];       /* see the integer branch */
         if ((dv[2] > 0) ? (dv[0] > dv[1]) : (dv[0] < dv[1])) pc += BC_BX(I);
         NEXT();
     }
@@ -2026,6 +2033,7 @@ L_FORLOOP: {
         double lim = (R[a + 1].t == WB_LV_NUM) ? R[a + 1].as.n : (double)R[a + 1].as.i;
         R[a] = wb_lv_number(v);
         if ((st > 0) ? (v <= lim) : (v >= lim)) {
+            R[a + 3] = R[a];        /* the VISIBLE loop variable, as OP_FORLOOP does */
             /* A line hook sees the loop line once PER ITERATION: the back edge is not a
              * new line, so the tracker alone would stay silent (PUC prints the `for`
              * line for every iteration: 3 4 4 4 5, the VM printed 3 4 5). */
@@ -2042,6 +2050,7 @@ L_FORLOOP: {
         R[a] = wb_lv_integer(v);
         int64_t lim = R[a + 1].as.i;
         if ((st > 0) ? (v <= lim) : (v >= lim)) {
+            R[a + 3] = R[a];        /* the VISIBLE loop variable, as OP_FORLOOP does */
             if (L->hook_mask & 4) { L->hook_lastline = -1;   /* a back edge reports the loop line again */
                                     wb_lv_fire_line_hook(L, I->line);
                                     if (L->has_err) goto L_ERR; }

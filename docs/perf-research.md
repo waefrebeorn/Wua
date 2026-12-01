@@ -759,3 +759,22 @@ Next targets, in order of expected value:
 2. The dispatch loop: ADD does two tag checks, an overflow test, a fresh 24-byte value and a store; PUC's int
    path is shorter because its stack slots are pre-tagged unions.
 
+## 416: FORLOOP publishes the loop variable -- fewer instructions, same time
+
+`for i=1,N do s=s+i end` compiled to MOVE var,counter ; ADD ; FORLOOP -- three instructions per iteration where
+PUC has two, because PUC's OP_FORLOOP writes BOTH the internal counter and the visible variable (A+3). Ours now
+does the same, and FORPREP publishes it once for the first iteration (this VM enters the body straight from
+FORPREP, where PUC jumps to FORLOOP, so the first value has to come from FORPREP).
+
+    disassembly: 5 ADD  a=0 b=0 c=4 ; 6 FORLOOP a=1     (was 5 MOVE, 6 ADD, 7 FORLOOP)
+    semantics:  `for i=1,3 do n=n+i; i=i*10 end` -> 6, `for i=3,1,-1` -> 3 2 1, table build -> 1,2,3
+    suite:      25/25 AST and VM, db.lua :446 unchanged
+
+and the time did NOT move: 20M-iteration loop 0.203 -> 0.206 (PUC 0.064). One instruction fewer per iteration
+bought nothing, because the work per instruction did not change -- the per-iteration 24-byte value copy moved
+from MOVE into FORLOOP rather than disappearing.
+
+That is the conclusion to act on: instruction COUNT is not the wall, the SIZE of every value is. 73 `.slen` uses
+across 10 files stand between the current 24-byte {tag, union, size_t slen} and a 16-byte value whose string
+length lives in the interned string, as PUC's TValue/TString split does.
+
