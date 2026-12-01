@@ -1665,6 +1665,32 @@ static wb_lv_value cfn_dump(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     }
     int strip = (n >= 2 && wb_lv_truthy(a[1]));
     wb_lv_func *fp = a[0].as.fn;
+    /* A compiled closure dumps its PROTO TREE (item 442: this used to write the live
+     * pointer, so a dump meant nothing outside the process and the reloaded closure
+     * had no bytecode). An AST-only closure still needs the stanza below. */
+    if (fp->bc) {
+        unsigned char *body = NULL; size_t bn = 0;
+        if (wb_lv_bc_serialize(L, fp->bc, &body, &bn) != 0 || !body) {
+            wb_lv_error(L, "unable to dump given function");
+            return wb_lv_nil();
+        }
+        size_t total = 15 + 8 + 8 + 5 + 1 + 4 + bn;
+        unsigned char *buf = (unsigned char *)malloc(total);
+        if (!buf) { free(body); wb_lv_error(L, "unable to dump given function"); return wb_lv_nil(); }
+        size_t o = 0;
+        memcpy(buf + o, wb_dump_hdr, 15); o += 15;
+        int64_t li = 0x5678; memcpy(buf + o, &li, 8); o += 8;
+        double ln = 370.5;   memcpy(buf + o, &ln, 8); o += 8;
+        memcpy(buf + o, "WuaB1", 5); o += 5;
+        buf[o++] = (unsigned char)(strip ? 'S' : 'P');
+        uint32_t bl = (uint32_t)bn; memcpy(buf + o, &bl, 4); o += 4;
+        memcpy(buf + o, body, bn); o += bn;
+        free(body);
+        wb_lv_value r; r.t = WB_LV_STR;
+        r.as.s = wb_lv_intern(L, (const char *)buf, o); r.slen = (unsigned)o;
+        free(buf);
+        return r;
+    }
     unsigned char buf[15 + 8 + 8 + 5 + 1 + 4 + 8 + 4];
     size_t o = 0;
     memcpy(buf + o, wb_dump_hdr, 15); o += 15;
@@ -1681,7 +1707,7 @@ static wb_lv_value cfn_dump(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     for (size_t k = 0; k < 18; k++) sum = sum * 31u + (unsigned char)buf[31 + k];
     memcpy(buf + o, &sum, 4); o += 4;
     wb_lv_value r; r.t = WB_LV_STR;
-    r.as.s = wb_lv_intern(L, (const char *)buf, o); r.slen = o;
+    r.as.s = wb_lv_intern(L, (const char *)buf, o); r.slen = (unsigned)o;
     return r;
 }
 

@@ -2672,3 +2672,184 @@ void wb_lv_bc_free(wb_lv *L, bc_proto *p) {
     (void)L;
     (void)p;                     /* protos live in the arena */
 }
+
+
+/* ------------------------------------------------------- binary chunks --- */
+/* The proto tree, in our own format. PUC's dump is a portable bytecode image; ours
+ * is the same idea over the fields this VM actually has (code words, constants,
+ * upvalue names and capture plan, nested protos). Native byte order and native
+ * word sizes, which is enough for one machine and documented as such. */
+
+struct wbsb { unsigned char *p; size_t n, cap; int bad; };
+
+static void sb_need(struct wbsb *b, size_t k) {
+    if (b->bad || b->n + k <= b->cap) return;
+    size_t nc = b->cap ? b->cap * 2 : 256;
+    while (nc < b->n + k) nc *= 2;
+    unsigned char *np = (unsigned char *)realloc(b->p, nc);
+    if (!np) { b->bad = 1; return; }
+    b->p = np; b->cap = nc;
+}
+static void sb_raw(struct wbsb *b, const void *d, size_t k) {
+    sb_need(b, k);
+    if (b->bad) return;
+    memcpy(b->p + b->n, d, k); b->n += k;
+}
+static void sb_u8(struct wbsb *b, unsigned v) { unsigned char c = (unsigned char)v; sb_raw(b, &c, 1); }
+static void sb_u32(struct wbsb *b, unsigned v) { sb_raw(b, &v, 4); }
+static void sb_i32(struct wbsb *b, int v) { sb_raw(b, &v, 4); }
+static void sb_i64(struct wbsb *b, int64_t v) { sb_raw(b, &v, 8); }
+static void sb_f64(struct wbsb *b, double v) { sb_raw(b, &v, 8); }
+static void sb_str(struct wbsb *b, const char *s, size_t len) {
+    sb_u32(b, (unsigned)len);
+    if (len) sb_raw(b, s, len);
+}
+
+static void sb_proto(struct wbsb *b, bc_proto *p) {
+    sb_u32(b, (unsigned)p->ncode);
+    for (int i = 0; i < p->ncode; i++) {
+        sb_u32(b, p->code[i].ins);
+        sb_i32(b, p->code[i].bx);
+        sb_i32(b, p->code[i].line);
+    }
+    sb_u32(b, (unsigned)p->nk);
+    for (int i = 0; i < p->nk; i++) {
+        wb_lv_value v = p->k[i];
+        switch (v.t) {
+        case WB_LV_NIL:  sb_u8(b, 0); break;
+        case WB_LV_INT:  sb_u8(b, 1); sb_i64(b, v.as.i); break;
+        case WB_LV_NUM:  sb_u8(b, 2); sb_f64(b, v.as.n); break;
+        case WB_LV_BOOL: sb_u8(b, 3); sb_u8(b, v.as.b != 0); break;
+        default:         sb_u8(b, 4); sb_str(b, v.as.s ? v.as.s : "", v.as.s ? v.slen : 0); break;
+        }
+    }
+    sb_i32(b, p->nparams); sb_i32(b, p->isvararg);
+    sb_i32(b, p->defline); sb_i32(b, p->endline);
+    sb_i32(b, p->maxregs); sb_i32(b, p->has_env);
+    sb_i32(b, p->may_alloc); sb_i32(b, p->ncells);
+    sb_u32(b, (unsigned)p->nup);
+    for (int i = 0; i < p->nup; i++) {
+        sb_str(b, p->upname && p->upname[i] ? p->upname[i] : "",
+               p->upname && p->upname[i] ? strlen(p->upname[i]) : 0);
+        sb_i32(b, p->updesc ? p->updesc[i] : 0);
+    }
+    sb_u32(b, (unsigned)p->nrname);
+    for (int i = 0; i < p->nrname; i++) {
+        if (p->rname && p->rname[i]) { sb_u8(b, 1); sb_str(b, p->rname[i], strlen(p->rname[i])); }
+        else sb_u8(b, 0);
+    }
+    sb_str(b, p->name ? p->name : "", p->name ? strlen(p->name) : 0);
+    sb_str(b, p->src ? p->src : "", p->src ? strlen(p->src) : 0);
+    sb_u32(b, (unsigned)p->nkids);
+    for (int i = 0; i < p->nkids; i++) sb_proto(b, p->kids[i]);
+}
+
+int wb_lv_bc_serialize(wb_lv *L, bc_proto *p, unsigned char **out, size_t *outn) {
+    (void)L;
+    if (!p) return -1;
+    struct wbsb b; memset(&b, 0, sizeof b);
+    sb_proto(&b, p);
+    if (b.bad) { free(b.p); return -1; }
+    *out = b.p; *outn = b.n;
+    return 0;
+}
+
+struct wbrb { const unsigned char *p; size_t n, off; int bad; };
+static int rb_raw(struct wbrb *r, void *d, size_t k) {
+    if (r->bad || r->off + k > r->n) { r->bad = 1; return 0; }
+    memcpy(d, r->p + r->off, k); r->off += k; return 1;
+}
+static unsigned rb_u8(struct wbrb *r) { unsigned char c = 0; rb_raw(r, &c, 1); return c; }
+static unsigned rb_u32(struct wbrb *r) { unsigned v = 0; rb_raw(r, &v, 4); return v; }
+static int rb_i32(struct wbrb *r) { int v = 0; rb_raw(r, &v, 4); return v; }
+static int64_t rb_i64(struct wbrb *r) { int64_t v = 0; rb_raw(r, &v, 8); return v; }
+static double rb_f64(struct wbrb *r) { double v = 0; rb_raw(r, &v, 8); return v; }
+static const char *rb_str(wb_lv *L, struct wbrb *r, size_t *lenout) {
+    unsigned len = rb_u32(r);
+    if (r->bad || r->off + len > r->n) { r->bad = 1; return NULL; }
+    const char *s = wb_lv_intern(L, (const char *)r->p + r->off, len);
+    r->off += len;
+    if (lenout) *lenout = len;
+    return s;
+}
+
+static bc_proto *rb_proto(wb_lv *L, struct wbrb *r) {
+    bc_proto *p = (bc_proto *)WB_LV_ALLOC(bc_proto, L);
+    if (!p) { r->bad = 1; return NULL; }
+    memset(p, 0, sizeof *p);
+    int ncode = (int)rb_u32(r);
+    if (r->bad || ncode < 0 || ncode > (1 << 22)) { r->bad = 1; return NULL; }
+    p->ncode = p->ccode = ncode;
+    p->code = (bc_ins *)WB_LV_ALLOCN(bc_ins, ncode ? (size_t)ncode : 1, L);
+    if (!p->code) { r->bad = 1; return NULL; }
+    for (int i = 0; i < ncode; i++) {
+        p->code[i].ins = rb_u32(r);
+        p->code[i].bx = rb_i32(r);
+        p->code[i].line = rb_i32(r);
+        p->code[i].ic = -1;
+    }
+    int nk = (int)rb_u32(r);
+    if (r->bad || nk < 0 || nk > (1 << 22)) { r->bad = 1; return NULL; }
+    p->nk = p->ck = nk;
+    p->k = (wb_lv_value *)WB_LV_ALLOCN(wb_lv_value, nk ? (size_t)nk : 1, L);
+    if (!p->k) { r->bad = 1; return NULL; }
+    for (int i = 0; i < nk; i++) {
+        unsigned tag = rb_u8(r);
+        wb_lv_value v = wb_lv_nil();
+        switch (tag) {
+        case 1: v.t = WB_LV_INT; v.as.i = rb_i64(r); break;
+        case 2: v.t = WB_LV_NUM; v.as.n = rb_f64(r); break;
+        case 3: v.t = WB_LV_BOOL; v.as.b = rb_u8(r) ? 1 : 0; break;
+        case 4: { size_t ln = 0; const char *s = rb_str(L, r, &ln);
+                  v = wb_lv_strl(s ? s : "", (unsigned)ln); break; }
+        default: v = wb_lv_nil(); break;
+        }
+        p->k[i] = v;
+    }
+    p->nparams = rb_i32(r); p->isvararg = rb_i32(r);
+    p->defline = rb_i32(r); p->endline = rb_i32(r);
+    p->maxregs = rb_i32(r); p->has_env = rb_i32(r);
+    p->may_alloc = rb_i32(r); p->ncells = rb_i32(r);
+    int nup = (int)rb_u32(r);
+    if (r->bad || nup < 0 || nup > 255) { r->bad = 1; return NULL; }
+    p->nup = nup;
+    p->upname = (const char **)WB_LV_ALLOCN(const char *, nup ? (size_t)nup : 1, L);
+    p->updesc = (int *)WB_LV_ALLOCN(int, nup ? (size_t)nup : 1, L);
+    if (!p->upname || !p->updesc) { r->bad = 1; return NULL; }
+    for (int i = 0; i < nup; i++) {
+        size_t ln = 0; const char *s = rb_str(L, r, &ln);
+        p->upname[i] = s ? s : "";
+        p->updesc[i] = rb_i32(r);
+    }
+    int nr = (int)rb_u32(r);
+    if (r->bad || nr < 0 || nr > (1 << 16)) { r->bad = 1; return NULL; }
+    p->nrname = nr;
+    p->rname = (const char **)WB_LV_ALLOCN(const char *, nr ? (size_t)nr : 1, L);
+    if (!p->rname) { r->bad = 1; return NULL; }
+    for (int i = 0; i < nr; i++) {
+        if (rb_u8(r)) { size_t ln = 0; const char *s = rb_str(L, r, &ln); p->rname[i] = s ? s : NULL; }
+        else p->rname[i] = NULL;
+    }
+    { size_t ln = 0; const char *s = rb_str(L, r, &ln);
+      p->name = s ? (char *)s : NULL; }
+    { size_t ln = 0; const char *s = rb_str(L, r, &ln);
+      p->src = s ? s : NULL; }
+    int nkids = (int)rb_u32(r);
+    if (r->bad || nkids < 0 || nkids > (1 << 16)) { r->bad = 1; return NULL; }
+    p->nkids = p->ckids = nkids;
+    p->kids = (bc_proto **)WB_LV_ALLOCN(bc_proto *, nkids ? (size_t)nkids : 1, L);
+    if (!p->kids) { r->bad = 1; return NULL; }
+    for (int i = 0; i < nkids; i++) {
+        p->kids[i] = rb_proto(L, r);
+        if (r->bad) return NULL;
+    }
+    return p;
+}
+
+bc_proto *wb_lv_bc_deserialize(wb_lv *L, const unsigned char *buf, size_t len, size_t *off) {
+    struct wbrb r; r.p = buf; r.n = len; r.off = off ? *off : 0; r.bad = 0;
+    bc_proto *p = rb_proto(L, &r);
+    if (off) *off = r.off;
+    if (r.bad) return NULL;
+    return p;
+}

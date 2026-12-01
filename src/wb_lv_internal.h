@@ -535,6 +535,12 @@ wb_lv_value wb_lv_call_lua(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int narg
 int         wb_lv_call_lua_results(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs);
 int         wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_lv_value **out);
 wb_lv_value wb_lv_multi_value(wb_lv *L, wb_lv_value *v, int n);
+
+/* Binary chunks: a REAL serialisation of the proto tree (item 442 -- `string.dump`
+ * used to write the live pointer). `wb_lv_bc_serialize` mallocs and returns the
+ * bytes; `wb_lv_bc_deserialize` rebuilds protos from them and advances *off. */
+int wb_lv_bc_serialize(wb_lv *L, struct bc_proto *p, unsigned char **out, size_t *outn);
+struct bc_proto *wb_lv_bc_deserialize(wb_lv *L, const unsigned char *buf, size_t len, size_t *off);
 wb_lv_value wb_lv_exec_root(wb_lv *L, ex *root);
 env        *wb_lv_env_for_table(wb_lv *L, wb_lv_table *t);
 env        *wb_lv_env_for_value(wb_lv *L, wb_lv_value v);

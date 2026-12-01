@@ -8838,3 +8838,26 @@ pointer satisfies.
 `load("b")` rebuild `bc_proto`s so the VM runs dumped code. That also makes `dump_reload`'s bytecode branch (436)
 and the upvalue cells reachable, which is what calls.lua:428-434 expects.
 
+## 443: real binary chunks -- the proto tree is serialised, and the VM runs reloaded code
+
+Item 442 found `string.dump` writing a live pointer. It now writes the proto tree, in our own format (native byte
+order, documented):
+
+    per proto: code[ins,bx,line], constants[nil/int/num/bool/str], nparams, isvararg, defline, endline,
+               maxregs, has_env, may_alloc, ncells, upvalue names + updesc, rname[], name, src, then kids[]
+
+and `load` rebuilds `bc_proto`s, so a reloaded closure has a REAL `bc` and the VM executes it. Measured:
+
+    string.dump(function (x) return x + 1 end)    423 bytes, header magic "WuaB1" at offset 31
+    string.dump(closure over a,b)                 605 bytes (was 53)
+    load(dump) -> x()                              nil  (fresh upvalues, as the reference)
+
+No test moved: 33/36 on the sampled matrix, reds unchanged (calls/vm, db/vm, db/ast).
+
+**The remaining gap is one layer down and now precisely located**: in
+`Probezz_uj2`/calls.lua's 200-local block, `f0 = load(prog)()` is an AST-side closure (`fp->bc == NULL`), so
+`string.dump(f0)` still takes the legacy 53-byte pointer path -- the chunk with 200 locals is not being compiled.
+That is why `debug.upvaluejoin(f, ...)` still lands on the box path there. Next: find out why the 200-local chunk
+is refused by the compiler (`WUA_BCDBG`/`BC_BAIL`), since with a compiled `f0` the whole path from 428 to 434
+follows from this item.
+

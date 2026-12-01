@@ -4,6 +4,7 @@
  * See wb_lv.h.
  */
 #include "wb_lv_internal.h"
+#include "wb_lv_bc.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -1402,7 +1403,32 @@ static const unsigned char wb_dump_hdr15[15] = {
 
 /* 0 on success; otherwise *err names the reason (PUC's "truncated" wording is
  * expected by calls.lua). */
-static int dump_parse(const char *src, size_t len, wb_lv_func **out, int *strip, const char **err) {
+static int dump_parse(wb_lv *L, const char *src, size_t len, wb_lv_func **out, int *strip, const char **err) {
+    /* A REAL body ("WuaB1"): the proto tree, which the VM can run. The legacy
+     * pointer stanza ("WuaD1") is still read so in-process dumps of AST closures
+     * keep working. */
+    if (len >= 41 && !memcmp(src, wb_dump_hdr15, 15) &&
+        !memcmp(src + 31, "WuaB1", 5)) {
+        int64_t li = 0; double ln = 0;
+        memcpy(&li, src + 15, 8); memcpy(&ln, src + 23, 8);
+        if (li != 0x5678 || ln != 370.5) { *err = "bad binary chunk header"; return -1; }
+        uint32_t bl = 0; memcpy(&bl, src + 37, 4);
+        if ((size_t)bl > len - 41) { *err = "truncated binary chunk"; return -1; }
+        size_t off = 0;
+        struct bc_proto *pr = wb_lv_bc_deserialize(L, (const unsigned char *)src + 41, (size_t)bl, &off);
+        if (!pr) { *err = "corrupted binary chunk"; return -1; }
+        *strip = (src[36] == 'S');
+        wb_lv_func *fn = (wb_lv_func *)WB_LV_ALLOC(wb_lv_func, L);
+        if (!fn) { *err = "out of memory"; return -1; }
+        memset(fn, 0, sizeof *fn);
+        fn->bc = pr;
+        fn->nup = pr->nup; fn->upname = pr->upname;
+        fn->nparams = pr->nparams; fn->isvararg = pr->isvararg;
+        fn->name = pr->name; fn->src = pr->src;
+        fn->defline = -1; fn->endline = -1;
+        *out = fn;
+        return 0;
+    }
     const size_t total = 15 + 8 + 8 + 5 + 1 + 4 + 8 + 4;
     if (len < total) { *err = "truncated binary chunk"; return -1; }
     if (memcmp(src, wb_dump_hdr15, 15) != 0) { *err = "bad binary chunk header"; return -1; }
@@ -1511,7 +1537,7 @@ void wb_lv_chunk_id(const char *source, char *out, size_t outsz) {
 
 static wb_lv_value load_binary_blob(wb_lv *L, const char *src, size_t len) {
     wb_lv_func *orig = NULL; int stripd = 0; const char *derr = NULL;
-    if (dump_parse(src, len, &orig, &stripd, &derr) != 0)
+    if (dump_parse(L, src, len, &orig, &stripd, &derr) != 0)
         return load_syntax_error(L, derr ? derr : "bad binary chunk");
     return dump_reload(L, orig, stripd);
 }
@@ -1531,7 +1557,7 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
                 return load_syntax_error(L, "attempt to load a binary chunk (mode is 't')");
             wb_lv_func *orig = NULL; int stripd = 0;
             const char *derr = NULL;
-            if (dump_parse(src, srclen, &orig, &stripd, &derr) != 0)
+            if (dump_parse(L, src, srclen, &orig, &stripd, &derr) != 0)
                 return load_syntax_error(L, derr ? derr : "bad binary chunk");
             return dump_reload(L, orig, stripd);
         }
@@ -1673,7 +1699,7 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
                 return load_syntax_error(L, "attempt to load a binary chunk (mode is 't')");
             }
             wb_lv_func *orig = NULL; int stripd = 0; const char *derr = NULL;
-            int prc = dump_parse(src, srclen, &orig, &stripd, &derr);
+            int prc = dump_parse(L, src, srclen, &orig, &stripd, &derr);
             free(buf);
             if (prc != 0) return load_syntax_error(L, derr ? derr : "bad binary chunk");
             return dump_reload(L, orig, stripd);
