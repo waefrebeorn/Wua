@@ -540,6 +540,7 @@ wb_lv_value wb_lv_multi_value(wb_lv *L, wb_lv_value *v, int n);
  * used to write the live pointer). `wb_lv_bc_serialize` mallocs and returns the
  * bytes; `wb_lv_bc_deserialize` rebuilds protos from them and advances *off. */
 int wb_lv_bc_serialize(wb_lv *L, struct bc_proto *p, unsigned char **out, size_t *outn);
+int wb_lv_bc_serialize_strip(wb_lv *L, struct bc_proto *p, int strip, unsigned char **out, size_t *outn);
 struct bc_proto *wb_lv_bc_deserialize(wb_lv *L, const unsigned char *buf, size_t len, size_t *off);
 wb_lv_value wb_lv_exec_root(wb_lv *L, ex *root);
 env        *wb_lv_env_for_table(wb_lv *L, wb_lv_table *t);

@@ -151,6 +151,9 @@ typedef struct bc_proto {
 
 /* Compile a function body. Returns 0 when the node tree uses something this
  * compiler does not handle yet -- the caller then runs the AST path. */
+int wb_lv_bc_compile_up(wb_lv *L, ex *body, const char **params, int nparams,
+                        const char **preset, int npreset,
+                        const char *name, bc_proto **out);
 int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
                      const char *name, bc_proto **out);
 

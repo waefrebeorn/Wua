@@ -3,6 +3,7 @@
  * See wb_lv_internal.h.
  */
 #include "wb_lv_internal.h"
+#include "wb_lv_bc.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -1668,9 +1669,10 @@ static wb_lv_value cfn_dump(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     /* A compiled closure dumps its PROTO TREE (item 442: this used to write the live
      * pointer, so a dump meant nothing outside the process and the reloaded closure
      * had no bytecode). An AST-only closure still needs the stanza below. */
-    if (fp->bc) {
+    bc_proto *dumpme = fp->bc;
+    if (dumpme) {
         unsigned char *body = NULL; size_t bn = 0;
-        if (wb_lv_bc_serialize(L, fp->bc, &body, &bn) != 0 || !body) {
+        if (wb_lv_bc_serialize_strip(L, dumpme, strip, &body, &bn) != 0 || !body) {
             wb_lv_error(L, "unable to dump given function");
             return wb_lv_nil();
         }

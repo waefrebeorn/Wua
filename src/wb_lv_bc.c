@@ -43,6 +43,10 @@ typedef struct bcst {
     int nnested;
     struct bcst *parent;
     int depth;
+    /* Pre-seeded upvalues: a body compiled OUT of its enclosing function (the dump
+     * path, item 443) still refers to upvalues by name, and there is no parent scope
+     * to find them in. These come from the closure's own upname list. */
+    const char **preset; int npreset;
     int brk[32];                       /* pending `break` jumps for the loop
                                         * being compiled                    */
     int nbrk;
@@ -53,8 +57,8 @@ typedef struct bcst {
      * ones are a direct negative jump. */
     struct { const char *name; int at; } gjmp[64]; int ngjmp;
     struct { const char *name; int pc; } glab[64]; int nglab;
-    int ups[32][2];                    /* upvalue plan: {instack, index}    */
-    const char *upn[32];               /* name of each upvalue, same order */
+    int ups[256][2];                    /* upvalue plan: {instack, index}    */
+    const char *upn[256];               /* name of each upvalue, same order */
     int nups;
     void *cn; int ncn, ccn;            /* call-site debug info (note_call)  */
     int ok;
@@ -233,6 +237,15 @@ static void declare(bcst *s, const char *nm, int slot) {
  * must hold it in a cell. Returns the upvalue index, or -1 -- in which case the
  * chunk is refused and runs on the AST, so no closure can get wrong semantics. */
 static int resolve_upval(bcst *s, const char *nm) {
+    for (int pi = 0; pi < s->npreset; pi++) {
+        if (!s->preset[pi] || strcmp(s->preset[pi], nm) != 0) continue;
+        for (int i = 0; i < s->nups; i++)
+            if (s->ups[i][0] == 1 && s->ups[i][1] == pi) return i;
+        if (s->nups >= 256) return -1;
+        s->ups[s->nups][0] = 1; s->ups[s->nups][1] = pi;
+        s->upn[s->nups] = nm;
+        return s->nups++;
+    }
     if (!s->parent) return -1;
     int instack = 1, cellidx = -1;
     int e = find_loce(s->parent, nm);
@@ -250,7 +263,7 @@ static int resolve_upval(bcst *s, const char *nm) {
     }
     for (int i = 0; i < s->nups; i++)
         if (s->ups[i][0] == instack && s->ups[i][1] == cellidx) return i;
-    if (s->nups >= 32) return -1;
+    if (s->nups >= 256) return -1;
     s->ups[s->nups][0] = instack;
     s->ups[s->nups][1] = cellidx;
     s->upn[s->nups] = nm;              /* PUC names an upvalue after the variable */
@@ -1563,8 +1576,9 @@ static void stmt_do(bcst *s, ex *e) {
 
 static void bc_dump(bc_proto *p, int depth);
 
-int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
-                     const char *name, bc_proto **out) {
+int wb_lv_bc_compile_up(wb_lv *L, ex *body, const char **params, int nparams,
+                        const char **preset, int npreset,
+                        const char *name, bc_proto **out) {
     *out = NULL;
     bc_proto *p = (bc_proto *)wb_lv_arena_alloc(L, sizeof(*p));
     if (!p) return 0;
@@ -1573,6 +1587,7 @@ int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
     bcst s;
     memset(&s, 0, sizeof s);
     s.L = L; s.p = p; s.ok = 1;
+    s.preset = preset; s.npreset = npreset;
     p->nrname = 256;
     p->rname = (const char **)wb_lv_arena_alloc(L, 256 * sizeof(char *));
     if (p->rname) memset(p->rname, 0, 256 * sizeof(char *));
@@ -1604,6 +1619,11 @@ int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
     if (wb_lv_env_cached("WUA_BCDUMP")) bc_dump(p, 0);
     *out = p;
     return 1;
+}
+
+int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
+                     const char *name, bc_proto **out) {
+    return wb_lv_bc_compile_up(L, body, params, nparams, NULL, 0, name, out);
 }
 
 /* ---------------------------------------------------------------------- VM */
@@ -2705,12 +2725,12 @@ static void sb_str(struct wbsb *b, const char *s, size_t len) {
     if (len) sb_raw(b, s, len);
 }
 
-static void sb_proto(struct wbsb *b, bc_proto *p) {
+static void sb_proto(struct wbsb *b, bc_proto *p, int strip) {
     sb_u32(b, (unsigned)p->ncode);
     for (int i = 0; i < p->ncode; i++) {
         sb_u32(b, p->code[i].ins);
         sb_i32(b, p->code[i].bx);
-        sb_i32(b, p->code[i].line);
+        sb_i32(b, strip ? -1 : p->code[i].line);
     }
     sb_u32(b, (unsigned)p->nk);
     for (int i = 0; i < p->nk; i++) {
@@ -2741,14 +2761,24 @@ static void sb_proto(struct wbsb *b, bc_proto *p) {
     sb_str(b, p->name ? p->name : "", p->name ? strlen(p->name) : 0);
     sb_str(b, p->src ? p->src : "", p->src ? strlen(p->src) : 0);
     sb_u32(b, (unsigned)p->nkids);
-    for (int i = 0; i < p->nkids; i++) sb_proto(b, p->kids[i]);
+    for (int i = 0; i < p->nkids; i++) sb_proto(b, p->kids[i], strip);
 }
 
 int wb_lv_bc_serialize(wb_lv *L, bc_proto *p, unsigned char **out, size_t *outn) {
     (void)L;
     if (!p) return -1;
     struct wbsb b; memset(&b, 0, sizeof b);
-    sb_proto(&b, p);
+    sb_proto(&b, p, 0);
+    if (b.bad) { free(b.p); return -1; }
+    *out = b.p; *outn = b.n;
+    return 0;
+}
+
+int wb_lv_bc_serialize_strip(wb_lv *L, bc_proto *p, int strip, unsigned char **out, size_t *outn) {
+    (void)L;
+    if (!p) return -1;
+    struct wbsb b; memset(&b, 0, sizeof b);
+    sb_proto(&b, p, strip);
     if (b.bad) { free(b.p); return -1; }
     *out = b.p; *outn = b.n;
     return 0;

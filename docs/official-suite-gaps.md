@@ -8861,3 +8861,33 @@ That is why `debug.upvaluejoin(f, ...)` still lands on the box path there. Next:
 is refused by the compiler (`WUA_BCDBG`/`BC_BAIL`), since with a compiled `f0` the whole path from 428 to 434
 follows from this item.
 
+## 444: strip must erase line info; the upvalue cap was 32; and a nested-capture bug behind the dump path
+
+Three findings from pushing the binary chunk path:
+
+1. **strip.** `load(string.dump(f, true))` must report NO activelines (db.lua:57). The serialiser now writes
+   `line = -1` for every instruction when strip is set, so the reloaded proto has no line information.
+   db.lua returns to :411 (AST) / :474 (VM).
+
+2. **the compiler capped upvalues at 32.** `bcst.ups[32]` and `s->nups >= 32` refused any closure capturing more,
+   which silently sent it to the AST -- and an AST closure cannot dump bytecode. Raised to 256 (PUC's MAXUPVAL is
+   255). With that, calls.lua's 200-upvalue case round-trips for the first time: `string.dump` 6776 bytes (PUC
+   7865), `load(dump)()` after 200 `debug.upvaluejoin` calls answers **2000**, exactly like the reference.
+
+3. **compiling a body at dump time breaks nested capture.**
+   `string.dump` of a closure that has no proto (anything created at runtime through `load`) was made to compile
+   the body on the spot (`wb_lv_bc_compile_up`, with the closure's own upnames pre-seeded so upvalue references
+   resolve). Single-upvalue cases work, but nested closures lose the OUTER capture: minimal reproducer
+
+       local a = function (x) return function (y) return function (z) return x+y+z end end end
+       local b = load(string.dump(a))
+       PUC  b(1)(2)(3) -> 6        ours -> 5     (x reads nil, y+z survives)
+
+   so the on-demand compile is REVERTED here; AST closures keep the in-process pointer stanza, which is correct
+   for them. The compiler-side infrastructure that made it possible (`wb_lv_bc_compile_up` with pre-set upvalues,
+   256-entry upvalue table, strip-aware serialiser) is kept.
+
+**Next**: the nested-capture loss in 3. The reproducer is `probes/zz_nest.lua`; the suspect is the kid proto's
+`updesc` (instack/cell index) for a capture that must reach the GRANDPARENT, plus whether the parent frame
+allocates a cell for a captured PARAMETER on entry in the recompiled proto.
+
