@@ -7749,3 +7749,23 @@ A `load`ed chunk is not shaped like a nested `N_FUNC`: it has no `params`, its `
 and a mid-function bail leaves `bc_unsupported` set for code that expected the evaluator. Reverted; the AST
 stays the executor for `load`ed chunks until the chunk-proto path is made to carry its own source name.
 
+## 393: error messages kept the '[string "..."]' wrapper for named chunks
+
+Every error raised inside a chunk loaded as `load(src, "@name")` -- and inside any file the interpreter runs,
+which is a `@name` chunk -- was printed as
+
+    [string "mychunk.lua"]:1: attempt to perform arithmetic on a nil value
+
+where PUC prints `mychunk.lua:1: ...`. `wb_lv_format_err` stripped the `@` marker from the name and THEN asked
+the shortener to shorten it; the shortener decides between `file.lua` and `[string "..."]` from the marker it
+no longer had, so it wrapped a plain file name in the raw-chunk form. It now shortens from the marked
+spelling.
+
+Measured, both executors, against the reference:
+
+    load("local a = nil + 1", "@mychunk.lua")   PUC mychunk.lua:1: ...   now identical (was [string "mychunk.lua"])
+    running probes/zz_bg.lua as a file          PUC probes/zz_bg.lua:10: ...   now identical
+
+`debug.getinfo(1,"S").source`/`short_src` were already right, which is what made this look like two different
+bugs. Suite 25/25 both executors; benchmarks unchanged.
+

@@ -34,6 +34,11 @@ void wb_lv_format_err(char *out, size_t cap, const char *chunk, int line, const 
     if (!chunk || !*chunk) chunk = "?";
     /* '@file' and '=name' are source markers, not part of the printed name */
     int marked = (chunk[0] == '@' || chunk[0] == '=');
+    /* keep the MARKED spelling: the shortener needs it to tell a file name from raw chunk
+     * text. Passing the stripped name made wb_lv_chunk_id wrap it, so an error inside
+     * `load(src, "@mychunk.lua")` read `[string "mychunk.lua"]:1:` where PUC reads
+     * `mychunk.lua:1:`. */
+    const char *chunk_raw = chunk;
     if (marked) chunk++;
     /* Already positioned (assert() re-raises the message it was given): do not
      * prefix a second "chunk:line:" -- it printed twice otherwise. */
@@ -62,7 +67,7 @@ void wb_lv_format_err(char *out, size_t cap, const char *chunk, int line, const 
          * verbatim; everything else is shortened (a chunk whose TEXT starts with '[',
          * i.e. "[[a]]", must still become [string "[[a]]"]) */
         if (chunk && strncmp(chunk, "[string \"", 9) != 0 && strcmp(chunk, "?") != 0) {
-            wb_lv_chunk_id(chunk ? chunk : "?", cid, 60);
+            wb_lv_chunk_id(chunk_raw ? chunk_raw : "?", cid, 60);
             chunk = cid;
         }
     }
