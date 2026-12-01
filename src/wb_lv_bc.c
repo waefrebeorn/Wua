@@ -1724,7 +1724,17 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
         nregs_live = 256;
         memset(R, 0, sizeof R);
         int nva = (nargs > p->nparams) ? nargs - p->nparams : 0;
-        if (nva > BC_VARMAX) { L->bc_unsupported = 1; return wb_lv_nil(); }
+        if (nva > BC_VARMAX) {
+            /* Bail to the AST -- but this frame was ALREADY pushed and its register
+             * window registered as a GC root (db.lua calls a vararg function with
+             * 1000 arguments). Returning without unwinding left a phantom frame and
+             * a dangling root, and the next debug.traceback() inside a hook lost its
+             * second line (`string.find(nil)` at db.lua:314). */
+            L->bc_unsupported = 1;
+            if (rootd >= 0 && L->nvmroots == rootd + 1) L->nvmroots = rootd;
+            if (vslot >= 0) L->nframes = vslot;
+            return wb_lv_nil();
+        }
         for (int i = 0; i < nva; i++) R[BC_VARBASE + i] = args[p->nparams + i];
         va_n = nva;
         /* debug.getlocal(level, -1) reads the frame's VARARG list. The AST path sets

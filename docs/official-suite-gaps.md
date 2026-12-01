@@ -8028,3 +8028,29 @@ exact block reproduces faithfully standalone (PUC, VM and AST all print
 line-cut bisect that found that one is the tool: cuts 296/300/305 pass, 310+ are mid-block parse errors, so the
 next slice must include the whole `do` block (308..~323).
 
+## 403: a chunk-level BAIL re-runs the chunk -- duplicate side effects (found via db.lua:314)
+
+db.lua:314 reproduces with a 24-line slice (db.lua 282-305 + the `do` block 308-323) and ONLY under
+`WUA_VM=1`; the trigger is the 1000-argument call `foo(table.unpack(a))` (nva 1000 > BC_VARMAX 32). Minimised:
+
+    local function foo (...) local t = table.pack(...) return t.n end
+    local function tb () return (debug.traceback():gsub("\n.*","")) end
+    print("small", foo(1,2,3), tb())
+    ...
+    VM prints `small ... stack traceback:` TWICE.
+
+The second copy is the one that matters: the CHUNK bailed, and `wb_lv_eval.c` re-runs the WHOLE chunk on the AST
+-- including every print that already happened. PUC has no such fallback, so this is a conformance bug in its
+own right, independent of the debug library, and it makes any mid-run bail in a side-effecting chunk observable.
+
+Also measured: after a >BC_VARMAX call, `debug.traceback()` at top level returns bare `stack traceback:` -- the
+frame stack is empty where PUC lists the main chunk. So the bail path loses the frame stack even though the
+values are right.
+
+Fixed here (kept, does not fix :314): the `nva > BC_VARMAX` bail returned from `bc_run_body` AFTER pushing its
+call frame and registering its GC root, leaving a phantom frame and a dangling root. It now unwinds both before
+returning.
+
+Next: give the VM a vararg representation that does not need the fixed 32-slot copy (PUC keeps `...` in the
+frame and reads it by index), which removes the bail for the common `f(table.unpack(t))` shape entirely.
+
