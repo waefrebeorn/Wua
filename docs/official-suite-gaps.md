@@ -8654,3 +8654,22 @@ rather than ship a crash; the two edits to re-apply are one line in `L_CALLVAR` 
 `expr_multi`, and the next step is a line-bisect of calls.lua with them applied (the technique that localized
 db.lua's :25 to a three-line `while ... break ... end` shape).
 
+## 434: trailing-argument expansion in `expr_multi` -- calls.lua :278 -> :400
+
+The two edits of item 433, applied correctly this time (`BC_CALLVAR base, nargs, 1, nres` for a trailing call
+argument, and `nres3` accepting c==1):
+
+    a,b,c,d = ret2(f()), ret2(f())    PUC 1 1 2 nil   ours 1 1 2 nil
+    local p,q = ret2(f())             PUC 1 2         ours 1 2
+    {ret2(f()), ret2(f())}            PUC 3 1 1       ours 3 1 1
+
+    calls.lua (VM)   :278 -> :400
+    matrix           91/94, unchanged reds (calls/vm :400, db/vm :474, db/ast :411)
+
+The earlier 0xC0000005 was a build in which only half the patch had applied (the anchor text for the `expr_multi`
+branch did not match, and the verification I wrote printed the right answer for the wrong reason): with both halves
+in place there is no crash. Worth remembering when a patch "half applies" -- verify the RESULTING CODE, not the
+replace() return.
+
+**Next**: calls.lua:400.
+

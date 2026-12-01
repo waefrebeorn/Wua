@@ -998,6 +998,18 @@ static void expr_multi(bcst *s, ex *e, int base, int nres) {
             emit(s, BC_VARARGS, base + 1 + nargs, 0, 0, 0);   /* copy the varargs after the fixed args */
             emit(s, BC_CALLVAR, base, nargs, 3, nres);
         }
+        else if (e->nlist > 0 && e->list[e->nlist - 1] &&
+                 (e->list[e->nlist - 1]->t == N_CALL || e->list[e->nlist - 1]->t == N_METHOD)) {
+            /* The LAST argument EXPANDS (`ret2(f())`): c=1 takes the argument list from the
+             * previous expansion (last_n) and bx=nres keeps exactly nres results. Without it
+             * the callee saw ONE argument -- `local p,q = ret2(f())` gave 1,nil (calls.lua:277). */
+            int exp3 = 0;
+            nargs = compile_args_at(s, e, base + 1, &exp3);
+            if (nargs < 0 || !s->ok) return;
+            if (exp3 == 2) { emit(s, BC_VARARGS, base + 1 + nargs, 0, 0, 0);
+                             emit(s, BC_CALLVAR, base, nargs, 3, nres); }
+            else emit(s, BC_CALLVAR, base, nargs, 1, nres);
+        }
         else           emit(s, BC_CALL, base, nargs, nres, 0);
         s->nextreg = t0;
         return;
@@ -2378,7 +2390,10 @@ L_CALLVAR: {
             L->pending_name = p->cname[cpc]; L->pending_what = p->cwhat[cpc]; } }
     int a = BC_A(I), nfixed = BC_B(I);
     if (L->nframes > 0) L->ftops[L->nframes - 1] = (unsigned short)a;   /* debug stack limit */
-    int nres3 = (BC_C(I) == 3) ? BC_BX(I) : 0;
+    /* BX carries the result count for c==3 (vararg tail) AND c==1: c==1 means
+     * "arguments from the previous expansion (last_n)", and with bx=N it also keeps
+     * exactly N results -- `local a,b = f(g())`. Other c==1 sites pass bx=0. */
+    int nres3 = (BC_C(I) == 3 || BC_C(I) == 1) ? BC_BX(I) : 0;
     int n2 = nfixed + (BC_C(I) == 1 ? last_n : va_n);
     /* WHICH list this call passes, from the disassembly of `print(foo(table.unpack(b)))`:
      *   c=0/7 -> the frame's `...` (va_n, in vas or the window)
