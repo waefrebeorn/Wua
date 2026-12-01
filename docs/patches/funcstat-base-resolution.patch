@@ -1,24 +1,26 @@
 diff --git a/src/wb_lv_bc.c b/src/wb_lv_bc.c
-index 9188bed..eef031a 100644
+index 1574568..14c121e 100644
 --- a/src/wb_lv_bc.c
 +++ b/src/wb_lv_bc.c
-@@ -1300,14 +1300,12 @@ static void stmt_do(bcst *s, ex *e) {
+@@ -1328,14 +1328,15 @@ static void stmt_do(bcst *s, ex *e) {
              /* function t.f / function o:m -- set the field on the table named by
               * e->e1, walking e->names[] for the path */
              int t0 = s->nextreg;
 -            int obj = newreg(s);
              if (!e->e1 || e->e1->t != N_NAME) { bc_err(s); return; }
--            int oslot = find_local(s, e->e1->name);
++            /* A fresh N_NAME carries i == 0, so the old `e->e1->i < 0` test for "is a
++             * global" failed on ordinary globals and `function a:f(...)` refused the
++             * whole chunk (db.lua:467). Locals keep the old load; a GLOBAL base (the
++             * case that was rejected) goes through the normal name resolution. */
++            int obj;
+             int oslot = find_local(s, e->e1->name);
 -            if (oslot >= 0) emit(s, BC_GETLOCAL, obj, oslot, 0, 0);
 -            else if (e->e1->i < 0)
 -                emit(s, BC_GETGLOBAL, obj, 0, 0,
 -                     addk(s, wb_lv_strl(wb_lv_intern(s->L, e->e1->name, strlen(e->e1->name)), strlen(e->e1->name))));
 -            else { bc_err(s); return; }
-+            /* A fresh N_NAME carries i == 0, so `e->e1->i < 0` (the old test for "is a
-+             * global") failed on ordinary globals and `function a:f(...)` refused the
-+             * whole chunk (db.lua:467). Resolve the base like any other name. */
-+            int obj = expr(s, e->e1, -1);
-+            if (!s->ok || obj < 0) return;
++            if (oslot >= 0) { obj = newreg(s); emit(s, BC_GETLOCAL, obj, oslot, 0, 0); }
++            else { obj = expr(s, e->e1, -1); if (!s->ok || obj < 0) return; }
              for (int i = 0; i < e->nlist - 1; i++) {
                  int nx = newreg(s);
                  emit(s, BC_GETFIELDK, nx, obj, 0,

@@ -7661,3 +7661,34 @@ line table was correct all along and the frame bookkeeping was not.
 
 Suite 25/25 both executors; benchmarks unchanged.
 
+## 391: in-place arithmetic must not read what it overwrites (bitwise.lua)
+
+`y = (y * 2) + y` returned **12** where PUC returns **9**: the left operand was compiled into y's own
+register (the in-place win from item 386) and the right operand then read the NEW y. Two gates now:
+
+* `dest_alias_risk(s, r, rhs)` -- skip dest propagation when the right operand mentions a local stored in the
+  destination register.
+* `inplace_ok_for_local(s, v, name)` -- `x = <value>` may write x's own register only when the value reads x
+  at most as its leftmost operand: `x = x + 1` stays one ADD, `x = (x*2) + x` takes a temp.
+
+    x = 0xaaaaaaaa; b = 2; a = (a<<b) | (a>>(32-b))     PUC/inplace identical now
+    y = (y*2) + y -> 9     z = z + (z*3) -> 8           both were wrong before
+
+This was the real bitwise.lua failure (`bit32.lrotate(0xaaaaaaaa, 2)`), not a bit32 bug at all: with the
+funcstat patch applied too, **bitwise.lua now prints OK and exits 0 on the VM**, where it previously refused
+the chunk entirely. Suite 25/25 both executors; benchmarks unchanged.
+
+## calls.lua 0xC0000005 is inside `fat`, only with the funcstat patch
+
+Bisected by line: `head -83` is clean, `head -84` crashes, and the crash sits on
+
+    function fat(x) if x <= 1 then return 1 else return x*load("return fat(" .. x-1 .. ")", "")() end end
+    assert(load "load 'assert(fat(6)==720)' () ")()
+
+with `WUA_BCDBG` printing `ENTER fat nargs=1` as the last line -- so the fault is in that function's frame, not
+in the funcstat statements themselves. A minimal chunk with `function a.b.c.f1`, `function a.b.c:f2`, `fat` and
+the nested `load` calls runs correctly, so the trigger is context-dependent: some register/upvalue state of the
+1439-instruction chunk that a 20-line probe does not reproduce. `docs/patches/funcstat-base-resolution.patch`
+carries the fix (globals resolved through the normal name path, locals unchanged) and now also passes
+bitwise.lua; it stays unapplied until this is understood.
+
