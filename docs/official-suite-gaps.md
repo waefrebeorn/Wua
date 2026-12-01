@@ -8891,3 +8891,25 @@ Three findings from pushing the binary chunk path:
 `updesc` (instack/cell index) for a capture that must reach the GRANDPARENT, plus whether the parent frame
 allocates a cell for a captured PARAMETER on entry in the recompiled proto.
 
+## 445: updesc is PAIRS (that was the nested-capture bug); calls.lua is GREEN on the VM
+
+`bc_proto.updesc` is an INTERLEAVED pair array -- `updesc[2u] = instack`, `updesc[2u+1] = index` -- which
+`L_CLOSURE` reads directly. The serialiser wrote ONE int per upvalue, so every capture after the first lost its
+index: a grandchild pointed at upvalue 0 twice and read the wrong cell.
+
+    local a = function (x) return function (y) return function (z) return x+y+z end end end
+    load(string.dump(a))(1)(2)(3)      PUC 6   was 5 (y read x's cell)   now 6
+
+That was the whole of item 444's "nested capture" symptom, and it was never about the dump-time compile.
+
+With pairs serialised, the on-demand compile of unsaved bodies works too: a runtime closure over 200 upvalues
+dumps as 7576 bytes (PUC 7865) and, after 200 `debug.upvaluejoin` calls, answers 2000 like the reference.
+
+**calls.lua now PASSES on the VM.** The remaining red is the same file on the AST executor (`:404`,
+`debug.setupvalue(x,1,"hi") == "a"`), and the mechanism is now clear: the AST builds a closure's upvalue list in
+READ order (`b` before `a` for `a = 10+b`), while the compiler uses the target-first order of `restassign`
+(item 439). The preset list handed to the dump-time compile therefore arrives as `b,a`. Fixing it in the AST's
+closure construction is the last piece of this file.
+
+Matrix 33/36: calls/vm green, calls/ast :404, db/ast :411, db/vm :474.
+

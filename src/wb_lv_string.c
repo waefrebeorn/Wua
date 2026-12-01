@@ -1669,7 +1669,18 @@ static wb_lv_value cfn_dump(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     /* A compiled closure dumps its PROTO TREE (item 442: this used to write the live
      * pointer, so a dump meant nothing outside the process and the reloaded closure
      * had no bytecode). An AST-only closure still needs the stanza below. */
+    /* A closure created at RUNTIME from an uncompiled body (anything reached through
+     * `load()` of a text chunk, or a closure on the AST executor) has no proto yet, so
+     * compile it here -- the serialiser needs a proto tree. The closure's own upnames
+     * are pre-seeded so its upvalue references resolve without a parent scope. */
     bc_proto *dumpme = fp->bc;
+    if (!dumpme && fp->body) {
+        bc_proto *cp2 = NULL;
+        if (wb_lv_bc_compile_up(L, fp->body, fp->params, fp->nparams,
+                                fp->upname, fp->nup,
+                                fp->name ? fp->name : "=(dump)", &cp2) == 1)
+            dumpme = cp2;
+    }
     if (dumpme) {
         unsigned char *body = NULL; size_t bn = 0;
         if (wb_lv_bc_serialize_strip(L, dumpme, strip, &body, &bn) != 0 || !body) {

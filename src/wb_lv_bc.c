@@ -1114,7 +1114,7 @@ static void stmt_do(bcst *s, ex *e) {
     case N_ASSIGN: {
         int nt = e->nlist, nv = (int)(intptr_t)e->e4;
         ex **vals = (ex **)e->keys;
-        if (s->parent && e->list) for (int t0i = 0; t0i < nt; t0i++) {
+        if ((s->parent || s->npreset > 0) && e->list) for (int t0i = 0; t0i < nt; t0i++) {
             ex *tx = e->list[t0i];
             if (tx && tx->t == N_NAME && tx->name && tx->i >= 0 &&
                 strcmp(tx->name, "_ENV") != 0 && find_loce(s, tx->name) < 0)
@@ -2726,6 +2726,14 @@ static void sb_str(struct wbsb *b, const char *s, size_t len) {
 }
 
 static void sb_proto(struct wbsb *b, bc_proto *p, int strip) {
+    if (getenv("WUA_SBDBG")) {
+        fprintf(stderr, "SB proto name=%s nup=%d ncells=%d nparams=%d kids=%d desc=",
+                p->name ? p->name : "-", p->nup, p->ncells, p->nparams, p->nkids);
+        for (int i = 0; i < p->nup; i++) fprintf(stderr, "%s%s", i ? "," : "", p->upname && p->upname[i] ? p->upname[i] : "?");
+        fprintf(stderr, " /");
+        for (int i = 0; i < p->nup; i++) fprintf(stderr, " %d", p->updesc ? p->updesc[i] : -999);
+        fprintf(stderr, "\n");
+    }
     sb_u32(b, (unsigned)p->ncode);
     for (int i = 0; i < p->ncode; i++) {
         sb_u32(b, p->code[i].ins);
@@ -2751,8 +2759,12 @@ static void sb_proto(struct wbsb *b, bc_proto *p, int strip) {
     for (int i = 0; i < p->nup; i++) {
         sb_str(b, p->upname && p->upname[i] ? p->upname[i] : "",
                p->upname && p->upname[i] ? strlen(p->upname[i]) : 0);
-        sb_i32(b, p->updesc ? p->updesc[i] : 0);
     }
+    /* updesc is an INTERLEAVED pair array: desc[2u] = instack, desc[2u+1] = index
+     * (L_CLOSURE reads exactly that). Serialising one int per upvalue dropped the
+     * index of every capture after the first, so a grandchild captured the wrong
+     * cell -- zz_nest: a(1)(2)(3) answered 5 instead of 6 (item 444). */
+    for (int i = 0; i < 2 * p->nup; i++) sb_i32(b, p->updesc ? p->updesc[i] : 0);
     sb_u32(b, (unsigned)p->nrname);
     for (int i = 0; i < p->nrname; i++) {
         if (p->rname && p->rname[i]) { sb_u8(b, 1); sb_str(b, p->rname[i], strlen(p->rname[i])); }
@@ -2844,13 +2856,13 @@ static bc_proto *rb_proto(wb_lv *L, struct wbrb *r) {
     if (r->bad || nup < 0 || nup > 255) { r->bad = 1; return NULL; }
     p->nup = nup;
     p->upname = (const char **)WB_LV_ALLOCN(const char *, nup ? (size_t)nup : 1, L);
-    p->updesc = (int *)WB_LV_ALLOCN(int, nup ? (size_t)nup : 1, L);
+    p->updesc = (int *)WB_LV_ALLOCN(int, nup ? (size_t)(2 * nup) : 1, L);
     if (!p->upname || !p->updesc) { r->bad = 1; return NULL; }
     for (int i = 0; i < nup; i++) {
         size_t ln = 0; const char *s = rb_str(L, r, &ln);
         p->upname[i] = s ? s : "";
-        p->updesc[i] = rb_i32(r);
     }
+    for (int i = 0; i < 2 * nup; i++) p->updesc[i] = rb_i32(r);
     int nr = (int)rb_u32(r);
     if (r->bad || nr < 0 || nr > (1 << 16)) { r->bad = 1; return NULL; }
     p->nrname = nr;
