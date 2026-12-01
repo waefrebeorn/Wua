@@ -8382,3 +8382,27 @@ after an explicit `collectgarbage()` reported 1 KB while a 4 MB string was still
 The +1 KB and +64 KB offsets are interned-table and header bytes PUC also carries; the assertions are deltas
 with slack, and every one of them now passes.
 
+## 421: the expanding-last-argument constructor path no longer bails -- it exposes db.lua:411 instead
+
+Item 419's fix was retried in the narrow form: keep the OLD per-argument `newreg()` loop for every argument list,
+and switch to `compile_args_at` only when the LAST argument is itself a call/`...` (so only those lists change
+opcode, not register allocation). That removed the CLOSURE bail entirely -- `WUA_BCDBG` reports ZERO bails where
+the broad version reported six, and an instrumented `L_CALLVAR` c=2/c=7 (`WUA_CVDBG`, prints whenever
+`n2e > BC_VARBASE - a` or negative) recorded nothing, so the earlier wild-write theory is dead: the bail came
+from the broad version disturbing unrelated register allocation, not from a stale `last_n`.
+
+The probe still lands exactly: `{unpack(a)}` 100, `{unpack(a,1,3)}` 3, `{f(unpack(a,1,30))}` 31 with [1]=3 and
+[31]=30. But db.lua moves from :446 to **:411** -- on BOTH executors, earlier in the file:
+
+    vm  rc 1  banner printed twice (a bail re-running the chunk)
+    ast rc 1  "db.lua:411: assertion failed!"
+
+:411 is in the "manipulating non-registered locals (C and Lua temporaries)" block, which inspects slots through
+`debug.getlocal(level, n)`. So a call that now expands into consecutive registers also publishes those registers
+as locals, and the slot inventory changes. That is consistent with the one divergence already carried -- the VM's
+local slots are shifted by one in the `zz_sl.lua` shape (item 122) -- so :411 and the slot numbering are the same
+bug seen from two directions, and the constructor fix is blocked behind it.
+
+Reverted; tree green at ea19199 (56/57 both executors, only db.lua :446). Next: fix the slot publication, then
+re-apply this two-line constructor branch unchanged.
+
