@@ -1041,3 +1041,58 @@ count is the same and the gap is the *per-iteration* cost of that loop's body, ~
 by however many retries the statistics demand. Bisecting the file by line prefix showed the
 step where it appears, but neighbouring prefixes varied 14 ms vs 70 ms -- startup noise, not
 code. Trust `os.clock` inside the process, never a wall-clock delta around a short run.
+
+## SHIPPED: script arguments, and the 9x that came with them
+
+A Lua command line must give the main chunk its arguments: `...` at the top of a script is
+`arg[1..n]`, and the global `arg` table holds `arg[0]` (the script) plus the arguments. This
+engine had neither, and the cost of the gap was not only the missing values:
+
+* `tests/wf.c` called `wb_lv_run(L, src, path)` and passed no arguments;
+* `bc_proto.isvararg` was only ever set for a `function f(...)` body, never for the chunk, so
+  `local what = ...` hit `expr_multi`'s "not compiled yet" refusal (line 993) and the WHOLE
+  FILE fell back to the AST evaluator. `WUA_BCDBG=1` showed `BC: compile=0` on line 1.
+
+Measured on the same 2,000,000-element array build:
+
+| chunk | before | after | PUC 5.4.8 |
+| --- | --- | --- | --- |
+| no `...` | 0.613 s | 0.632 s | 0.029 s |
+| `local what = ...` on line 1 | **5.44 s** (AST fallback) | 0.614 s (VM) | 0.029 s |
+
+So any script that read its own arguments ran 9x slower than the same script without them, and
+`...` was nil even then. The fix is three small pieces:
+
+1. `wb_lv_run_args(L, src, chunkname, nargs, argv)` interns the arguments, publishes them as
+   `L->va`/`L->nva` for the run, builds the `arg` table, and restores the previous varargs.
+   `wb_lv_run` is now a wrapper with zero arguments.
+2. `wb_lv_bc_compile`/`_compile_up` take `isvararg`; the chunk passes 1 (Lua's main chunk is
+   always a vararg function), a function body passes its parser flag (`e->op & 1`), and the
+   `string.dump` reload path passes the loaded prototype's own flag.
+3. `expr_multi` compiles `local a, b = ...` as `BC_VARARG base+i, i` for each result, which is
+   exactly Lua's "nil past the end" semantics; the executor already had `L_VARARG`.
+
+Verified against PUC on the same script: `print(...)`, `print(arg[1], arg[0])`,
+`local a,b = ...`, and a nested `function(...)` all print identical lines.
+
+### Measurement hygiene, again (this is the second time)
+
+`make` (the default target) builds the TESTS, not `build/wf.exe`; only `make wf` links the CLI.
+The first A/B of this section compared two runs of the same stale 03:17 binary, so it read as
+"no difference" while actually comparing a binary to itself. Two lessons, both already in this
+file in another form: rebuild the exact artefact you are timing (`make wf`), and check its
+timestamp against the source before believing a null result. The same staleness is why the
+`tfind_ins` experiment below was re-run: with a correctly rebuilt binary it still showed no
+gain (0.619-0.626 s with, 0.606-0.642 s without), so the extra probe was NOT the dense-array
+cost and the patch was dropped rather than kept for a gain it did not have.
+
+### FAILED EXPERIMENT, recorded: one probe pass instead of two in wb_lv_table_set
+
+`wb_lv_table_set` called `tfind()` and then repeated the identical probe walk to find an empty
+slot. Merging them (`tfind_ins`, which also returns the first `used == 0` slot) removes a full
+probe pass per inserted key and does not change iteration order, because it still never reuses
+a tombstone. Measured on 2,000,000 inserts + 2,000,000 reads: no difference (0.62 s either way,
+PUC 0.029 s). The dense-array cost is therefore NOT in the probe walk -- it is the general
+hash-plus-mirror path itself (valhash, keyeq, ver++, seq_dirty, aidx_put, and 16-byte value
+copies) where PUC does a bounds check into a flat array part. That is the array-part change,
+still not started.

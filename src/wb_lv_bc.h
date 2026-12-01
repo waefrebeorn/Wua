@@ -153,9 +153,9 @@ typedef struct bc_proto {
  * compiler does not handle yet -- the caller then runs the AST path. */
 int wb_lv_bc_compile_up(wb_lv *L, ex *body, const char **params, int nparams,
                         const char **preset, int npreset,
-                        const char *name, bc_proto **out);
+                        const char *name, int isvararg, bc_proto **out);
 int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
-                     const char *name, bc_proto **out);
+                     const char *name, int isvararg, bc_proto **out);
 
 /* Run one compiled body with the given arguments. */
 wb_lv_value wb_lv_bc_run(wb_lv *L, bc_proto *p, wb_lv_value *args, int nargs);

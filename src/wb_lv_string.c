@@ -1678,7 +1678,7 @@ static wb_lv_value cfn_dump(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         bc_proto *cp2 = NULL;
         if (wb_lv_bc_compile_up(L, fp->body, fp->params, fp->nparams,
                                 fp->upname, fp->nup,
-                                fp->name ? fp->name : "=(dump)", &cp2) == 1)
+                                fp->name ? fp->name : "=(dump)", fp->isvararg, &cp2) == 1)
             dumpme = cp2;
     }
     if (dumpme) {

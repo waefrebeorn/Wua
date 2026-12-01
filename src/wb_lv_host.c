@@ -118,6 +118,17 @@ void wb_lv_set_global(wb_lv *L, const char *name, wb_lv_value v) {
 }
 
 const char *wb_lv_run(wb_lv *L, const char *src, const char *chunkname) {
+    return wb_lv_run_args(L, src, chunkname, 0, NULL);
+}
+
+/* Run a chunk with the script's command-line arguments. Lua's main chunk is a vararg
+ * function, so `...` must be the arguments and `arg` must be the usual table
+ * (arg[0] = script, arg[1..n] = arguments, negative indices = the interpreter's own).
+ * Without this, `local what = ...` at the top of a script was nil AND, because the
+ * compiler refused a chunk that reads `...`, the whole file ran on the AST evaluator
+ * instead of the VM. */
+const char *wb_lv_run_args(wb_lv *L, const char *src, const char *chunkname,
+                           int nargs, char **args) {
     L->has_err = 0; L->err[0] = 0; L->has_err_obj = 0;
     /* a file starting with '#' has a shebang line, which Lua skips
      * (luaL_loadfilex). Blank it out so the remaining line numbers are the ones
@@ -163,6 +174,29 @@ const char *wb_lv_run(wb_lv *L, const char *src, const char *chunkname) {
      * return saw "no error but nothing happened" -- 15 tests in tests/wb_lv_test.c ran
      * against a dead state and recorded no output at all. wb_lv_pcall() already did this
      * for its own catch; the top-level catch did not. */
+    wb_lv_value *av = NULL;
+    if (nargs > 0) {
+        av = (wb_lv_value *)malloc((size_t)nargs * sizeof(*av));
+        if (!av) { free(shebang); wb_lv_set_err(L, "out of memory"); return L->err; }
+        for (int i = 0; i < nargs; i++)
+            av[i] = wb_lv_str(wb_lv_intern(L, args[i], strlen(args[i])));
+    }
+    {   /* the `arg` table, as PUC's lua.c builds it */
+        wb_lv_value at; at.t = WB_LV_TABLE;
+        at.as.tab = wb_lv_table_new(L, (int)nargs + 1, 0);
+        if (at.as.tab) {
+            const char *script = chunkname ? chunkname : "?";
+            if (script[0] == '@' || script[0] == '=') script++;
+            wb_lv_table_set(L, at.as.tab, wb_lv_integer(0),
+                            wb_lv_str(wb_lv_intern(L, script, strlen(script))));
+            for (int i = 0; i < nargs; i++)
+                wb_lv_table_set(L, at.as.tab, wb_lv_integer(i + 1), av[i]);
+            wb_lv_table_set(L, L->globals, wb_lv_str(wb_lv_intern(L, "arg", 3)), at);
+        }
+    }
+    wb_lv_value *sva = L->va;
+    int snva = L->nva;
+    L->va = av; L->nva = nargs;
     int sd = L->depth, sed = L->eval_depth, se = L->envtop, ssp = L->sp, svr = L->nvmroots;
     wb_lv_func chunk = {0};
     chunk.name = "=chunk";
@@ -197,6 +231,8 @@ const char *wb_lv_run(wb_lv *L, const char *src, const char *chunkname) {
         if (jb) wb_lv_pop_catch(L);
     }
     if (L->nframes > fi) L->nframes = fi;
+    L->va = sva; L->nva = snva;
+    free(av);
     free(shebang);
     return L->has_err ? L->err : NULL;
 }

@@ -990,7 +990,13 @@ static void block(bcst *s, ex *b) {
  * for (ipairs(t) supplies f, s, ctl) and by `local a, b = f()`. */
 static void expr_multi(bcst *s, ex *e, int base, int nres) {
     if (!e || !s->ok) return;
-    if (e->t == N_VARARG) { bc_err(s); return; }   /* `local a,b = ...`: not compiled yet */
+    if (e->t == N_VARARG) {
+        /* `local a, b = ...`: BC_VARARG loads vararg[i] (nil past the end), so nres
+         * instructions give Lua's "fill with nil" semantics exactly. */
+        if (!s->p->isvararg) { bc_err(s); return; }
+        for (int i = 0; i < nres; i++) emit(s, BC_VARARG, base + i, i, 0, 0);
+        return;
+    }
     if (e->t == N_CALL) {
         int t0 = s->nextreg;
         s->nextreg = base + 1;
@@ -1618,7 +1624,7 @@ static void bc_dump(bc_proto *p, int depth);
 
 int wb_lv_bc_compile_up(wb_lv *L, ex *body, const char **params, int nparams,
                         const char **preset, int npreset,
-                        const char *name, bc_proto **out) {
+                        const char *name, int isvararg, bc_proto **out) {
     *out = NULL;
     bc_proto *p = (bc_proto *)wb_lv_arena_alloc(L, sizeof(*p));
     if (!p) return 0;
@@ -1634,6 +1640,12 @@ int wb_lv_bc_compile_up(wb_lv *L, ex *body, const char **params, int nparams,
     s.nested = (const char **)wb_lv_arena_alloc(L, 4096 * sizeof(char *));
     collect_nested(body, &s, 0);
     p->nparams = nparams;
+    /* Lua's main chunk is a vararg function (`...` are the script arguments) even though it
+     * declares no parameters, and a `function f(...)` body is vararg because it says so. Before
+     * this flag was passed in, a chunk that used `...` anywhere was REFUSED by the compiler
+     * ("local a = ...": expr_multi's vararg branch) and the whole file fell back to the AST
+     * evaluator -- measured at 9x the VM's time on the same loop. */
+    p->isvararg = isvararg ? 1 : 0;
     for (int i = 0; i < nparams; i++) {
         int slot = newreg(&s);
         declare(&s, params[i], slot);
@@ -1673,8 +1685,8 @@ int wb_lv_bc_compile_up(wb_lv *L, ex *body, const char **params, int nparams,
 }
 
 int wb_lv_bc_compile(wb_lv *L, ex *body, const char **params, int nparams,
-                     const char *name, bc_proto **out) {
-    return wb_lv_bc_compile_up(L, body, params, nparams, NULL, 0, name, out);
+                     const char *name, int isvararg, bc_proto **out) {
+    return wb_lv_bc_compile_up(L, body, params, nparams, NULL, 0, name, isvararg, out);
 }
 
 /* ---------------------------------------------------------------------- VM */

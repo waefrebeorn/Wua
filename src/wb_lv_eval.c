@@ -1782,7 +1782,7 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
             if (e->bcstate == 0) {
                 bc_proto *p = NULL;
                 e->bcstate = wb_lv_bc_compile(L, e->e1, e->names, e->nlist,
-                                              e->name ? e->name : "?", &p) && p ? 1 : 2;
+                                              e->name ? e->name : "?", e->op & 1, &p) && p ? 1 : 2;
                 e->bcp = (e->bcstate == 1) ? p : NULL;
             }
             if (e->bcstate == 1) fn->bc = e->bcp;
@@ -3038,11 +3038,12 @@ wb_lv_value wb_lv_exec_root(wb_lv *L, ex *root) {
      * stays the oracle (docs/perf-research.md). */
     if (wb_lv_bc_enabled()) {
         bc_proto *p = NULL;
-        int okc = wb_lv_bc_compile(L, root, NULL, 0, "main", &p);
+        /* the main chunk is always a vararg function: `...` is the script's arguments */
+        int okc = wb_lv_bc_compile(L, root, NULL, 0, "main", 1, &p);
         if (wb_lv_env_cached("WUA_BCDBG")) fprintf(stderr, "BC: compile=%d ncode=%d\n", okc, p ? p->ncode : -1);
         if (okc && p) {
             L->bc_root_noframe = 1;      /* the chunk frame already exists */
-            wb_lv_value r = wb_lv_bc_run(L, p, NULL, 0);
+            wb_lv_value r = wb_lv_bc_run(L, p, L->va, L->nva);
             if (wb_lv_env_cached("WUA_BCDBG")) fprintf(stderr, "BC: ran, unsupported=%d\n", L->bc_unsupported);
             if (!L->bc_unsupported) return r;
             L->bc_unsupported = 0;      /* the VM bailed: redo it on the AST */

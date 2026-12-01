@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
     fclose(f);
 
     wb_lv *L = wb_lv_new();
-    const char *err = wb_lv_run(L, b, argv[1]);
+    const char *err = wb_lv_run_args(L, b, argv[1], argc - 2, argv + 2);
     free(b);
     if (err) {
         fprintf(stderr, "%s\n", err);
