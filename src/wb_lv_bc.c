@@ -54,6 +54,7 @@ typedef struct bcst {
     struct { const char *name; int at; } gjmp[64]; int ngjmp;
     struct { const char *name; int pc; } glab[64]; int nglab;
     int ups[32][2];                    /* upvalue plan: {instack, index}    */
+    const char *upn[32];               /* name of each upvalue, same order */
     int nups;
     void *cn; int ncn, ccn;            /* call-site debug info (note_call)  */
     int ok;
@@ -113,6 +114,9 @@ static int emit_call(bcst *s, int op, int a, int b, int c, int bx, ex *callee,
 
 static int emit(bcst *s, int op, int a, int b, int c, int bx) {
     bc_proto *p = s->p;
+    /* One place records that this proto names a global, which is what earns it the
+     * `_ENV` upvalue in PUC (there are five GET/SETGLOBAL emit sites). */
+    if (op == BC_GETGLOBAL || op == BC_SETGLOBAL) p->has_env = 1;
     if (p->ncode >= p->ccode) {
         int nc = p->ccode ? p->ccode * 2 : 64;
         bc_ins *nn = (bc_ins *)wb_lv_arena_alloc(s->L, (size_t)nc * sizeof(bc_ins));
@@ -249,6 +253,7 @@ static int resolve_upval(bcst *s, const char *nm) {
     if (s->nups >= 32) return -1;
     s->ups[s->nups][0] = instack;
     s->ups[s->nups][1] = cellidx;
+    s->upn[s->nups] = nm;              /* PUC names an upvalue after the variable */
     return s->nups++;
 }
 
@@ -420,6 +425,7 @@ static int expr(bcst *s, ex *e, int dest) {
             return r;
         }
         {
+            s->p->has_env = 1;
             int at = emit(s, BC_GETGLOBAL, r, 0, 0,
                           addk(s, wb_lv_strl(wb_lv_intern(s->L, e->name, strlen(e->name)), strlen(e->name))));
             set_ic(s, at);
@@ -878,6 +884,8 @@ static int addkid(bcst *s, ex *fnnode) {
     kid->ncells = cs.ncells;
     kid->nup = cs.nups;
     if (cs.nups > 0) {
+        kid->upname = (const char **)wb_lv_arena_alloc(s->L, (size_t)cs.nups * sizeof(char *));
+        if (kid->upname) for (int u = 0; u < cs.nups; u++) kid->upname[u] = cs.upn[u];
         kid->updesc = (int *)wb_lv_arena_alloc(s->L, (size_t)cs.nups * 2 * sizeof(int));
         if (kid->updesc) memcpy(kid->updesc, cs.ups, (size_t)cs.nups * 2 * sizeof(int));
         else kid->nup = 0;

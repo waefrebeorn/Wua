@@ -2390,7 +2390,10 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (strchr(what, 'u')) {
         /* the REAL upvalue count, not a constant: db.lua:359 asserts a caller has
          * nups == 2, and this reported 1 for everything */
-        wb_lv_table_set(L, t, wb_lv_str("nups"), wb_lv_integer(fn ? fn->nup : 0));
+        /* PUC gives every function that names a global one upvalue, `_ENV`, and counts
+         * it here (ldebug.c: ar->nups = f->c.nupvalues). */
+        wb_lv_table_set(L, t, wb_lv_str("nups"),
+                        wb_lv_integer(fn ? (fn->bc ? fn->bc->nup + fn->bc->has_env : fn->nup) : 0));
         wb_lv_table_set(L, t, wb_lv_str("nparams"), wb_lv_integer(fn ? fn->nparams : 0));
         wb_lv_table_set(L, t, wb_lv_str("isvararg"),
                         wb_lv_bool(fn ? ((fn->bc ? fn->bc->isvararg : fn->isvararg) ? 1 : 0) : 1));
@@ -2700,6 +2703,23 @@ static wb_lv_value d_getupvalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_func *fn = a[0].as.fn;
     int idx = (int)wb_lv_tointeger(a[1], NULL);
     if (getenv("WUA_UPDBG")) fprintf(stderr, "GETUPV idx=%d nup=%d upname=%s upbox=%p nupbox=%d\n", idx, fn->nup, (fn->upname&&fn->upname[0])?fn->upname[0]:"-", (void*)fn->upbox, fn->nupbox);
+    if (fn->bc) {
+        bc_proto *bp = fn->bc;
+        wb_lv_value out2[2];
+        if (idx >= 1 && idx <= bp->nup) {
+            out2[0] = wb_lv_str((bp->upname && bp->upname[idx - 1]) ? bp->upname[idx - 1] : "?");
+            out2[1] = (fn->upvals && idx - 1 < fn->nupvals && fn->upvals[idx - 1])
+                          ? *fn->upvals[idx - 1] : wb_lv_nil();
+            return wb_lv_multi_value(L, out2, 2);
+        }
+        if (bp->has_env && idx == bp->nup + 1) {   /* `_ENV`, as ldebug.c numbers it */
+            out2[0] = wb_lv_str(wb_lv_intern(L, "_ENV", 4));
+            out2[1].t = WB_LV_TABLE;
+            out2[1].as.tab = fn->envt ? fn->envt : L->globals;
+            return wb_lv_multi_value(L, out2, 2);
+        }
+        return wb_lv_nil();
+    }
     if (idx < 1 || idx > fn->nup) return wb_lv_nil();
     wb_lv_value out[2];
     out[0] = wb_lv_str(fn->upname[idx - 1]);
@@ -2718,6 +2738,21 @@ static wb_lv_value d_setupvalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (n < 3 || a[0].t != WB_LV_FUNCTION || !a[0].as.fn) return wb_lv_nil();
     wb_lv_func *fn = a[0].as.fn;
     int idx = (int)wb_lv_tointeger(a[1], NULL);
+    if (fn->bc) {
+        bc_proto *bp = fn->bc;
+        if (idx >= 1 && idx <= bp->nup) {
+            if (!fn->upvals || idx - 1 >= fn->nupvals || !fn->upvals[idx - 1]) return wb_lv_nil();
+            *fn->upvals[idx - 1] = a[2];
+            return wb_lv_str((bp->upname && bp->upname[idx - 1]) ? bp->upname[idx - 1] : "?");
+        }
+        if (bp->has_env && idx == bp->nup + 1) {   /* rebinding _ENV changes the closure's globals */
+            if (a[2].t != WB_LV_TABLE || !a[2].as.tab)
+                { wb_lv_error(L, "bad argument #3 to 'setupvalue' (table expected)"); return wb_lv_nil(); }
+            fn->envt = a[2].as.tab;
+            return wb_lv_str(wb_lv_intern(L, "_ENV", 4));
+        }
+        return wb_lv_nil();
+    }
     if (idx < 1 || idx > fn->nup) return wb_lv_nil();
     /* a bytecode closure's upvalues are real cells: write through the box, so a
      * sibling closure sharing the cell sees the new value (Lua's semantics). */

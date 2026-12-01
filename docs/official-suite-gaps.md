@@ -8199,3 +8199,28 @@ then `getinfo` can report `nup + has_env` and `getupvalue`/`setupvalue` can expo
 does not have (nup was 0 before, so the out-of-range check hid it; now that `nup` is real for VM closures that
 is a NULL deref waiting to happen and must be fixed together).
 
+## 410: `_ENV` is a real upvalue now (db.lua :360 -> :398)
+
+Finished what item 409 started. In PUC every function that names a global has exactly one upvalue called
+`_ENV`; ours resolved globals directly and materialised nothing.
+
+* `emit()` records `has_env` for any proto that emits GET/SETGLOBAL (one place, because there are five emit
+  sites -- putting it at the call sites is how the previous attempt broke a brace).
+* `resolve_upval` already received the variable's NAME, so it now records it in `bcst.upn[]` and `addkid`
+  copies the list onto the proto (`bc_proto.upname`). Upvalue names for bytecode closures no longer have to
+  be invented.
+* `getinfo("u").nups` = `nup + has_env`.
+* `getupvalue`/`setupvalue` grew a BYTECODE branch: indices 1..nup address the closure's real cells through
+  `fn->upvals`, and index `nup+1` is `_ENV`. `setupvalue` on it rebinds `fn->envt`, which is why the VM's
+  global lookups honour it. This branch also removes the NULL-deref that item 409 left behind (`getupvalue`
+  indexed `fn->upname`, which a compiled closure does not have).
+
+Measured against the reference, all three executors identical:
+
+    touches_global: nups 1, getupvalue(f,1) -> ("_ENV", table)
+    pure function:  nups 0
+    setupvalue(f,1,{x=99}) returns "_ENV" and the closure reads x from the new table
+
+db.lua: :360 -> :398. Suite 25/25 both executors; benchmarks unchanged (binarytrees 0.33 vs PUC 0.29,
+fannkuchredux 0.59).
+

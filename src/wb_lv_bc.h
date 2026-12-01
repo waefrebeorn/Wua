@@ -109,6 +109,7 @@ typedef struct bc_proto {
     int       isvararg;           /* the proto takes `...` */
     int       has_env;            /* the proto names a global, so PUC gives it one
                                    * upvalue called _ENV */
+    const char **upname;          /* captured-variable names, in updesc order */
     int       may_alloc;          /* can this proto allocate (call/newtable/closure)?
                                    * If not, no GC can run inside the frame, so the
                                    * register window needs neither clearing nor rooting. */
