@@ -1657,8 +1657,15 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
      * Eight concurrent to-be-closed variables are supported; a function that
      * declares more bails to the AST path instead of guessing. */
     int tbc_slot[8]; int ntbc = 0;
-    int va_n = 0;                   /* live varargs: R[BC_VARBASE .. +va_n) */
+    int va_n = 0;                   /* how many varargs this frame has */
+    /* WHERE they live. A small count is copied into the reserved top registers
+     * (R[BC_VARBASE..]). A call with more than BC_VARMAX arguments (`f(table.unpack(t))`
+     * with 1000) used to BAIL here, which re-ran the WHOLE CHUNK on the AST and repeated
+     * every side effect. Above the limit they stay in an arena copy, which is rooted. */
+    wb_lv_value *vas = R + BC_VARBASE;
+    int varrootd = -1;
     int last_n = 0;                 /* result count of the last CALLALL */
+    int var_in_regs = 1;            /* the last VARARGS copied `...` into R */
     int last_multi = 0;             /* last CALLALL kept its results as ONE MULTI */
     wb_lv_value *cells[256];        /* captured locals: one box per declaration */
     wb_lv_vmroot root;              /* published to the collector for this frame */
@@ -1725,17 +1732,20 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
         memset(R, 0, sizeof R);
         int nva = (nargs > p->nparams) ? nargs - p->nparams : 0;
         if (nva > BC_VARMAX) {
-            /* Bail to the AST -- but this frame was ALREADY pushed and its register
-             * window registered as a GC root (db.lua calls a vararg function with
-             * 1000 arguments). Returning without unwinding left a phantom frame and
-             * a dangling root, and the next debug.traceback() inside a hook lost its
-             * second line (`string.find(nil)` at db.lua:314). */
-            L->bc_unsupported = 1;
-            if (rootd >= 0 && L->nvmroots == rootd + 1) L->nvmroots = rootd;
-            if (vslot >= 0) L->nframes = vslot;
-            return wb_lv_nil();
+            wb_lv_value *buf = (wb_lv_value *)wb_lv_arena_alloc(L, (size_t)nva * sizeof(wb_lv_value));
+            if (!buf) { L->bc_unsupported = 1; return wb_lv_nil(); }
+            memcpy(buf, args + p->nparams, (size_t)nva * sizeof(wb_lv_value));
+            vas = buf;
+            if (L->nvmroots < 64) {          /* the copy must be a GC root */
+                wb_lv_vmroot vr2;
+                vr2.r = vas; vr2.n = nva; vr2.cells = NULL; vr2.ncells = 0; vr2.prev = NULL;
+                varrootd = L->nvmroots;
+                L->vmroots[varrootd] = vr2;
+                L->nvmroots = varrootd + 1;
+            }
+        } else {
+            for (int i = 0; i < nva; i++) R[BC_VARBASE + i] = args[p->nparams + i];
         }
-        for (int i = 0; i < nva; i++) R[BC_VARBASE + i] = args[p->nparams + i];
         va_n = nva;
         /* debug.getlocal(level, -1) reads the frame's VARARG list. The AST path sets
          * fvas to its own buffer; in the VM the live copy is the reserved register
@@ -1744,7 +1754,7 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
          * the value for every extra argument). */
         if (L->nframes > 0) {
             int fi_ = L->nframes - 1;
-            L->fvas[fi_] = R + BC_VARBASE;
+            L->fvas[fi_] = vas;
             L->fvan[fi_] = nva;
         }
     } else
@@ -2204,13 +2214,18 @@ L_CLOSURE: {
 }
 L_VARARG: {
     int bx = BC_BX(I);
-    R[BC_A(I)] = (bx >= 0 && bx < va_n) ? R[BC_VARBASE + bx] : wb_lv_nil();
+    R[BC_A(I)] = (bx >= 0 && bx < va_n) ? vas[bx] : wb_lv_nil();
     NEXT();
 }
 L_VARARGS: {
     int d = BC_A(I);
-    if (d < 0 || d + va_n > BC_VARBASE) { L->bc_unsupported = 1; goto L_ERR; }
-    for (int i = 0; i < va_n; i++) R[d + i] = R[BC_VARBASE + i];
+    if (d < 0) { L->bc_unsupported = 1; goto L_ERR; }
+    if (d + va_n <= BC_VARBASE) {
+        for (int i = 0; i < va_n; i++) R[d + i] = vas[i];
+        var_in_regs = 1;
+    } else {
+        var_in_regs = 0;   /* they do not fit: CALLVAR assembles the list in a buffer */
+    }
     last_n = va_n; last_multi = 0;    /* a following SETLIST appends exactly these */
     NEXT();
 }
@@ -2218,8 +2233,20 @@ L_SETLIST: {
     int tr = BC_A(I), src = BC_B(I), start = BC_BX(I);
     wb_lv_value tv = R[tr];
     if (tv.t != WB_LV_TABLE) { L->bc_unsupported = 1; goto L_ERR; }
-    for (int i = 0; i < last_n; i++) {
-        wb_lv_table_set(L, tv.as.tab, wb_lv_integer(start + i), R[src + i]);
+    /* `{unpack(a)}` with 2000 elements: the values are NOT in R[src..] -- a preceding
+     * call kept them as ONE MULTI at R[src], or they are the frame's varargs in `vas`.
+     * Reading R[src+i] regardless walked past the register window (sort.lua). */
+    wb_lv_value *vals = &R[src];
+    int nvals = last_n;
+    if (last_multi && R[src].t == WB_LV_MULTI && R[src].as.multi) {
+        vals = R[src].as.multi->v; nvals = (int)R[src].as.multi->n;
+    } else if (!var_in_regs && nvals > 0) {
+        vals = vas;
+    } else if (src + nvals > BC_VARBASE || src + nvals > 256) {
+        L->bc_unsupported = 1; goto L_ERR;
+    }
+    for (int i = 0; i < nvals; i++) {
+        wb_lv_table_set(L, tv.as.tab, wb_lv_integer(start + i), vals[i]);
         if (L->has_err) goto L_ERR;
     }
     NEXT();
@@ -2250,9 +2277,6 @@ L_CALLALL: {
          * chopped list. Bail out and let the AST run the chunk. */
         if (a < 0) { L->bc_unsupported = 1; goto L_ERR; }
         if (a + got > BC_VARBASE) {
-            /* More results than the register window holds (`string.char(range(0,255))`:
-             * 256 of them). Keep them as ONE MULTI in R[a] -- truncating to the window
-             * gave 40 values, and bailing poisoned the caller. */
             R[a] = wb_lv_multi_value(L, out, got);
             last_n = got; last_multi = 1;
             NEXT();
@@ -2272,12 +2296,42 @@ L_CALLVAR: {
     int a = BC_A(I), nfixed = BC_B(I);
     int nres3 = (BC_C(I) == 3) ? BC_BX(I) : 0;
     int n2 = nfixed + (BC_C(I) == 1 ? last_n : va_n);
+    /* WHICH list this call passes, from the disassembly of `print(foo(table.unpack(b)))`:
+     *   c=0/7 -> the frame's `...` (va_n, in vas or the window)
+     *   c=1/2 -> the previous CALL's results (last_n): as ONE MULTI in R[a] when the call
+     *            was CALLALL, otherwise contiguous in R[a+1..]
+     * The list must be CONTIGUOUS and n2 long, and it only is inside the window when it
+     * FITS -- feeding &R[a+1] with n2=1000 read past R and crashed (measured, item 405). */
+    int nvt = (BC_C(I) == 1 || BC_C(I) == 2) ? last_n : va_n;
+    /* The MULTI does NOT sit in the callee's register: a preceding CALLALL wrote it to
+     * its OWN destination, which is exactly where the argument tail starts (measured:
+     * `foo(table.unpack(b))` has the callee in R6 and the 1000-value MULTI in R7). */
+    struct wb_lv_multi *tail_m = NULL;
+    if (nvt > 0 && a + 1 + nfixed < 256 && R[a + 1 + nfixed].t == WB_LV_MULTI
+        && R[a + 1 + nfixed].as.multi && (int)R[a + 1 + nfixed].as.multi->n == nvt)
+        tail_m = R[a + 1 + nfixed].as.multi;
+    wb_lv_value *argv = &R[a + 1];
+    if (n2 > BC_VARBASE - a) {
+        wb_lv_value *buf = (wb_lv_value *)wb_lv_arena_alloc(L, (size_t)n2 * sizeof(wb_lv_value));
+        if (!buf) { L->bc_unsupported = 1; goto L_ERR; }
+        for (int i = 0; i < nfixed && i < n2; i++) buf[i] = R[a + 1 + i];
+        for (int i = 0; i < nvt && nfixed + i < n2; i++) {
+            if (tail_m) {
+                buf[nfixed + i] = (i < tail_m->n) ? tail_m->v[i] : wb_lv_nil();
+            } else if (var_in_regs) {
+                buf[nfixed + i] = R[a + 1 + nfixed + i];
+            } else {
+                buf[nfixed + i] = vas[i];
+            }
+        }
+        argv = buf;
+    }
     if (BC_C(I) == 2 || BC_C(I) == 7) {
         int n2e = nfixed + (BC_C(I) == 7 ? va_n : last_n);
         if (R[a].t == WB_LV_FUNCTION && R[a].as.fn->bc) {
             wb_lv_func *callee = R[a].as.fn; wb_lv_func *save = L->cur_fn;
             L->cur_fn = callee;
-            wb_lv_value r = wb_lv_bc_run(L, callee->bc, &R[a + 1], n2e);
+            wb_lv_value r = wb_lv_bc_run(L, callee->bc, argv, n2e);
             L->cur_fn = save;
             L->curline = lastline;
             if (vslot >= 0 && lastline > 0) L->flines[vslot] = (unsigned short)lastline;
@@ -2290,7 +2344,7 @@ L_CALLVAR: {
             NEXT();
         }
         wb_lv_value *out = NULL;
-        int got = wb_lv_call_value(L, R[a], &R[a + 1], n2e, &out);
+        int got = wb_lv_call_value(L, R[a], argv, n2e, &out);
         L->curline = lastline;
         if (vslot >= 0 && lastline > 0) L->flines[vslot] = (unsigned short)lastline;
         if (L->has_err) goto L_ERR;
@@ -2305,18 +2359,17 @@ L_CALLVAR: {
     if (nres3 > 0) {
         /* `local a, b = f(x, ...)`: several results AND a vararg tail */
         wb_lv_value *out = NULL;
-        int got = wb_lv_call_value(L, R[a], &R[a + 1], n2, &out);
+        int got = wb_lv_call_value(L, R[a], argv, n2, &out);
         if (L->has_err) goto L_ERR;
         for (int i = 0; i < nres3; i++) R[a + i] = (i < got && out) ? out[i] : wb_lv_nil();
         NEXT();
     }
-    if (a + 1 + n2 > BC_VARBASE) { L->bc_unsupported = 1; goto L_ERR; }
-    /* the varargs were copied to R[a+1+nfixed..] by the preceding VARARGS */
+    /* (the argument list is `argv`: the window when it fits, a buffer otherwise) */
     if (R[a].t == WB_LV_FUNCTION && R[a].as.fn->bc) {
         wb_lv_func *callee = R[a].as.fn;
         wb_lv_func *save = L->cur_fn;
         L->cur_fn = callee;
-        wb_lv_value r = wb_lv_bc_run(L, callee->bc, &R[a + 1], n2);
+        wb_lv_value r = wb_lv_bc_run(L, callee->bc, argv, n2);
         L->cur_fn = save;
         if (L->has_err || L->bc_unsupported) goto L_ERR;
         /* A VM callee hands back its results as ONE MULTI value: `local a = f(...)`
@@ -2328,7 +2381,7 @@ L_CALLVAR: {
     }
     {
         wb_lv_value *out = NULL;
-        int got0 = wb_lv_call_value(L, R[a], &R[a + 1], n2, &out);
+        int got0 = wb_lv_call_value(L, R[a], argv, n2, &out);
         if (L->has_err) goto L_ERR;
         R[a] = (got0 > 0 && out) ? out[0] : wb_lv_nil();
         NEXT();

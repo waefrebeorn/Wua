@@ -8098,3 +8098,35 @@ CALLVAR runs (an intervening GETFIELD/name load reuses R[a]).
 Reverted again; suite 25/25 both executors on the clean tree. Third attempt should start from the disassembly
 (`WUA_BCDUMP`) of `foo(table.unpack(b))` and confirm what R[a] holds at the CALLVAR, rather than assuming.
 
+## 406: varargs beyond the register window -- FIXED (db.lua :314 -> :356, suite 25/25)
+
+Third attempt, and the disassembly answered the question the first two skipped. For
+`print(foo(table.unpack(b)))` the chunk compiles to
+
+    16 GETFIELDK  a=4 (table.unpack)
+    17 GETLOCAL   a=5 (b)
+    18 CALLALL    a=4 b=1        <- results become ONE MULTI, written to R4
+    19 CALLVAR    a=3 b=0 c=2    <- foo, 0 fixed args, tail = last_n = 1000
+    20 CALLVAR    a=2 b=0 c=1    <- print
+
+so the argument tail begins where the CALLALL PUT it -- `R[a+1+nfixed]`, which is the MULTI's own slot. My
+earlier attempts looked for the MULTI in R[a] (the CALLEE's register) and, not finding it, fell through to
+`R[a+1+nfixed+i]`, a 1000-element read past the end of the 256-register window: 0xC0000005, deterministic
+standalone, invisible under gdb (layout).
+
+Three changes, all measured:
+
+1. **Above BC_VARMAX the varargs live in a rooted arena copy** (`vas`, registered in `L->vmroots`) instead of
+   bailing. `L_VARARG`/`L_VARARGS` read `vas`; a bail used to re-run the WHOLE CHUNK on the AST and repeat
+   every side effect (item 403).
+2. **CALLVAR assembles a contiguous argument list** when `n2 > BC_VARBASE - a`, taking the tail from the MULTI
+   at `R[a+1+nfixed]` when that is one, else from the window, else from `vas`. The count follows the opcode's
+   own rule: c=1/2 pass `last_n`, c=0/7 pass `va_n`.
+3. **SETLIST reads the MULTI too**: `{unpack(a)}` with 2000 elements crashed for the same reason (sort.lua).
+
+    db.lua: :314 -> :356
+    suite:   25/25 AST, 25/25 VM (sort.lua included)
+    benchmarks unchanged: binarytrees 0.33 vs PUC 0.30, fannkuchredux 0.58, nbody 0.12
+
+:356 is a different feature (debug line/name info), not this path.
+
