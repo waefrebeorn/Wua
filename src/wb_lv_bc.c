@@ -1720,6 +1720,7 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
             L->fwhats[vslot] = (L->pending_name && L->pending_what) ? L->pending_what : NULL;
             L->flines[vslot] = (unsigned short)(L->curline > 0 ? L->curline : (vfn ? vfn->defline : 0));
             L->fregs[vslot] = R;        /* debug.getlocal(level, i) reads R[i-1] */
+            L->ftops[vslot] = 0;        /* no call in flight yet */
             L->nframes = vslot + 1;
         }
     }
@@ -2066,6 +2067,7 @@ L_CALL: {
         if (cpc >= 0 && cpc < p->ncode && p->cname[cpc]) {
             L->pending_name = p->cname[cpc]; L->pending_what = p->cwhat[cpc]; } }
     int a = BC_A(I), n = BC_B(I), nres = BC_C(I);
+    if (L->nframes > 0) L->ftops[L->nframes - 1] = (unsigned short)a;   /* debug stack limit */
     if (__builtin_expect(bc_calldbg, 0)) { bc_ncall++; if (R[a].t == WB_LV_FUNCTION && R[a].as.fn->bc) bc_nfast++; }
     if (nres > 0) {
         /* multi-result call (a generic-for iterator, `local a,b = f()`): the
@@ -2296,6 +2298,7 @@ L_SETLIST: {
 }
 L_CALLALL: {
     int a = BC_A(I), n = BC_B(I);
+    if (L->nframes > 0) L->ftops[L->nframes - 1] = (unsigned short)a;   /* debug stack limit */
     if (R[a].t == WB_LV_FUNCTION && R[a].as.fn->bc) {
         wb_lv_func *callee = R[a].as.fn;
         wb_lv_func *save = L->cur_fn;
@@ -2340,6 +2343,7 @@ L_CALLVAR: {
         if (cpc >= 0 && cpc < p->ncode && p->cname[cpc]) {
             L->pending_name = p->cname[cpc]; L->pending_what = p->cwhat[cpc]; } }
     int a = BC_A(I), nfixed = BC_B(I);
+    if (L->nframes > 0) L->ftops[L->nframes - 1] = (unsigned short)a;   /* debug stack limit */
     int nres3 = (BC_C(I) == 3) ? BC_BX(I) : 0;
     int n2 = nfixed + (BC_C(I) == 1 ? last_n : va_n);
     /* WHICH list this call passes, from the disassembly of `print(foo(table.unpack(b)))`:

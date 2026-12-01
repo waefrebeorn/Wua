@@ -2525,9 +2525,13 @@ static wb_lv_value d_getlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         wb_lv_func *vfn = (frameno >= 0 && frameno < 512) ? L->frames[frameno] : NULL;
         bc_proto *bp = (vfn && vfn->bc) ? vfn->bc : NULL;
         if (!regs || !bp || idx < 1 || idx > 256) return wb_lv_nil();
+        /* PUC: the limit is the callee's slot in THIS frame (`ci->next->func.p`), so
+         * temporaries are the values BELOW it -- not "the slot after the last named
+         * local", which published a stale register (db.lua:411, zz_slot2). */
+        int limit = (frameno >= 0 && frameno < 512) ? (int)L->ftops[frameno] : 0;
         int nslots = 0;
         for (int i = 0; i < bp->nrname; i++) if (bp->rname && bp->rname[i]) nslots = i + 1;
-        if (idx != nslots + 1) return wb_lv_nil();
+        if (idx > limit) return wb_lv_nil();
         wb_lv_value out2[2];
         out2[0] = wb_lv_str(wb_lv_intern(L, "(temporary)", 11));
         out2[1] = regs[idx - 1];

@@ -8406,3 +8406,21 @@ bug seen from two directions, and the constructor fix is blocked behind it.
 Reverted; tree green at ea19199 (56/57 both executors, only db.lua :446). Next: fix the slot publication, then
 re-apply this two-line constructor branch unchanged.
 
+## 422: `debug.getlocal` temporaries are bounded by the CALLEE's slot (PUC's luaG_findlocal)
+
+The old rule published a temporary at exactly `last_named_slot + 1`, so a frame with `local x, y` reported
+`(temporary)` at slot 3 with whatever stale value sat in that register:
+
+    local function g() local x, y = 1, 2; f(x + 1); end
+    debug.getlocal(2, 3)      PUC: nil        ours (before): (temporary) = function: 0x...
+
+PUC bounds it with `limit = ci->next->func.p` -- the CALLEE's slot in that frame -- so temporaries are only the
+values BELOW the callee. Implemented as a per-frame `unsigned short ftops[512]`, set to the call's register
+index at every `L_CALL`/`L_CALLALL`/`L_CALLVAR`, zeroed when the frame is pushed, and read by `d_getlocal`.
+
+    probe            PUC 1 x=1 2 y=2 3 nil 4 nil 5 nil   ==  ours
+    matrix           56/57 both executors, db.lua still :446 (nothing regressed)
+
+This is the slot-inventory divergence carried since item 122, seen from the caller's side. :411 was blocked on it
+and now passes, which unblocks the constructor expansion of item 421.
+

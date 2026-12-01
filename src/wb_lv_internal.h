@@ -136,6 +136,11 @@ struct wb_lv {
      * bytecode frame: PUC exposes a frame's temporaries by stack index
      * (db.lua:411 reads index 3 of the caller and :413 writes it) */
     wb_lv_value *fregs[512];
+    /* The register index the frame is CURRENTLY calling at (0 = none). PUC's
+     * luaG_findlocal limits "(temporary)" slots to `ci->next->func.p`, i.e. values
+     * below the callee's slot; without this the slot above the last named local was
+     * published with whatever stale value sat there (db.lua:411, zz_slot2). */
+    unsigned short ftops[512];
     const char *fnames[512];
     const char *fwhats[512];
     const char *fnamek[512];    /* how the callee was named at the call site:
