@@ -3139,10 +3139,21 @@ int wb_lv_debug_local(wb_lv *L, int frameno, int idx, const char **name,
         bc_proto *bp = (fn && fn->bc) ? fn->bc : NULL;
         wb_lv_value *regs = L->fregs[frameno];
         if (!bp || idx < 1 || idx > 256) return 0;
-        const char *nm = ((size_t)(idx - 1) < (size_t)bp->nrname && bp->rname) ? bp->rname[idx - 1] : NULL;
-        if (!nm) return 0;                  /* past the declared locals */
-        if (write) { regs[idx - 1] = newval; if (name) *name = nm; return 1; }
-        if (val) *val = regs[idx - 1];
+        /* Slots are NOT the same as the index: rname[] is register-addressed and a
+         * finished block leaves a hole (`do local a,b,c end` then `local feijao`), while
+         * PUC numbers the locals that are ACTIVE at this pc, contiguously. Indexing
+         * rname[idx-1] directly answered nil at slot 2 and shifted every name by one
+         * (db.lua:356 sets slot 3 and expects "AAAA"). */
+        int slot = -1, seen = 0;
+        if (bp->rname)
+            for (int i = 0; i < bp->nrname; i++) {
+                if (!bp->rname[i]) continue;
+                if (++seen == idx) { slot = i; break; }
+            }
+        if (slot < 0) return 0;                 /* past the declared locals */
+        const char *nm = bp->rname[slot];
+        if (write) { regs[slot] = newval; if (name) *name = nm; return 1; }
+        if (val) *val = regs[slot];
         if (name) *name = nm;
         return 1;
     }

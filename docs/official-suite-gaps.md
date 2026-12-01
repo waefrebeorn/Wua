@@ -8130,3 +8130,21 @@ Three changes, all measured:
 
 :356 is a different feature (debug line/name info), not this path.
 
+## 407: VM local slots are ACTIVE locals, not register indices (db.lua :356 -> :360)
+
+`debug.getlocal(level, i)` in a compiled frame indexed `rname[i-1]` directly -- register-addressed. But a finished
+block leaves a hole (`do local a,b,c end` then `local feijao`), and PUC numbers the locals ACTIVE at the pc,
+contiguously. Measured on db.lua's `g`:
+
+    PUC:  1 arg | 2 feijao | 3 AAAA | 4 B | 5 nil
+    was:  1 arg | 2 nil    | 3 feijao | 4 AAAA | 5 B | 6 (temporary)
+    now:  1 arg | 2 feijao | 3 AAAA | 4 B | 5 nil
+
+so `debug.setlocal(2,3,"pera")` returned "feijao" and wrote the wrong register; db.lua:356 wants "AAAA". The
+lookup now walks `rname` skipping holes and takes the idx-th ACTIVE name, returning its register for the write.
+
+db.lua: :356 -> :360. Suite 25/25 both executors; benchmarks unchanged (binarytrees 0.39 vs PUC 0.25,
+fannkuchredux 0.59).
+
+:360 is `string.find(getinfo(2).source, "^@.*db%.lua$")` for the calling function `g`.
+
