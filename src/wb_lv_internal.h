@@ -331,13 +331,24 @@ typedef struct wb_lv_kv {
 } wb_lv_kv;
 struct wb_lv_table {
     wb_lv_kv *e; size_t cap, count;
-    /* INDEXED MIRROR for dense integer keys. `a[i]` in a loop is the single hottest
-     * shape in the benchmarks and the hash made it 4.5x PUC's array access (measured,
-     * docs/perf-research.md). aidx[i-1] points at the entry holding integer key i;
-     * NULL means "no mirror" and every lookup falls back to the hash. Pointers, not
-     * copies: 8 bytes per element, and the GC keeps tracing only e[]. Dropped on
-     * every rehash, because a rehash moves the entries it points at. */
-    wb_lv_kv **aidx; size_t acap;
+    /* THE ARRAY PART. Keys 1..acap live HERE, as values in a contiguous block, and
+     * never in the hash. This started as a mirror of pointers into e[] and that was the
+     * wrong shape twice over: a dense sequence paid a hash probe per write AND kept a
+     * 16-byte hash entry per element, so an element cost ~40 bytes and every access was a
+     * random 32-byte slot touch. Measured at n=2,000,000 (no growth, overwrites only):
+     * set 143 ns/op and get 167 ns/op against PUC's 4-5 ns, and the cost GREW with n --
+     * cache misses, not algorithm. Contiguous 16-byte values fix both: sequential
+     * accesses prefetch, and the footprint halves. A key is in the array part when
+     * 1 <= i <= acap; acap only ever grows, by doubling, and a growth migrates any hash
+     * entries that fall inside the new range. */
+    wb_lv_value *aidx; size_t acap;
+    /* The VISIBLE extent of the array part: keys 1..alen are the array part, and nothing
+     * else is. acap is only the allocated block. The distinction is observable: `next` on
+     * an integer key inside the array part continues without checking that the key exists
+     * (PUC does the same), so a table that reports a capacity of 8 while holding two
+     * elements would silently accept `next(t, 3)` where PUC raises "invalid key to
+     * 'next'" -- nextvar.lua asserts exactly that. Only an append extends alen. */
+    size_t alen;
     struct wb_lv_table *meta;
     unsigned ver;                    /* bumped on every write and on a metatable
                                       * change: inline caches validate against it */
@@ -360,8 +371,10 @@ struct wb_lv_table {
     void *ud_ptr;                    /* the identity a light userdata stands for */
 };
 /* the integer-key mirror (wb_lv_value.c): a fast `a[i]` path for the VM */
-wb_lv_kv *wb_lv_table_ifind(wb_lv_table *t, int64_t i);
-int wb_lv_table_imirrored(wb_lv_table *t, int64_t i);
+/* The array part. 1 when integer key i is inside it (and *out holds the value, which
+ * may be nil for a hole); 0 when i is not in the array part and the caller must fall
+ * back to the hash. */
+int wb_lv_table_aget(wb_lv_table *t, int64_t i, wb_lv_value *out);
 
 
 /* --------------------------------------------------------------- parser */

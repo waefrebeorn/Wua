@@ -53,10 +53,14 @@ static wb_lv_value cfn_three(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     return wb_lv_multi_value(L, v, 3);
 }
 
-/* assert the recorder captured 'expect' */
+/* Assert the recorder captured 'expect'. A failing gate must print its delta: a bare
+ * "output matches expected" left the reader to guess what the interpreter actually
+ * produced, and the first run after the array-part change failed here twice with no way
+ * to tell which of the forty checks it was. */
 static void check_rec(recorder *r, const char *expect) {
-    CHECK(r->n == (int)strlen(expect) && strncmp(r->buf, expect, r->n) == 0,
-          "recorded output matches expected");
+    int same = r->n == (int)strlen(expect) && strncmp(r->buf, expect, r->n) == 0;
+    if (!same) printf("  got  [%s]\n  want [%s]\n", r->buf, expect);
+    CHECK(same, "recorded output matches expected");
 }
 
 int main(void) {

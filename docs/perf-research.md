@@ -1117,3 +1117,64 @@ AND keeps an 8-byte-per-index mirror -- roughly 40 bytes per element against PUC
 So the array-part change is not only the 11.7x speed row measured earlier; it is also a ~2.5x
 memory reduction for sequences, and it is the difference between a 96 MiB ceiling and a
 gigabyte one on this host.
+
+## The array part: 8x on dense tables, and the three semantics it had to keep
+
+The table had no array part. Dense integer keys lived in the open-addressed hash like any
+other key, and a pointer mirror (`aidx`) sat beside it so `a[i]` could skip the probe. The
+mirror made reads O(1) and looked like enough. It was not, and the shape of the mistake is
+worth writing down, because it is invisible at bench sizes.
+
+**Per-operation cost grew with table size.** `for i=1,n do t[i]=i end` then a read pass,
+self-timed in one process:
+
+| n | before | PUC 5.4.8 | after |
+|---|---|---|---|
+| 50,000 | 70 ns/op | 8.5 ns | 30 ns |
+| 200,000 | 90 ns | 8.6 ns | 25 ns |
+| 800,000 | 187 ns | 8.8 ns | 25 ns |
+| 2,000,000 | 211 ns | 9.2 ns | 27 ns |
+
+An O(1) hash lookup that gets slower as n grows is not an algorithmic cost, it is a memory
+one. Isolating it: build the table, then **overwrite** existing keys only (no growth, no
+rehash) and measure the steady state -- set 143 ns/op and get 167 ns/op at n=2,000,000,
+against PUC's 4-5 ns. Nothing in the set path is O(n); the cost is that each operation
+touches a random 32-byte slot of a 64 MB array, and the hardware prefetcher cannot help.
+
+So the fix is not a better probe, it is a different layout: **keys 1..alen live in a
+contiguous block of 16-byte values and never in the hash at all.** Sequential accesses
+prefetch; an element costs 16 bytes instead of a 32-byte hash entry (plus the 8-byte
+mirror). Appends are the only thing that extends `alen`; a sparse integer key stays in the
+hash, exactly as PUC does it. Capacity (`acap`) doubles from 8 and is invisible.
+
+Three things broke on the way, each a semantics rule rather than a coding slip:
+
+- **`tgrow` used to drop the mirror** (`t->aidx = NULL; t->acap = 0`) because the mirror
+  held *pointers* into `t->e` and a rehash moves entries. With values in that block the
+  line is a silent amputation: `{'a','b','c', spacing=6}` filled the array part first, the
+  string key then grew the hash, and the table came back with `#t == 0` and all three
+  elements gone.
+- **The visible extent is not the capacity.** `next` on an integer key inside the array
+  part continues without checking that the key exists (PUC does the same), so a block of 8
+  holding 2 elements would accept `next(t, 3)` where PUC raises `invalid key to 'next'` --
+  `nextvar.lua` asserts precisely that. `alen` (high-water mark of appends) is the visible
+  boundary; `acap` is only storage.
+- **The collector has to trace the block.** Array values are ordinary strong references,
+  and a `__mode='v'` table must clear dead ones: without both, `wb_lv_script_test`'s weak
+  probes kept a collected value alive (and reported a footprint that ignored the array).
+
+An append also evicts a pre-existing hash entry for the same key (`t[5]=x` before the
+sequence reached 5), or the key would exist under two identities.
+
+Measured after: **27.5 ns/op flat from 50k to 2M**, worst case 3x PUC instead of 25x, and
+the per-element footprint halves -- which is what the `heavy.lua` ceiling in the previous
+section is made of.
+
+`heavy.lua` standalone after the change: **268,435,456 elements in 24 s** (was 100,663,296 in
+34 s), and the number is now meaningless as a memory measurement in a different way: it is
+`agrow`'s own ceiling (`nc > (1 << 28)` refuses, 4 GiB of values), not the allocator running
+out. A growth policy that can ask for 4 GiB from a runaway append is a hazard, so the guard
+stays; what changed is that a sequence is no longer half hash overhead.
+
+Gates: `LV TESTS 58/0`, `LV-SCRIPT 74/0`, stress `11 programs, 0 failing`, official suite
+`28/28` (nextvar.lua included, which is the one that catches the `alen` rule).

@@ -3455,6 +3455,17 @@ void wb_lv_gc_collect(wb_lv *L) {
             int before = g.wn;
             if (t->meta) gcadd(&g, t->meta);
             int weak = gc_weakness(L, t);
+            /* The array part holds values, not hash entries: without tracing it a sequence
+             * element is unreachable to the collector, which cleared live weak values in it
+             * (wb_lv_script_test's weak probes) and reported a footprint that ignored the
+             * whole array. Strings are never weak-collectable, so they are pinned here. */
+            for (size_t j = 0; j < t->alen; j++) {
+                wb_lv_value av = t->aidx[j];
+                if (av.t == WB_LV_NIL) continue;
+                if ((weak & GC_WEAK_V) && av.t != WB_LV_STR) continue;
+                if (av.t == WB_LV_STR && av.as.s) strset_add(&g, (char *)av.as.s);
+                gcmark(&g, av);
+            }
             if (t->e) for (size_t j = 0; j < t->cap; j++) {
                 wb_lv_kv *kv = &t->e[j];
                 if (!kv->used || kv->tomb) continue;
@@ -3504,7 +3515,7 @@ void wb_lv_gc_collect(wb_lv *L) {
              * slack made a one-entry table weigh 3.5 KB -- gc.lua:477's `count <= m+1`
              * saw a 4 KB residue from the weak table the block creates and the
              * reference (whose figure is allocator usage) saw 0.6 KB. */
-            live += sizeof(wb_lv_table) + t->count * sizeof(wb_lv_kv);
+            live += sizeof(wb_lv_table) + t->count * sizeof(wb_lv_kv) + t->acap * sizeof(wb_lv_value);
         }
         L->gc_live_bytes = live;
         L->gc_arena_at_collect = L->arena_bytes;
@@ -3563,7 +3574,15 @@ void wb_lv_gc_collect(wb_lv *L) {
     for (int i = 0; i < g.wn; i++) {
         wb_lv_table *t = g.wk[i];
         int weak = gc_weakness(L, t);
-        if (!weak || !t->e) continue;
+        if (!weak) continue;
+        /* Weak VALUES in the array part: an integer key is never collectable, so only the
+         * value can die, and leaving it in place made a __mode='v' table keep reporting a
+         * garbage element until something else touched the hash. */
+        if (weak & GC_WEAK_V) for (size_t j = 0; j < t->alen; j++) {
+            if (t->aidx[j].t == WB_LV_NIL) continue;
+            if (gc_dead_this_cycle(L, t->aidx[j])) { t->aidx[j] = wb_lv_nil(); t->seq_dirty = 1; }
+        }
+        if (!t->e) continue;
         for (size_t j = 0; j < t->cap; j++) {
             wb_lv_kv *kv = &t->e[j];
             if (!kv->used || kv->tomb) continue;

@@ -351,7 +351,11 @@ static int tgrow(wb_lv *L, wb_lv_table *t) {
             ne[j] = t->e[i];
         }
     t->e = ne; t->cap = nc;
-    t->aidx = NULL; t->acap = 0;      /* the entries moved: every pointer is stale */
+    /* The array part is NOT touched here. It used to be dropped because it held POINTERS
+     * into t->e and a rehash moves the entries; now it holds values, and clearing it here
+     * silently deleted every element of the sequence: `{'a','b','c', spacing=6}` gave
+     * #t = 0 with all three values gone, because the string key grew the hash after the
+     * array part had been filled. */
     return 1;
 }
 
@@ -373,56 +377,46 @@ static wb_lv_kv *tfind(wb_lv_table *t, wb_lv_value k) {
     return NULL;
 }
 
-/* How far the mirror may grow: past this a table is sparse, and 8 bytes per index
- * would cost more than the hash it is saving. */
-#define WB_LV_AIDX_MAX ((size_t)1 << 20)
+/* ------------------------------------------------------------ the array part
+ * Keys 1..alen live in t->aidx as contiguous VALUES and never in the hash (see the field
+ * comment in wb_lv_internal.h for the measurement that forced this shape). */
 
-/* The live entry for integer key i, via the mirror. NULL means "not mirrored",
- * which is NOT the same as "absent" -- the caller must fall through to the hash. */
-static wb_lv_kv *ifind(wb_lv_table *t, int64_t i) {
-    if (!t->aidx || i < 1 || (size_t)i > t->acap) return NULL;
-    wb_lv_kv *f = t->aidx[i - 1];
-    if (!f) return NULL;
-    /* a tombstone keeps its slot but is not a value; a rehash would have dropped
-     * the mirror, so a stale pointer cannot survive here */
-    if (f->tomb || f->v.t == WB_LV_NIL) return NULL;
-    return f;
-}
-
-/* "Not mirrored" vs "absent" for a key inside the mirrored range. */
-static int imirrored(wb_lv_table *t, int64_t i) {
-    return t->aidx && i >= 1 && (size_t)i <= t->acap;
-}
-
-/* Publish `f` as the entry for integer key i, growing the mirror by doubling. On the
- * first build it scans the existing entries so keys inserted before the mirror are
- * covered too. */
-static void aidx_put(wb_lv *L, wb_lv_table *t, int64_t i, wb_lv_kv *f) {
-    if (i < 1 || (size_t)i > WB_LV_AIDX_MAX) return;
-    if ((size_t)i > t->acap) {
-        size_t nc = t->acap ? t->acap : 64;
-        while (nc < (size_t)i) nc *= 2;
-        if (nc > WB_LV_AIDX_MAX) nc = WB_LV_AIDX_MAX;
-        wb_lv_kv **na = (wb_lv_kv **)wb_lv_arena_alloc(L, nc * sizeof(*na));
-        if (!na) return;
-        if (t->aidx) memcpy(na, t->aidx, t->acap * sizeof(*na));
-        else if (t->e) {
-            /* first build: pick up whatever integer keys the hash already holds */
-            for (size_t j = 0; j < t->cap; j++) {
-                wb_lv_kv *e = &t->e[j];
-                if (!e->used || e->tomb || e->k.t != WB_LV_INT || e->v.t == WB_LV_NIL) continue;
-                if (e->k.as.i >= 1 && (size_t)e->k.as.i <= nc) na[e->k.as.i - 1] = e;
-            }
+/* An integral key, int or integral float: Lua makes t[1] and t[1.0] the same key, and the
+ * array part must not disagree with the hash about that. */
+static int intkey(wb_lv_value k, int64_t *out) {
+    if (k.t == WB_LV_INT) { *out = k.as.i; return 1; }
+    if (k.t == WB_LV_NUM) {
+        double d = k.as.n;
+        if (d >= -9223372036854775808.0 && d < 9223372036854775808.0 && d == (double)(int64_t)d) {
+            *out = (int64_t)d;
+            return 1;
         }
-        t->aidx = na; t->acap = nc;
     }
-    if ((size_t)i <= t->acap) t->aidx[i - 1] = f;
+    return 0;
 }
 
-/* Public wrappers so the VM can take the mirror path without a call into this file's
+int wb_lv_table_aget(wb_lv_table *t, int64_t i, wb_lv_value *out) {
+    if (!t || i < 1 || (size_t)i > t->alen) return 0;
+    if (out) *out = t->aidx[i - 1];
+    return 1;
+}
+
+/* Grow the block that backs the array part to hold at least `need` values. Capacity only:
+ * alen (the visible extent) is moved by an append and by nothing else. */
+static int agrow(wb_lv *L, wb_lv_table *t, size_t need) {
+    size_t nc = t->acap ? t->acap : 8;
+    while (nc < need) nc *= 2;
+    if (nc > ((size_t)1 << 28)) return 0;          /* 268M elements: past this, stay sparse */
+    wb_lv_value *na = (wb_lv_value *)wb_lv_arena_alloc(L, nc * sizeof(*na));
+    if (!na) return 0;
+    for (size_t i = 0; i < nc; i++) na[i] = wb_lv_nil();
+    if (t->aidx) memcpy(na, t->aidx, t->acap * sizeof(*na));
+    t->aidx = na; t->acap = nc;
+    return 1;
+}
+
+/* Public accessor so the VM can take the array-part path without a call into this file's
  * internals on every `a[i]`. */
-wb_lv_kv *wb_lv_table_ifind(wb_lv_table *t, int64_t i) { return ifind(t, i); }
-int wb_lv_table_imirrored(wb_lv_table *t, int64_t i) { return imirrored(t, i); }
 
 wb_lv_table *wb_lv_table_new(wb_lv *L, int narr, int nrec) {
     (void)narr; (void)nrec;
@@ -433,15 +427,42 @@ void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
     if (L->prof_on) L->prof.ts++;
     t->ver++;                        /* any write invalidates inline caches */ if (k.t == WB_LV_NIL) { wb_lv_error(L, "table index is nil (line %d)", L->curline); return; }
     if (k.t == WB_LV_NUM && isnan(k.as.n)) { wb_lv_error(L, "table index is NaN (line %d)", L->curline); return; }
+    /* The array part, first: a dense integer key is a value write, not a hash operation. */
+    {
+        int64_t ki = 0;
+        if (intkey(k, &ki) && ki >= 1) {
+            if ((size_t)ki <= t->alen) {           /* inside the array part: a plain write */
+                t->aidx[ki - 1] = v;
+                t->seq_dirty = 1;
+                return;
+            }
+            if ((size_t)ki == t->alen + 1 && v.t != WB_LV_NIL) {   /* the append case */
+                if ((size_t)ki > t->acap && !agrow(L, t, (size_t)ki)) {
+                    wb_lv_error(L, "not enough memory");
+                    return;
+                }
+                t->alen = (size_t)ki;
+                t->aidx[ki - 1] = v;
+                /* the key may already sit in the hash from an earlier sparse write; the
+                 * array owns it now, so the hash entry has to go or the value would be
+                 * found twice under two identities */
+                wb_lv_kv *f = t->count ? tfind(t, k) : NULL;   /* a pure sequence has no hash */
+                if (f) {
+                    f->v = wb_lv_nil(); f->tomb = 1; f->dead = 1;
+                    if (t->count > 0) t->count--;
+                }
+                t->seq_dirty = 1;
+                return;
+            }
+        }
+    }
     /* 3/4 load, not 1/2: a table of n dense integer keys allocated 4x the slots it needed */
     if (t->count * 4 >= t->cap * 3 && !tgrow(L, t)) {
         wb_lv_error(L, "not enough memory");
         return;
     }
-    wb_lv_kv *f = (k.t == WB_LV_INT) ? ifind(t, k.as.i) : NULL;
-    if (!f) f = tfind(t, k);
+    wb_lv_kv *f = tfind(t, k);
     if (f) {
-        if (k.t == WB_LV_INT) aidx_put(L, t, k.as.i, f);   /* keeps a delete visible too */
         if (v.t == WB_LV_NIL) {                /* assigning nil deletes the key */
             /* A key deleted TWICE decremented count twice: tfind matches an
              * already-dead tombstone (that is what makes next(t, k) work), so
@@ -480,16 +501,14 @@ void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
     }
     t->e[j].k = k; t->e[j].v = v; t->e[j].used = 1; t->e[j].tomb = 0; t->e[j].dead = 0; t->count++;
     t->seq_dirty = 1;
-    if (k.t == WB_LV_INT) aidx_put(L, t, k.as.i, &t->e[j]);
 }
 
 wb_lv_value wb_lv_table_get(wb_lv *L, const wb_lv_table *tt, wb_lv_value k) {
     if (L->prof_on) L->prof.tg++;
     wb_lv_table *t = (wb_lv_table *)tt;
-    if (k.t == WB_LV_INT) {
-        wb_lv_kv *m = ifind(t, k.as.i);
-        if (m) return m->v;
-        if (imirrored(t, k.as.i)) return wb_lv_nil();   /* mirrored range, absent */
+    {
+        int64_t ki = 0;
+        if (intkey(k, &ki) && ki >= 1 && (size_t)ki <= t->alen) return t->aidx[ki - 1];
     }
     wb_lv_kv *f = tfind(t, k);
     return f ? f->v : wb_lv_nil();
@@ -499,6 +518,7 @@ wb_lv_value wb_lv_table_get(wb_lv *L, const wb_lv_table *tt, wb_lv_value k) {
  * t[n+1] == nil; for a sequence that is the length. */
 /* present(k): is integer key 1..k present? (not a tombstone, value non-nil) */
 static int ipres(const wb_lv_table *t, int64_t n) {
+    if (n >= 1 && (size_t)n <= t->alen) return t->aidx[n - 1].t != WB_LV_NIL;
     wb_lv_value k; k.t = WB_LV_INT; k.as.i = n;
     wb_lv_kv *f = tfind((wb_lv_table *)t, k);
     /* A DELETED key keeps its identity so next(t, k) can find the position; it
@@ -532,15 +552,32 @@ size_t wb_lv_table_len(const wb_lv_table *tt) {
     return (size_t)i;
 }
 
-/* `next` support: iterate the backing array. */
+/* `next` support. The array part is iterated first, 1..alen, then the hash -- the order
+ * PUC uses, and the only order that makes `next(t, k)` resumable when k is an array key:
+ * a key in the array part has no hash slot to find, so position is carried by the index. */
 int wb_lv_table_next(wb_lv_table *t, wb_lv_value *k, wb_lv_value *v) {
-    if (!t || !t->cap) return 0;
-    static size_t slot;   /* single-step iterator; fine for non-reentrant use */
+    static size_t slot;                 /* hash cursor; single-step, non-reentrant use */
+    int64_t from = 1;
+    if (!t) return 0;
     if (k && k->t != WB_LV_NIL) {
-        wb_lv_kv *f = tfind(t, *k);
-        if (!f) return -1;             /* the key is not in this table at all */
-        slot = (size_t)(f - t->e) + 1;
+        int64_t ki = 0;
+        if (intkey(*k, &ki) && ki >= 1 && (size_t)ki <= t->alen) {
+            from = ki + 1;              /* still inside the array part */
+        } else {
+            wb_lv_kv *f = t ? tfind(t, *k) : NULL;
+            if (!f) return -1;          /* the key is not in this table at all */
+            slot = (size_t)(f - t->e) + 1;
+            goto hash_scan;
+        }
     } else slot = 0;
+    for (int64_t i = from; i <= (int64_t)t->alen; i++) {
+        if (t->aidx[i - 1].t == WB_LV_NIL) continue;
+        if (k) { k->t = WB_LV_INT; k->as.i = i; }
+        if (v) *v = t->aidx[i - 1];
+        return 1;
+    }
+    slot = 0;
+hash_scan:
     for (size_t i = slot; i < t->cap; i++) {
         if (t->e[i].used && !t->e[i].tomb) { if (k) *k = t->e[i].k; if (v) *v = t->e[i].v; return 1; }
     }
