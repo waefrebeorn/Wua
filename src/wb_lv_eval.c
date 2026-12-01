@@ -1131,6 +1131,25 @@ static void fire_line_hook(wb_lv *L, int line) {
  * with "l" must fire from VM code too (it never did -- WUA_VM=1 + a line hook printed
  * nothing at all). Defined here because the hook machinery lives in this file. */
 void wb_lv_fire_line_hook(wb_lv *L, int line) { fire_line_hook(L, line); }
+
+/* The VM's FAST PATH calls wb_lv_bc_run directly, so a Lua->Lua call never reached
+ * wb_lv_call_value and never fired a "call"/"return" hook: with `debug.sethook(f,"c")`
+ * arm'd, the reference counts 3 call events for outer()/inner() and we counted 1 (only
+ * the C call). db.lua:398 keeps a set of the functions it saw called. `hooking_fn` is
+ * what getinfo(2,"f") answers with while the hook runs. */
+void wb_lv_fire_call_hook(wb_lv *L, int bit, wb_lv_value fnv) {
+    int set_callee;
+    /* Calling the hook is itself a call, and it overwrites the pending name/kind that
+     * the ENCLOSING call site had just recorded -- which is what names the frame that is
+     * about to be pushed (getinfo(1) then said "g" for a frame that is "f"). Save and
+     * restore them around the hook. */
+    const char *save_nm = L->pending_name, *save_what = L->pending_what;
+    set_callee = !L->in_hook;
+    if (set_callee) { L->hooking_fn = fnv; L->hooking_call = 1; }
+    fire_hook(L, bit, NULL);
+    if (set_callee) L->hooking_call = 0;
+    L->pending_name = save_nm; L->pending_what = save_what;
+}
 int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_lv_value **out) {
     *out = NULL;
     /* A native closure is a C function with a GC identity: unwrap it here so the

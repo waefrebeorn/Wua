@@ -8224,3 +8224,29 @@ Measured against the reference, all three executors identical:
 db.lua: :360 -> :398. Suite 25/25 both executors; benchmarks unchanged (binarytrees 0.33 vs PUC 0.29,
 fannkuchredux 0.59).
 
+## 411: the VM fires call/return hooks (db.lua :398 -> :429)
+
+`debug.sethook(f, "c")` produced ONE call event where the reference produces three: the VM's fast path calls
+`wb_lv_bc_run` directly, so a Lua->Lua call never reached `wb_lv_call_value`, which is the only place that
+fires them. Probe, `outer()` calling `inner()`:
+
+    PUC: 3 events (outer, inner, one C)
+    was: 1 event  (the C one only)      -> db.lua:398 saw neither f nor g called
+    now: 3 events                        -> identical
+
+`wb_lv_fire_call_hook` (in wb_lv_eval.c, beside the line-hook wrapper) fires bit 1 before and bit 2 after the
+call, and sets `hooking_fn` so `getinfo(2,"f")` names the callee while the hook runs -- the same protocol
+`wb_lv_call_value` already used. All four direct `wb_lv_bc_run` sites in the dispatch are wrapped.
+
+One bug this exposed, and it was mine: calling the hook is itself a call, and it overwrote the pending
+name/kind the enclosing call site had just recorded -- which is what names the frame about to be pushed. db.lua
+regressed from :398 to :360 (getinfo(2).name became 'f' where it must be 'g'). Saving and restoring
+`pending_name`/`pending_what` around the hook fixed it and moved db.lua past that assert to :429.
+
+Still open, found by the probe and NOT caused here: inside `local function g() f() end`, `getinfo(1)` reports
+name "g" where PUC reports "f" (level 1 is named after its CALLER). Levels 2 and up are right, so the frame
+stack itself is fine; it is the name assigned to the innermost frame.
+
+db.lua: :398 -> :429. Suite 25/25 both executors; benchmarks unchanged (binarytrees 0.33 vs PUC 0.25,
+fannkuchredux 0.59).
+

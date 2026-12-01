@@ -2074,7 +2074,10 @@ L_CALL: {
         wb_lv_func *callee = R[a].as.fn;
         wb_lv_func *save = L->cur_fn;
         L->cur_fn = callee;
+        wb_lv_value fnv_ = R[a];   /* the callee, for the call/return hooks */
+        if (L->hook_mask & 1) wb_lv_fire_call_hook(L, 1, fnv_);
         wb_lv_value r = wb_lv_bc_run(L, callee->bc, &R[a + 1], n);
+        if ((L->hook_mask & 2) && !L->has_err) wb_lv_fire_call_hook(L, 2, fnv_);
         L->cur_fn = save;
         if (L->has_err || L->bc_unsupported) goto L_ERR;
         vm_unpack(r, &R[a], nres);
@@ -2278,7 +2281,10 @@ L_CALLALL: {
         wb_lv_func *callee = R[a].as.fn;
         wb_lv_func *save = L->cur_fn;
         L->cur_fn = callee;
+        wb_lv_value fnv_ = R[a];   /* the callee, for the call/return hooks */
+        if (L->hook_mask & 1) wb_lv_fire_call_hook(L, 1, fnv_);
         wb_lv_value r = wb_lv_bc_run(L, callee->bc, &R[a + 1], n);
+        if ((L->hook_mask & 2) && !L->has_err) wb_lv_fire_call_hook(L, 2, fnv_);
         L->cur_fn = save;
         if (L->has_err || L->bc_unsupported) goto L_ERR;
         int got = (r.t == WB_LV_MULTI && r.as.multi) ? (int)r.as.multi->n : 1;
@@ -2352,7 +2358,10 @@ L_CALLVAR: {
         if (R[a].t == WB_LV_FUNCTION && R[a].as.fn->bc) {
             wb_lv_func *callee = R[a].as.fn; wb_lv_func *save = L->cur_fn;
             L->cur_fn = callee;
+            wb_lv_value fnv_ = R[a];   /* the callee, for the call/return hooks */
+            if (L->hook_mask & 1) wb_lv_fire_call_hook(L, 1, fnv_);
             wb_lv_value r = wb_lv_bc_run(L, callee->bc, argv, n2e);
+            if ((L->hook_mask & 2) && !L->has_err) wb_lv_fire_call_hook(L, 2, fnv_);
             L->cur_fn = save;
             L->curline = lastline;
             if (vslot >= 0 && lastline > 0) L->flines[vslot] = (unsigned short)lastline;
@@ -2390,7 +2399,10 @@ L_CALLVAR: {
         wb_lv_func *callee = R[a].as.fn;
         wb_lv_func *save = L->cur_fn;
         L->cur_fn = callee;
+        wb_lv_value fnv_ = R[a];   /* the callee, for the call/return hooks */
+        if (L->hook_mask & 1) wb_lv_fire_call_hook(L, 1, fnv_);
         wb_lv_value r = wb_lv_bc_run(L, callee->bc, argv, n2);
+        if ((L->hook_mask & 2) && !L->has_err) wb_lv_fire_call_hook(L, 2, fnv_);
         L->cur_fn = save;
         if (L->has_err || L->bc_unsupported) goto L_ERR;
         /* A VM callee hands back its results as ONE MULTI value: `local a = f(...)`

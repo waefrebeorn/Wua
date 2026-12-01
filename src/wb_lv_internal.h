@@ -523,6 +523,7 @@ env        *wb_lv_env_for_value(wb_lv *L, wb_lv_value v);
  * PUC numbers stack slots. frameno is an index into L->frames; returns 0 when out
  * of range. Implemented in wb_lv_eval.c, which owns the env internals. */
 void wb_lv_fire_line_hook(wb_lv *L, int line);
+void wb_lv_fire_call_hook(wb_lv *L, int bit, wb_lv_value fnv);
 int wb_lv_debug_local(wb_lv *L, int frameno, int idx, const char **name,
                       wb_lv_value *val, int write, wb_lv_value newval);
 wb_lv_value wb_lv_unary_bnot(wb_lv *L, wb_lv_value v);   /* `~x`, shared by AST and VM */
