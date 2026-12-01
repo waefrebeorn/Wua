@@ -32,8 +32,18 @@ typedef enum {
     WB_LV_FUNCTION, WB_LV_CFUNCTION, WB_LV_MULTI,
 } wb_lv_type;
 
+/* 16 BYTES, and the field ORDER is what makes that possible: putting the 8-byte union
+ * first lets the 4-byte length and the 4-byte tag occupy the bytes a tag-first layout
+ * would have spent on padding. It was 24 bytes (tag, pad, union, size_t len) and every
+ * register write moved 50% more memory than PUC's TValue -- measured as the remaining
+ * per-instruction cost (5.15 ns vs 1.6 ns at IDENTICAL instruction counts,
+ * docs/perf-research.md 417). The length is 32-bit now: a >4 GB Lua string is not a
+ * case this engine supports.
+ *
+ * Dropping the length ENTIRELY would need every string value to carry an interned
+ * header, and that means an lua_State at every construction site (wb_lv_str() has none):
+ * ~350 call sites, not the 73 `.slen` uses. Not worth it; the reorder is free. */
 struct wb_lv_value {
-    wb_lv_type t;
     union {
         int         b;
         int64_t     i;
@@ -44,7 +54,8 @@ struct wb_lv_value {
         struct { wb_lv_cfn f; void *ud; } cf;
         struct wb_lv_multi *multi;
     } as;
-    size_t slen;                     /* byte length when t == WB_LV_STR       */
+    unsigned slen;                   /* byte length when t == WB_LV_STR       */
+    wb_lv_type t;
 };
 
 #define wb_lv_nil()      ((wb_lv_value){.t=WB_LV_NIL})

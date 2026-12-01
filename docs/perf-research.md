@@ -800,3 +800,22 @@ So the gap is not instruction count, not the store width of one opcode, and not 
 is the shape of the datum: 24 bytes moved on every register write versus PUC's 16, plus a dispatch that pays two
 branches (bounds, line-change) and a `bc_slow` load per instruction where PUC pays one `hookmask` test.
 
+## 418: 16-byte values -- the field ORDER was the whole cost (0.206 -> 0.137)
+
+`wb_lv_value` was 24 bytes: {enum t (4); pad (4); union as (8); size_t slen (8)}. Putting the union FIRST and
+the 4-byte length and 4-byte tag after it fits the same fields in 16 bytes -- the padding disappears instead of
+being added:
+
+    struct wb_lv_value { union {...} as; unsigned slen; wb_lv_type t; };
+
+    zz_loop (20M iterations)   0.206 -> 0.137      PUC 0.063      (3.2x -> 2.2x)
+    suite                      25/25 AST and VM
+    db.lua                     :446 unchanged
+
+The length is 32-bit now; a >4 GB string is not a case this engine supports.
+
+Dropping the length ENTIRELY (the plan in item 417) was investigated and is NOT worth it: every string value
+would need an interned header, which means an lua_State at every construction site -- `wb_lv_str(S)` is used
+~350 times with a bare literal and has none. 73 `.slen` uses was the misleading number; the construction sites
+are the real cost.
+
