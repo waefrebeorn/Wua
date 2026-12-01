@@ -9086,3 +9086,24 @@ only red (AST :411, VM :535).
 Two turns were spent re-deriving a level-arithmetic theory for what was an initialisation bug. The check that
 would have found it immediately: print the field's value at hook entry instead of only the derived index.
 
+## 456: getinfo's transfer window -- built, measured, reverted (the values come from the wrong memory)
+
+db.lua:527-545 walks `getinfo(2,"r").ftransfer/ntransfer` with `debug.getlocal(2, i)` for every call and return
+event. Implemented: `hook_args/hook_nargs` (call window), `hook_retbuf/hook_nrets/hook_rft` (return window, results
+starting at nparams+1 as the reference does), a `hooking_call` split in getinfo, and a getlocal branch for both
+windows. Also found and fixed on the way: a Lua callee reached through the general path fired its RETURN event
+twice (ours plus the one now fired inside `bc_run` with the frame still active).
+
+Measured, with the probe matching the reference exactly:
+
+    debug.sethook(hook,"cr"); foo(10,20,30)
+    PUC  call ft=1 nt=3 [10,20,30]   return ft=4 nt=3 [10,20,30]
+    ours call ft=1 nt=3 [10,20,30]   return ft=4 nt=3 [10,20,30]
+
+but inside db.lua the collected values are TABLES where numbers are expected, i.e. the window pointer is reading
+memory that belongs to something else by the time the hook runs. So the window has to be filled by COPYING the
+values at fire time (like `hook_retbuf` already does) instead of pointing at the caller's register file, which the
+hook's own C call frame can displace.
+
+Reverted to HEAD: 140/146, db.lua the only real red. The next attempt starts from the copy-at-fire-time design.
+
