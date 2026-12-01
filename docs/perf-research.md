@@ -942,10 +942,23 @@ The register VM (`src/wb_lv_bc.c`) was opt-in behind `WUA_VM=1` while the AST ev
 | 5,000,000-iteration integer loop (`for i=1,5e6 do s=s+i end`) | 10.6 s | **0.060 s** | 0.036 s |
 | 20,000,000-iteration loop + 2,000,000 `#k` ops | > 180 s (timed out at 180) | ~1.1 s | 0.088 s |
 
-So: the VM is 1.6x PUC on a hot integer loop, where the AST path is ~300x PUC. The suite
-was run with the VM before flipping the default, and it agrees with the reference on every
-file (`28/28`, with the delta on `db.lua` described in slerm-lua-gaps.md), as does the
-differential fuzzer and the repo's own 132 tests. `WUA_VM=0` still selects the AST path.
+So: the VM is 1.6x PUC on a hot integer loop, where the AST path is ~300x PUC. Measured
+before flipping the default, at a 60 s per-file budget:
+
+    parity: 27/27 files pass under both
+      (5 excluded: the reference fails them; 1 excluded: the reference timed out)
+    REF-TIMEOUT heavy.lua -- raise WUA_SUITE_TIMEOUT; these are not measured
+
+`heavy.lua` needs a bigger budget on BOTH sides (it passes under both at 290 s), so it is
+reported as unmeasured rather than folded into parity. The delta on `db.lua` is described in
+slerm-lua-gaps.md. The differential fuzzer agrees (100/100), the eleven stress programs
+agree (11/11), and the repo's own 132 tests pass. `WUA_VM=0` still selects the AST path.
+
+The method-call fix that made this possible is worth naming: under the VM,
+`local x, y = s:find(p)` returned `1, nil` because `expr_multi()` had no `N_METHOD` branch
+and fell through to the single-result path. The official suite never caught it -- `print(s:find(p))`
+was right -- but the stress program `09_pathological_pattern.lua` did, because it assigns the
+result instead of printing it.
 
 Two bugs had to be fixed before that flip could be honest, and both were pre-existing:
 
