@@ -8273,3 +8273,27 @@ Probe now identical to the reference on all five calls (type, 2-arg set, index 1
 
 db.lua: :429 -> :446. Suite 25/25 both executors.
 
+## 413: CALLALL passes ONE argument instead of the expanded list (db.lua:446) -- NOT fixed
+
+`{f(table.unpack(a, 1, 30))}` stores 2 values where the reference stores 31. Disassembly of the chunk:
+
+    20 CALL     a=4 b=3 c=0     table.unpack(a,1,30)   (C==0: "all results")
+    21 CALLALL  a=3 b=1         f(...)                 (B=1: the FIXED argument count)
+
+CALLALL runs with `cn = n = 1`, so f receives ONE argument; f returns (3, that one) = 2 values. The expanded
+results are supposed to be counted by `last_n`, which the preceding CALL sets -- except `L_CALL` never sets it.
+
+Two things were tried and both were REVERTED:
+
+* CALLALL using `last_n` / a MULTI at R[a+1]. Correct for this case but does nothing while `last_n` is 0.
+* `L_CALL` recording `last_n`/`last_multi` when C==0. That is the missing half, but C==0 is OVERLOADED in this
+  compiler: it means "all results" for an expanding consumer AND is what a statement call emits. Wrapping every
+  C==0 result in a MULTI broke `not debug.gethook()` (db.lua:16, a MULTI is always truthy) and, with a
+  next-instruction look-ahead added, `load(s,x)()` (db.lua:63, "attempt to call a multi value").
+
+So the real fix is in the COMPILER: emit C=1 wherever a call's result is used as a single value and keep C=0
+only for the expansion contexts it already recognises. Then `L_CALL` can record `last_n` unconditionally for
+C==0 and CALLALL can use it.
+
+Tree is back at 582e0c0: suite 25/25 both executors, db.lua at :446.
+
