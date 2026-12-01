@@ -700,3 +700,34 @@ spectralnorm moved 2.4x and binarytrees 1.7x between runs, so a single reading p
 Take the MINIMUM of at least five runs interleaved with the reference, report both, and never compare a number
 from one session against a number from another.
 
+## The array-access gap, measured in isolation
+
+`zz_arr.lua` (in the bench scratch dir): fill 1000 integers, then 2M reads `s = s + a[i]`, then 200k writes
+`b[i] = i*2`. Best of three:
+
+    PUC 0.02 s      ours (VM) 0.09 s        4.5x
+
+So the fannkuchredux/nbody gap is not arithmetic and not calls: it is INTEGER-KEYED TABLE ACCESS. Our table is a
+single open-addressed hash (`wb_lv_table.e`, cap entries of {k, v, used, tomb, dead}) with no array part, so
+`a[i]` costs valhash + probe + keyeq where PUC's costs two loads.
+
+### Design for the fix (not started)
+
+Keep the hash as the single source of truth -- `next`, the GC, `#t` and deletion all already depend on it -- and
+add an INDEXED MIRROR beside it:
+
+    struct wb_lv_table { ...; wb_lv_kv **aidx; size_t acap; unsigned agen; ... }
+
+* `aidx[i-1]` points at the entry holding integer key i, for 1 <= i <= acap.
+* A read of an integer key first tries `aidx[i-1]`, confirms the entry is live and still has that key, and
+  returns its value. One bounds check, one pointer load, one compare -- no hashing.
+* A write updates the hash entry as today and refreshes the pointer.
+* A REHASH moves entries, so every pointer goes stale: bump `agen` and rebuild lazily (the mirror only has to be
+  correct when the generation matches).
+* Pointer mirror, not a value copy: 8 bytes per element instead of 32, and no second copy to keep in sync with
+  the GC's marking.
+
+Validation plan: the micro-benchmark above must drop to PUC's ~0.02, `files.lua:567` (the table-layout canary)
+stays green, and the suite stays 25/25 -- and the mirror must be built ONLY for dense integer tables, so a
+sparse or mixed table pays nothing.
+
