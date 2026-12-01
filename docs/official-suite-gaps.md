@@ -7944,3 +7944,22 @@ gets PAST :91 and its next failure is a different, deeper one:
 
 Suite 25/25 both executors; benchmarks unchanged (binarytrees 0.33 vs PUC 0.30, fannkuchredux 0.58).
 
+## db.lua's line-trace test: reproduces clean in isolation, fails inside db.lua
+
+The next failure after :91 is db.lua's `test` -- it arms a line hook, runs `load(s)()`, and compares the event
+sequence against an expected list. The first failing case is
+
+    test([[\nlocal function foo()\nend\nfoo()\nA = 1\nA = 2\nA = 3\n]], {2, 3, 2, 4, 5, 6})
+
+The SAME chroma-length and shape reproduced standalone is identical on both executors:
+
+    local function test (s, l) ... debug.sethook(f,"l"); load(s)(); debug.sethook() ... end
+    t1 {2,3,2,4,5,6}   t2 {1,3,4,3,4}   t3 {1,2,1,2,1,2,1,3}      PUC == VM == AST
+
+so the sequence OUR hook produces for those chunks is right, and something about db.lua's own state at that
+point changes it (globals created by earlier tests, `collectgarbage()` inside test, or the hook being armed
+inside a compiled function whose last line we report differently).
+
+Next instrument: a line-event log (WUA_HOOKDBG logs call/return only) that prints (event, line, nframes) from
+`fire_line_hook`, then run db.lua and diff the first twenty events against the expected list.
+
