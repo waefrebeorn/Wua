@@ -687,3 +687,16 @@ Rebuilt from HEAD and timed properly:
 So the standing performance gaps are exactly fannkuchredux and nbody, not a cliff. Compare build TIMES, or keep the
 path in the name, before drawing a conclusion from a timing.
 
+### ...and the timing noise on this host is large
+
+The same four benchmarks, same binary, five minutes later:
+
+    binarytrees  PUC 0.31 / VM 0.36
+    fannkuch 9   PUC 0.10 / VM 0.61
+    nbody 10000  PUC 0.02 / VM 0.12
+    spectralnorm PUC 0.11 / VM 0.67        (was 0.28)
+
+spectralnorm moved 2.4x and binarytrees 1.7x between runs, so a single reading proves nothing at this scale.
+Take the MINIMUM of at least five runs interleaved with the reference, report both, and never compare a number
+from one session against a number from another.
+
