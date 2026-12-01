@@ -8733,3 +8733,24 @@ So the ordering is decided during parsing, not during bytecode emission, and the
 assignment node: resolve the target list before the value expressions, exactly as PUC's `assignment`/`restassign`
 parse the target list first. A compiler-side pre-pass cannot express this without renumbering.
 
+## 438: the parser already HAS the ordered upvalue list -- bc.c recomputes it instead
+
+Chased the ordering a third time with a `cellidx < 0` guard in `resolve_upval` (a local whose slot is not assigned
+yet must not be captured): `setupvalue(x,1,"hi")` returns `"a"` -- correct -- but calls.lua:1 still fails with
+`arithmetic on a nil value (global 'a1')`, so the -1-slot theory was wrong too. Reverted.
+
+What the parser actually holds (wb_lv_parse.c):
+
+    e->i = sc_decl(P, e->name);          /* the DECLARATION a name resolves to, at parse time */
+    P->ups[myfn].decl[u]                 /* per-function upvalue list, in first-use order */
+    P->nups / struct uplist { decl[], n }
+
+Two independent upvalue registries exist: the parser's (correct order, right declaration ids) and bc.c's
+`ups[]/upn[]` pair list, rebuilt at compile time by `resolve_upval` in COMPILE order -- which is why the RHS
+numbering wins. Nothing in bc.c consults the parser's list, even though it is the exact thing needed.
+
+So the fix is not another pre-pass. Either (a) bc.c consumes `P->ups[fn]` and emits indices from it, or (b) a
+post-pass at function end builds the permutation (bc's order -> parser's order) and rewrites every GETUPVAL /
+SETUPVAL bx operand plus `upn[]`. (b) is contained: ~30 lines, one pass over the proto's code, no effect on name
+resolution or scope analysis. Shadowing is safe because both sides key on the declaration, not the string.
+
