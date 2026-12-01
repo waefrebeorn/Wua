@@ -2065,6 +2065,18 @@ L_CLOSURE: {
     fn->upname = NULL; fn->nup = 0; fn->updecl = NULL;
     fn->chunkroot = L->pool;
     fn->nparams = kid->nparams;
+    /* PARAMETER NAMES. The register VM binds by position, but a VM closure can still be
+     * reached by the AST path (call_lua_results_impl binds fn->params[i] for
+     * i < nparams), and a NULL array there is a 0xC0000005 -- calls.lua's `fat`, which
+     * recurses through chunks created by load(). */
+    fn->params = NULL;
+    if (kid->nparams > 0 && kid->rname) {
+        const char **ps = (const char **)wb_lv_arena_alloc(L, (size_t)kid->nparams * sizeof(char *));
+        if (ps) {
+            for (int i = 0; i < kid->nparams; i++) ps[i] = kid->rname[i] ? kid->rname[i] : "?";
+            fn->params = ps;
+        }
+    }
     fn->defining = NULL;
     fn->varargs = NULL; fn->nvarargs = 0;
     fn->nupvals = 0; fn->upvals = NULL;

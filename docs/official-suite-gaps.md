@@ -7692,3 +7692,25 @@ the nested `load` calls runs correctly, so the trigger is context-dependent: som
 carries the fix (globals resolved through the normal name path, locals unchanged) and now also passes
 bitwise.lua; it stays unapplied until this is understood.
 
+## 392: a VM closure carries parameter NAMES (the AST path binds them)
+
+gdb put calls.lua's 0xC0000005 exactly:
+
+    #0 call_lua_results_impl (fn=0x1d0448, nargs=1) at wb_lv_eval.c:1953
+       1953  env_ord_add (L, e, fn->params[i]);
+    #3 wb_lv_call_value -> #4 bc_run_body -> #6 call_lua_results_inner (nargs=1)
+    #9 wb_lv_eval_multi ...
+
+`L_CLOSURE` set `fn->nparams` but never `fn->params`, and the AST's binding loop walks
+`fn->params[i]` for `i < nparams`. So the moment a VM closure is entered through the evaluator -- which happens
+when a chunk the VM bailed on is re-run on the AST -- it dereferences NULL. `L_CLOSURE` now fills `params`
+from the proto's `rname[0..nparams-1]`.
+
+Measured: the segfault becomes a clean `calls.lua:80: attempt to perform arithmetic on a nil value`, i.e. the
+closure is now entered with its parameters bound... except that this particular call arrives with
+`nargs == 0` (gdb: `call_lua_results_inner (fn=0x52729a8, nargs=0)`), so `x` is nil and `x-1` fails. The
+remaining defect is the AST fallback passing the wrong argument count, not the parameter names.
+
+Suite 25/25 both executors with this fix alone; the funcstat patch on top gives 24/25 (calls.lua now fails
+loudly instead of crashing, bitwise.lua passes).
+
