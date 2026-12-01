@@ -8913,3 +8913,16 @@ closure construction is the last piece of this file.
 
 Matrix 33/36: calls/vm green, calls/ast :404, db/ast :411, db/vm :474.
 
+## 446: the top-level proto had no upname/updesc -- AST dumps answered empty upvalue names
+
+Only the KID path in the compiler filled `upname`/`updesc`; the entry proto set `p->nup = s.nups` and nothing else.
+For a body compiled on its own (the dump path) that meant `nup > 0` with `upname == NULL`, so the reloaded closure
+reported an EMPTY upvalue name and `setupvalue` returned nil:
+
+    local f = function (x) if x == "set" then a = 10+b; b = b+1 else return a end end
+    debug.getupvalue(load(string.dump(f)), 1)     PUC -> a     AST -> (empty) before, a now
+
+The entry proto now fills both from `s.upn` / `s.ups`, exactly as the kid path does.
+
+calls.lua: VM green, AST :1 (the 200-upvalue block, reached instead of :404). Matrix 25/28 with db/ast :411 and
+db/vm :474.

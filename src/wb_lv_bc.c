@@ -1615,6 +1615,17 @@ int wb_lv_bc_compile_up(wb_lv *L, ex *body, const char **params, int nparams,
     p->maxregs = s.maxreg + 8;
     p->ncells = s.ncells;
     p->nup = s.nups;
+    /* The TOP-level proto needs its upvalue names and capture plan too. Only the KID
+     * path filled these, so a body compiled on its own (the dump path, item 443) had
+     * nup > 0 with upname == NULL: `debug.getupvalue` on the reloaded closure answered
+     * an EMPTY name and `setupvalue` returned nil (calls.lua:404 on the AST executor). */
+    if (s.nups > 0) {
+        p->upname = (const char **)wb_lv_arena_alloc(L, (size_t)s.nups * sizeof(char *));
+        if (p->upname) for (int u = 0; u < s.nups; u++) p->upname[u] = s.upn[u];
+        p->updesc = (int *)wb_lv_arena_alloc(L, (size_t)s.nups * 2 * sizeof(int));
+        if (p->updesc) memcpy(p->updesc, s.ups, (size_t)s.nups * 2 * sizeof(int));
+        else p->nup = 0;
+    }
     if (!s.ok) { wb_lv_bc_free(L, p); return 0; }
     if (wb_lv_env_cached("WUA_BCDUMP")) bc_dump(p, 0);
     *out = p;
