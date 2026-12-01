@@ -7983,3 +7983,29 @@ on all three executors), so whatever adds the stray leading `2` before the `1` i
 `WUA_LINEDBG` on db.lua truncated to just the `test` definition plus the fifth call, and compare with the
 standalone run of the same chunk -- the difference will be in how the chunk's FIRST instruction is attributed.
 
+## 401: a `break` does not fire the if's `end` line; activelines come from the proto
+
+Two fixes, each measured against the reference, each moving db.lua a long way:
+
+**A `break`/goto leaves no `end` event.** The AST fires the closing `end` line of an `if` after a branch runs
+(normal fall-through, which PUC does have an instruction for). When the branch `break`s out, PUC jumps straight
+past and has NO instruction there, so no event. Our three `if`-branch fires now require `!L->has_goto`:
+
+    while math.sin(1) do
+      if math.sin(1)
+      then break
+      end
+    end
+    a=1
+    PUC/ours: 1,2,3,6      was: 1,2,3,4,6 (the if's `end` on line 4)
+
+**activelines come from the bytecode's line table.** `getinfo(f,"L").activelines` reported the
+defline..endline RANGE, which db.lua:222 rejects outright (`next(activelines) == nil` after removing the
+expected lines). A compiled proto has a real per-instruction line table, so the table is built from
+`bp->code[i].line` plus the function's `endline` (PUC's final RETURN sits on the `end`):
+
+    db.lua: :222 (checkactivelines) -> :286
+
+Suite 25/25 on both executors; benchmarks unchanged (binarytrees 0.38 vs PUC 0.25, fannkuchredux 0.58,
+nbody 0.12).
+

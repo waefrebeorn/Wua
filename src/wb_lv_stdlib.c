@@ -2400,7 +2400,21 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
          * PUC's own tests only probe the boundaries (db.lua:45-48). */
         wb_lv_table *al = wb_lv_table_new(L, 0, 8);
         wb_lv_value av; av.t = WB_LV_TABLE; av.as.tab = al;
-        if (fn && fn->activelines && fn->nactivelines > 0) {
+        if (fn && fn->bc) {
+            /* A COMPILED function has a real line table: one entry per instruction. That
+             * is what PUC reports, and db.lua:222 requires it exactly (`next(activelines)
+             * == nil` after removing the expected lines), which the defline..endline
+             * range could never satisfy. The closing `end` carries the function's final
+             * RETURN in PUC, so it is added explicitly when the proto's last instruction
+             * sits on the previous statement. */
+            bc_proto *bp = fn->bc;
+            for (int i = 0; i < bp->ncode; i++) {
+                int ln = bp->code[i].line;
+                if (ln > 0) wb_lv_table_set(L, al, wb_lv_integer(ln), wb_lv_bool(1));
+            }
+            if (fn->endline > 0)
+                wb_lv_table_set(L, al, wb_lv_integer(fn->endline), wb_lv_bool(1));
+        } else if (fn && fn->activelines && fn->nactivelines > 0) {
             for (int i = 0; i < fn->nactivelines; i++)
                 wb_lv_table_set(L, al, wb_lv_integer(fn->activelines[i]), wb_lv_bool(1));
         } else {

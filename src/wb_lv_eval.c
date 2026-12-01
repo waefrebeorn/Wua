@@ -2539,7 +2539,10 @@ end" -> 3) */
         if (L->has_err) { L->curline = save; return wb_lv_nil(); }
         if (wb_lv_truthy(c)) {
             wb_lv_value r = exec(L, e->e2, en, was_return);
-            if ((L->hook_mask & 4) && e->endline && !*was_return) fire_line_hook(L, e->endline);
+            /* NOT when a `break`/goto diverted control: PUC jumps straight out and has no
+             * instruction at the closing `end`, so `while ... if ... then break end end`
+             * traces {1,2,3,6} -- we reported the if's `end` line too. */
+            if ((L->hook_mask & 4) && e->endline && !*was_return && !L->has_goto) fire_line_hook(L, e->endline);
             L->curline = save; return r;
         }
         for (int i = 0; i < e->nlist; i++) {
@@ -2547,7 +2550,10 @@ end" -> 3) */
             if (L->has_err) { L->curline = save; return wb_lv_nil(); }
             if (wb_lv_truthy(cc)) {
                 wb_lv_value r = exec(L, e->list[i * 2 + 1], en, was_return);
-                if ((L->hook_mask & 4) && e->endline && !*was_return) fire_line_hook(L, e->endline);
+                /* NOT when a `break`/goto diverted control: PUC jumps straight out and has no
+             * instruction at the closing `end`, so `while ... if ... then break end end`
+             * traces {1,2,3,6} -- we reported the if's `end` line too. */
+            if ((L->hook_mask & 4) && e->endline && !*was_return && !L->has_goto) fire_line_hook(L, e->endline);
                 L->curline = save; return r;
             }
         }
@@ -2555,12 +2561,15 @@ end" -> 3) */
             wb_lv_value r = exec(L, e->e3, en, was_return);
             /* the ELSE branch reports the `end` line too -- the then-branch above always
              * did, and db.lua:145's `if nil then a=1 else a=2 end` expects {2,5,6}. */
-            if ((L->hook_mask & 4) && e->endline && !*was_return) fire_line_hook(L, e->endline);
+            /* NOT when a `break`/goto diverted control: PUC jumps straight out and has no
+             * instruction at the closing `end`, so `while ... if ... then break end end`
+             * traces {1,2,3,6} -- we reported the if's `end` line too. */
+            if ((L->hook_mask & 4) && e->endline && !*was_return && !L->has_goto) fire_line_hook(L, e->endline);
             L->curline = save; return r;
         }
         /* the instruction after an if is at the closing 'end', and PUC's line
          * hook reports it (db.lua's {2,3,4,7}) */
-        if ((L->hook_mask & 4) && e->endline && !*was_return) fire_line_hook(L, e->endline);
+        if ((L->hook_mask & 4) && e->endline && !*was_return && !L->has_goto) fire_line_hook(L, e->endline);
         L->curline = save;
         return wb_lv_nil();
     }
