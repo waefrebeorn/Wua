@@ -1219,7 +1219,11 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
         L->cur_fn = fn.as.fn;
         int n = wb_lv_call_lua_results(L, fn.as.fn, args, nargs);
         L->cur_fn = save_cur;
-        if (!L->has_err) fire_hook(L, 2, L->pending_name ? L->pending_name : fn.as.fn->name);
+        /* A bytecode callee already fired its own RETURN event from inside bc_run, with
+         * the frame still active; firing again here doubled every Lua return event
+         * (probe: foo's return appeared twice, ft=4 nt=3 then ft=4 nt=0). */
+        if (!L->has_err && !(fn.as.fn && fn.as.fn->bc))
+            fire_hook(L, 2, L->pending_name ? L->pending_name : fn.as.fn->name);
         if (L->has_err) { L->sp = base; return 0; }
         if (n <= 0) { L->sp = base; return 0; }
         wb_lv_value *res = WB_LV_ALLOCN(wb_lv_value, n, L);

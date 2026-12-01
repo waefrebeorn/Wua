@@ -9107,3 +9107,14 @@ hook's own C call frame can displace.
 
 Reverted to HEAD: 140/146, db.lua the only real red. The next attempt starts from the copy-at-fire-time design.
 
+## 457: a VM callee's RETURN event fired TWICE
+
+`wc_run` already fires the return hook with the frame still active (item 453), and `wb_lv_call_value` fired it
+again after `wb_lv_call_lua_results` returned. The probe showed it plainly:
+
+    debug.sethook(hook,"cr"); foo(10,20,30)
+    ours: call ft=1 nt=3 ... return ft=4 nt=3 ... return ft=4 nt=0     <- the extra one
+
+The general path now fires only for callees that have no bytecode (the AST-only ones). Matrix 26/28, db.lua the only
+red; locals/calls/closure/coroutine/errors/pm/gc/strings/sort/vararg/code/api/events unchanged.
+
