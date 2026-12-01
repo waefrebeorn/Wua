@@ -2392,7 +2392,8 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
          * nups == 2, and this reported 1 for everything */
         wb_lv_table_set(L, t, wb_lv_str("nups"), wb_lv_integer(fn ? fn->nup : 0));
         wb_lv_table_set(L, t, wb_lv_str("nparams"), wb_lv_integer(fn ? fn->nparams : 0));
-        wb_lv_table_set(L, t, wb_lv_str("isvararg"), wb_lv_bool(1));
+        wb_lv_table_set(L, t, wb_lv_str("isvararg"),
+                        wb_lv_bool(fn ? ((fn->bc ? fn->bc->isvararg : fn->isvararg) ? 1 : 0) : 1));
     }
     if (strchr(what, 'L') && !is_c) {
         /* activelines: we have no per-instruction line table, so every line

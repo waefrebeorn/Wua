@@ -8148,3 +8148,34 @@ fannkuchredux 0.59).
 
 :360 is `string.find(getinfo(2).source, "^@.*db%.lua$")` for the calling function `g`.
 
+## 408: `nups` is the closure's count (PUC ldebug.c), and `_ENV` is why db.lua:360 still fails
+
+Read from the reference sources rather than guessed: PUC's `ldebug.c` computes the 'u' group as
+
+    case 'u': ar->nups = (f == NULL) ? 0 : f->c.nupvalues;
+              if (!LuaClosure(f)) { ar->isvararg = 1; ar->nparams = 0; }
+              else { ar->isvararg = f->l.p->is_vararg; ar->nparams = f->l.p->numparams; }
+
+i.e. the CLOSURE's upvalue count, not the proto's `sizeupvalues` -- and that is true in 5.1, 5.3 and 5.4 alike
+(checked against lua.org/source for all three). Two things followed:
+
+* A compiled closure kept its captures in `upvals`/`updesc` while `fn->nup` stayed 0, so `getinfo(2,"u").nups`
+  was 0 for a function with captures. `L_CLOSURE` now sets `fn->nup = kid->nup` beside `fn->nupvals`, which is
+  safe because the collector deliberately does NOT walk a closure's upvalue array (it reaches boxes through the
+  open scopes) -- verified in `gcmark`.
+* `isvararg` was hardcoded TRUE for Lua closures. It now reports the proto's flag (and stays 1 for a C closure,
+  as PUC does).
+
+Measured, `local function touches_global() return print end`:
+
+    PUC:  nups 1, getupvalue(f,1) -> "_ENV"
+    ours: nups 0, getupvalue(f,1) -> nil
+    pure function (no globals): both 0
+
+so what is still missing at db.lua:360 is **`_ENV` as a first-class upvalue**. We resolve globals directly and
+never materialise it. PUC gives EVERY function that touches a global exactly one upvalue named `_ENV`, which is
+also what makes `local _ENV = ...` rebinding and `getupvalue`'s names work. Making that real is the fix; adding 1
+to the count without exposing the upvalue would pass db.lua:360 and break the getupvalue tests after it.
+
+Suite 25/25 both executors with these two changes.
+

@@ -2189,6 +2189,10 @@ L_CLOSURE: {
     fn->defining = NULL;
     fn->varargs = NULL; fn->nvarargs = 0;
     fn->nupvals = 0; fn->upvals = NULL;
+    /* PUC's `nups` is the CLOSURE's upvalue count: ldebug.c `ar->nups = f->c.nupvalues`
+     * (5.1, 5.3 and 5.4 all), NOT the proto's sizeupvalues. A compiled closure keeps its
+     * captures in upvals[]/updesc, and `fn->nup` stayed 0, so getinfo reported nups 0
+     * for a function with two captures (db.lua:360). Both fields are set below. */
     if (kid->nup > 0) {
         wb_lv_value **uv = (wb_lv_value **)wb_lv_arena_alloc(L, (size_t)kid->nup * sizeof(wb_lv_value *));
         if (!uv) { wb_lv_error(L, "out of memory"); goto L_ERR; }
@@ -2208,6 +2212,7 @@ L_CLOSURE: {
         }
         fn->upvals = uv;
         fn->nupvals = kid->nup;
+        fn->nup = kid->nup;      /* PUC: ar->nups = f->c.nupvalues (ldebug.c) */
     }
     { wb_lv_value fv; fv.t = WB_LV_FUNCTION; fv.as.fn = fn; R[BC_A(I)] = fv; }
     NEXT();
