@@ -9048,3 +9048,26 @@ Three defects, all on the same surface, all measured against the reference:
 
 Full sweep unchanged at 140/146 (all.lua and big.lua fail for the reference too; db.lua is the only real red).
 
+## 454: the line-hook trigger mapping still costs locals.lua -- and the failure is now an EVENT SHIFT
+
+Re-applied on top of 453 (so names resolve from the call site), with the trigger explicitly cleared for
+call/return events:
+
+    db.lua VM     :474 -> :535     (moves, as in 449)
+    locals.lua    :576             (breaks, as in 451)
+
+Instrumented `checktable` (probe copy of locals.lua) to print both tables instead of asserting:
+
+    got : return close | return foo | x | return foo | return =chunk
+    want: return sethook | return close | x | return close | return foo
+
+So the NAMES are right and the SEQUENCE is shifted by one event: the reference's first row ("return sethook", the
+return event of the `debug.sethook` CALL that armed the hook) never reaches the trace, and every later row lands
+one position early. This is not a naming problem any more -- it is a missing return event at arming time, which is
+why both earlier attempts at the level arithmetic looked like they "broke locals" when they actually exposed this.
+
+Reverted to HEAD again (140/146, db.lua only). **Next**: find why the return event for the arming call is not
+delivered -- `debug.sethook` is a C function, so `fire_hook(L, 2, ...)` in the C-return path is the place, and the
+hook mask is armed *during* that call, so the event may be dropped by an `in_hook`/mask check that runs before the
+mask is set.
+
