@@ -8978,3 +8978,24 @@ the C call afterwards rather than by the VM loop.
 `fire_return_hook` need the same trigger-frame recording, and the frame's NAME has to resolve to the call-site
 name ("foo") the way PUC's `getfuncname` does from the calling instruction.
 
+## 450: db.lua:514 needs the CALL-SITE name on the frame, and `foo(a,b)` does not publish one
+
+Probe of a RETURN hook (`debug.sethook(aux,"r"); foo(100,200)`):
+
+    PUC  ev=ret name=foo   what=Lua
+    VM   ev=ret name=nil   what=Lua      <- the frame exists, its NAME is missing
+
+Per-frame names ARE recorded (`fnames[512]`, `fnamed[512]`, set at frame push from `pending_name`), but `foo`'s
+frame is pushed with `pending_name == NULL` (so `fnamed == 0` and the name reads "?"), because a plain
+`name(args)` call of a LOCAL function publishes no call-site name. PUC's `getfuncname` reads it off the CALL
+instruction's operand instead of a pending slot.
+
+Two attempts, both reverted: taking `nm` from `fn->name` (the closure name, unset for VM closures) and taking it
+from `fnames[idx]` when `fnamed` (no name was recorded). The second also turned locals.lua:576 red, which is the
+same naming surface used by tracebacks -- so the fix must not change `nm` globally.
+
+**Next**: publish the call-site name for a plain name call from the VM's own debug data
+(`bc_proto.cname[pc]`, already filled per call instruction by `note_call`), storing it into `pending_name` right
+before the frame push, so `fnames[]` gets "foo" like the reference. Then `getinfo(2).name` reads it through the
+existing `fnamed` path and nothing else moves.
+
