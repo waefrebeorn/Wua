@@ -124,8 +124,19 @@ void wb_lv_error(wb_lv *L, const char *fmt, ...) {
         } else if (L->cur_fn && L->cur_fn->strip) {
             /* no debug info: PUC reports "?:-1:" and cannot name the variable */
             wb_lv_format_err(L->err, sizeof L->err, "?", -1, raw);
-        } else
-            wb_lv_format_err(L->err, sizeof L->err, L->chunkname, L->curline, raw);
+        } else {
+            /* ATTRIBUTION: an empty name means someone left L->chunkname empty (a chunk
+             * loaded as `load(src, "")` does exactly that), and the message then reads
+             * ":91: ..." with no file at all -- which is what made db.lua's failures
+             * unreadable. Fall back to the running function's own source. */
+            const char *echunk = L->chunkname;
+            if (!echunk || !*echunk) {
+                if (L->nframes > 0 && L->frames[L->nframes - 1] && L->frames[L->nframes - 1]->src)
+                    echunk = L->frames[L->nframes - 1]->src;
+                else if (L->cur_fn && L->cur_fn->src) echunk = L->cur_fn->src;
+            }
+            wb_lv_format_err(L->err, sizeof L->err, echunk, L->curline, raw);
+        }
         L->has_err = 1;
     }
     if (L->njmp > 0) longjmp(L->jmp[L->njmp - 1], 1);
@@ -1788,7 +1799,15 @@ static int call_lua_results_inner(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, i
     }
     wb_lv_value save = L->cur_cf;
     L->cur_cf = wb_lv_nil();
+    /* call_lua_results_impl names a CHUNK's frames with the chunk's own source
+     * (`load(src, "")` gives the empty name) and does not put it back, so every
+     * error AFTER a call through here lost its file. The AST entry point
+     * (wb_lv_call_lua_results) already saves and restores; this path is the VM's. */
+    const char *save_chunk = L->chunkname;
+    int save_line = L->curline;
     int r = call_lua_results_impl(L, fn, args, nargs);
+    L->chunkname = save_chunk;
+    L->curline = save_line;
     L->cur_cf = save;
     return r;
 }

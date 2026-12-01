@@ -7839,3 +7839,24 @@ file fail on the insertion, under PUC as well as under us. Instrument it by load
 (`dofile`) so its own text is untouched, or by overriding `assert` in the wrapper -- appending the override at
 the TOP of a copy invalidates every line-number assertion in the file.
 
+## 396: after a chunk named "" every error loses its position (partly fixed)
+
+Reproduced in five lines, VM only:
+
+    local function d(s,x) return load(s,x)() end
+    d("x=1", "")
+    pcall(function() error("boom") end)   -- PUC: probes/zz_tail.lua:3: boom   ours: boom
+
+The reference keeps the file name; we lose it for the REST OF THE RUN, which is exactly why db.lua's failures
+printed as `:91:` with no file. Two hygiene fixes landed (suite 25/25 both executors):
+
+* `wb_lv_call_value` now saves and restores `L->chunkname`/`L->curline` around `call_lua_results_impl`, the
+  path the VM takes; `call_lua_results_impl` names a chunk's frames with the chunk's own source and never put
+  it back, and `load(src, "")` supplies the empty name;
+* `wb_lv_error` falls back to the running frame's source (then `cur_fn->src`) when `L->chunkname` is empty.
+
+BUT the poison SURVIVES both, and the diagnostic says why: with `WUA_ERRDBG` armed, `wb_lv_error` is **never
+called** for `error("boom")` or for a failed `assert` -- those take a different raise path, which formats the
+message itself and has the same empty-name problem. That path is where the next fix goes: find what
+`error`/`assert` call (not `wb_lv_error`), and give it the same source fallback.
+
