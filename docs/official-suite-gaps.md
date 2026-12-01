@@ -7632,3 +7632,32 @@ With `docs/patches/funcstat-base-resolution.patch` applied, calls.lua exits `0xC
 `+` (its first section marker). Both of those (and `bitwise`) run on the AST today because their chunks are
 refused; the patch is what lets them reach the VM. It stays unapplied until the crash is understood.
 
+## 390: the CHUNK's frame was never line-tracked
+
+`getinfo(2,"l")` from a function the main chunk called reported the chunk's FIRST line for the whole run, so
+a failing assert named a line forty lines away (bitwise.lua said :176 for a check near :240). Thirteen lines
+reproduce it:
+
+    local function chk(v) print(debug.getinfo(2,"l").currentline, v) return v end
+    chk(1)                                   -- PUC 2, was 1
+    local t = {}; t.x = 3; chk(4)            -- PUC 6, was 1
+    for i = 1, 2 do chk(5) end               -- PUC 7, was 1
+    do chk(6) end                            -- PUC 8, was 1
+    local function f() return chk(8) end; f()-- PUC 12, was 11
+    chk(9)                                   -- PUC 13, was 1
+
+Cause: `bc_run_body` sets `vslot = -1` when `L->bc_root_noframe` (the chunk's frame already exists), and the
+dispatch only refreshes `flines[vslot]` when `vslot >= 0` -- so the chunk's recorded line stayed at its
+first instruction forever. Pointing `vslot` at the frame that is already there fixes it: the probe above now
+matches PUC on eight of nine lines (the ninth, `f()`'s own line, still reports the defline 11 instead of the
+call line 12).
+
+Consequence for diagnosis: with correct lines, wrapping `assert` in a copy of bitwise.lua reports
+`FAIL@240` -- `assert(bit32.lrotate(0xaaaaaaaa, 2) == 0xaaaaaaaa)` -- instead of the meaningless :176. That is
+the real remaining bitwise failure, and it is in `bit32.lrotate` for that specific value.
+
+Also added: `WUA_BCDUMP` prints each instruction's source line (`[L16]`), which is what proved the compiled
+line table was correct all along and the frame bookkeeping was not.
+
+Suite 25/25 both executors; benchmarks unchanged.
+
