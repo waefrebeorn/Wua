@@ -2256,6 +2256,12 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         }
         if (idx < 0 || idx >= L->nframes) return wb_lv_nil();
         fn = L->frames[idx];
+        /* A frame is named by its CALL SITE (PUC's getfuncname reads the calling
+         * instruction), not by the closure's own name: `nm` was taken from cur_fn, the
+         * INNERMOST frame, so getinfo(k).name described level 1 for every k -- and a
+         * RETURN hook then reported nil instead of the function that returned
+         * (locals.lua:788, db.lua:513). */
+        if (L->fnamed[idx] && L->fnames[idx]) nm = L->fnames[idx];
         is_c = L->cframes[idx] != 0;
         nm = L->fnames[idx];
         /* Level 1 INSIDE A HOOK is the hook itself. Its row is reached through the

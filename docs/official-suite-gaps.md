@@ -9024,3 +9024,27 @@ All 73 files, both executors (146 runs), current tree (739f293):
 
 So the honest score is 142/146 against what the reference can actually do here, and db.lua is the last file.
 
+## 453: RETURN hooks fire with the frame still active, and frames are named by their call site
+
+Three defects, all on the same surface, all measured against the reference:
+
+1. **The return hook fired AFTER the callee's frame was popped.** PUC fires it in `luaD_poscall` while the frame
+   is still on the stack, so `debug.getinfo(2)` inside it names the function that returned. Ours popped first, and
+   `getinfo(2)` found nothing (frame out of range) -- `trace[#trace+1] = event.." "..debug.getinfo(2).name` wrote
+   "return nil" (locals.lua:788). The hook now fires just before the pop, and the four post-call firings in the VM
+   fast paths are gone (they would double-fire).
+
+2. **`hooking_call` was set for RETURN events too**, so `d_getinfo` answered level 2 from `hooking_fn` -- a callee
+   with no frame -- instead of the returning frame. Only a CALL event has a not-yet-pushed callee:
+   `set_callee = (bit == 1) && !L->in_hook`.
+
+3. **A frame's name comes from its CALL SITE**, not from the closure (`fn->name` is NULL for VM closures). The VM
+   push now records `fnamed[vslot]` alongside `fnames[vslot]` (it recorded no `fnamed` at all), and `d_getinfo`
+   takes `nm` from `fnames[idx]` when `fnamed[idx]`. Requiring `pending_what` as well, as before, left every plain
+   `f(a,b)` frame unnamed.
+
+    probe: debug.sethook(aux,"r"); foo(100,200)
+    PUC  ev=ret name=foo        ours was name=nil        now name=foo
+
+Full sweep unchanged at 140/146 (all.lua and big.lua fail for the reference too; db.lua is the only real red).
+

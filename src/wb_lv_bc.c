@@ -1798,8 +1798,13 @@ static wb_lv_value bc_run_body(wb_lv *L, bc_proto *p, wb_lv_value *args, int nar
             L->frames[vslot] = vfn;
             /* the CALL SITE names the frame (PUC's name/namewhat), the closure's own
              * name is only the fallback */
-            L->fnames[vslot] = (L->pending_name && L->pending_what) ? L->pending_name
+            /* the NAME only needs a name; requiring pending_what as well left every
+             * plain `f(a,b)` frame unnamed, so a RETURN hook could not report
+             * getinfo(2).name == "f" (locals.lua:788, db.lua:513). `fnamed` records
+             * whether the name came from the CALL SITE, which is PUC's namewhat. */
+            L->fnames[vslot] = L->pending_name ? L->pending_name
                               : ((vfn && vfn->name) ? vfn->name : "=chunk");
+            L->fnamed[vslot] = L->pending_name ? 1 : 0;
             L->fwhats[vslot] = (L->pending_name && L->pending_what) ? L->pending_what : NULL;
             L->flines[vslot] = (unsigned short)(L->curline > 0 ? L->curline : (vfn ? vfn->defline : 0));
             L->fregs[vslot] = R;        /* debug.getlocal(level, i) reads R[i-1] */
@@ -2171,7 +2176,6 @@ L_CALL: {
         wb_lv_value fnv_ = R[a];   /* the callee, for the call/return hooks */
         if (L->hook_mask & 1) wb_lv_fire_call_hook(L, 1, fnv_);
         wb_lv_value r = wb_lv_bc_run(L, callee->bc, &R[a + 1], n);
-        if ((L->hook_mask & 2) && !L->has_err) wb_lv_fire_call_hook(L, 2, fnv_);
         L->cur_fn = save;
         if (L->has_err || L->bc_unsupported) goto L_ERR;
         vm_unpack(r, &R[a], nres);
@@ -2389,7 +2393,6 @@ L_CALLALL: {
         wb_lv_value fnv_ = R[a];   /* the callee, for the call/return hooks */
         if (L->hook_mask & 1) wb_lv_fire_call_hook(L, 1, fnv_);
         wb_lv_value r = wb_lv_bc_run(L, callee->bc, &R[a + 1], n);
-        if ((L->hook_mask & 2) && !L->has_err) wb_lv_fire_call_hook(L, 2, fnv_);
         L->cur_fn = save;
         if (L->has_err || L->bc_unsupported) goto L_ERR;
         int got = (r.t == WB_LV_MULTI && r.as.multi) ? (int)r.as.multi->n : 1;
@@ -2470,8 +2473,7 @@ L_CALLVAR: {
             wb_lv_value fnv_ = R[a];   /* the callee, for the call/return hooks */
             if (L->hook_mask & 1) wb_lv_fire_call_hook(L, 1, fnv_);
             wb_lv_value r = wb_lv_bc_run(L, callee->bc, argv, n2e);
-            if ((L->hook_mask & 2) && !L->has_err) wb_lv_fire_call_hook(L, 2, fnv_);
-            L->cur_fn = save;
+                L->cur_fn = save;
             L->curline = lastline;
             if (vslot >= 0 && lastline > 0) L->flines[vslot] = (unsigned short)lastline;
             if (L->has_err || L->bc_unsupported) goto L_ERR;
@@ -2511,7 +2513,6 @@ L_CALLVAR: {
         wb_lv_value fnv_ = R[a];   /* the callee, for the call/return hooks */
         if (L->hook_mask & 1) wb_lv_fire_call_hook(L, 1, fnv_);
         wb_lv_value r = wb_lv_bc_run(L, callee->bc, argv, n2);
-        if ((L->hook_mask & 2) && !L->has_err) wb_lv_fire_call_hook(L, 2, fnv_);
         L->cur_fn = save;
         if (L->has_err || L->bc_unsupported) goto L_ERR;
         /* A VM callee hands back its results as ONE MULTI value: `local a = f(...)`
@@ -2677,6 +2678,15 @@ L_RETURN_DONE:
      * the whole function and would close everything a second time. */
     if (!L->bc_unsupported) vm_close_slots(L, R, tbc_slot, &ntbc, 0);
     if (rootd >= 0 && L->nvmroots > rootd) L->nvmroots = rootd;   /* the frame is gone */
+    /* PUC fires the RETURN hook with the returning frame still ACTIVE (luaD_poscall),
+     * so debug.getinfo(2) inside it names the function that returned. Firing after the
+     * pop left the frame gone: getinfo(2) answered nil and locals.lua:788's trace rows
+     * read "return nil" (same surface as db.lua:513). */
+    if ((L->hook_mask & 2) && !L->in_hook && !L->has_err && !L->bc_unsupported && vslot >= 0) {
+        wb_lv_value fv2; memset(&fv2, 0, sizeof fv2);
+        fv2.t = WB_LV_FUNCTION; fv2.as.fn = self_fn;
+        wb_lv_fire_call_hook(L, 2, fv2);
+    }
     if (vslot >= 0 && L->nframes == vslot + 1) { L->fregs[vslot] = NULL; L->nframes = vslot; }   /* pop our frame */
     return ret;
 #undef NEXT

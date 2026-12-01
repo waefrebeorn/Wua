@@ -1144,7 +1144,10 @@ void wb_lv_fire_call_hook(wb_lv *L, int bit, wb_lv_value fnv) {
      * about to be pushed (getinfo(1) then said "g" for a frame that is "f"). Save and
      * restore them around the hook. */
     const char *save_nm = L->pending_name, *save_what = L->pending_what;
-    set_callee = !L->in_hook;
+    /* ONLY a CALL event has a not-yet-pushed callee. Setting this for a RETURN event
+     * made d_getinfo answer level 2 from hooking_fn (a callee with no frame) instead of
+     * the returning frame, so getinfo(2).name was nil (locals.lua:788, db.lua:513). */
+    set_callee = (bit == 1) && !L->in_hook;
     if (set_callee) { L->hooking_fn = fnv; L->hooking_call = 1; }
     fire_hook(L, bit, NULL);
     if (set_callee) L->hooking_call = 0;
