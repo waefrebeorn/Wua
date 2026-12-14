@@ -3,6 +3,13 @@
  * See wb_lv_internal.h.
  */
 #include <errno.h>
+#include <limits.h>
+#include <sys/stat.h>
+#ifndef _WIN32
+/* the io library uses the MS CRT spellings; POSIX has the same functions unprefixed */
+#define _popen popen
+#define _pclose pclose
+#endif
 #include "wb_lv_internal.h"
 #include "wb_lv_bc.h"
 
@@ -1516,9 +1523,15 @@ static wb_lv_value f_seek(wb_lv *L, wb_lv_value *a, int n, void *ud) {
      * whether the handle is a disk file first */
     int noseek = 0;
     if (w != SEEK_CUR || off != 0) {
+#ifdef _WIN32
         struct _stat st;
         int fd = _fileno(f);
         if (fd >= 0 && _fstat(fd, &st) == 0 && (st.st_mode & _S_IFREG) == 0) noseek = 1;
+#else
+        struct stat st;   /* _stat/_fileno/_fstat/_S_IFREG are MS CRT names */
+        int fd = fileno(f);
+        if (fd >= 0 && fstat(fd, &st) == 0 && !S_ISREG(st.st_mode)) noseek = 1;
+#endif
     }
     if (noseek || fseek(f, off, w) != 0) {
         int e = errno;
