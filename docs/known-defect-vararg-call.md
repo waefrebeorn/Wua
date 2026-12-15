@@ -15,6 +15,28 @@ local function h(...) local a, b, c = f(...) return a, b, c end
 print(h(1))              -- Wua: nil  integer  integer
 ```
 
+## Narrowed: the loss is in the return statement, not the call
+
+```
+local function f2(...) return math.type(...) end
+local a = f2(1)                      -- Wua: nil      ref: integer
+
+local function f3(...) local v = math.type(...) return v end
+print(f3(1))                         -- Wua: integer  (works)
+
+local function f4(...) return (math.type(...)) end
+print(f4(1))                         -- Wua: integer  (works)
+
+local function f1(...) return math.type(1) end
+print(f1(1))                         -- Wua: integer  (works, literal argument)
+```
+
+So the call itself is fine: assigning the call's result to a local inside the
+function, or parenthesising it in return position, both work.  What fails is
+`return <call>` where the call's argument list contains the vararg -- the
+return statement yields zero values for it.  A normal (non-vararg) function and
+a constant return value are unaffected.
+
 ## Scope
 
 Any call whose argument list contains the vararg expression, used in a value
