@@ -35,11 +35,11 @@ GAPS 0011  meta tostring num
   ref:   rc=0 out='1.5' err=''
   wua:   rc=1 out='' err="C:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: '__tostring' must return a string"
 GAPS 0012  getmetatable nil
-  ref:   rc=0 out='nil\ttable: 0000012b5d52a850' err=''
-  wua:   rc=0 out='nil\ttable: 0000026CF62FB9D8' err=''
+  ref:   rc=0 out='nil\ttable: 0000019666bfa690' err=''
+  wua:   rc=0 out='nil\ttable: 000001CF8350B9D8' err=''
 GAPS 0013  setmt readonly
-  ref:   rc=0 out='true\ttable: 000001e827f0b390' err=''
-  wua:   rc=0 out='true\ttable: 0000027B54452BA8' err=''
+  ref:   rc=0 out='true\ttable: 0000022bb10baa50' err=''
+  wua:   rc=0 out='true\ttable: 00000277C50B2BA8' err=''
 GAPS 0014  dofile missing
   ref:   rc=0 out='false\tcannot open no_such_file.lua: No such file or directory' err=''
   wua:   rc=0 out='false\tcannot open file' err=''
