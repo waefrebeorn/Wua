@@ -1,5 +1,5 @@
 # differential gaps: Wua vs PUC Lua 5.4.8 reference
-# probes: 185, diverging: 17
+# probes: 185, diverging: 14
 
 GAPS 0001  fmt missingarg
   ref:   rc=0 out="false\tbad argument #3 to 'string.format' (no value)" err=''
@@ -10,45 +10,36 @@ GAPS 0002  gsub table
 GAPS 0003  insert bad
   ref:   rc=0 out="false\twrong number of arguments to 'insert'" err=''
   wua:   rc=0 out="false\tC:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: wrong number of arguments to 'insert'" err=''
-GAPS 0004  sort invalid
-  ref:   rc=0 out='true' err=''
-  wua:   rc=0 out='true\tnil' err=''
-GAPS 0005  tostring bad
+GAPS 0004  tostring bad
   ref:   rc=0 out='true\t5' err=''
   wua:   rc=0 out="false\tC:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: '__tostring' must return a string" err=''
-GAPS 0006  load err
+GAPS 0005  load err
   ref:   rc=0 out='true\tnil\t[string "function end"]:1: <name> expected near \'end\'' err=''
   wua:   rc=0 out='true\tnil\t[string "function end"]:1: function name expected near \'end\'' err=''
-GAPS 0007  load binary
+GAPS 0006  load binary
   ref:   rc=0 out='true\tnil\tbinary string: bad binary format (truncated chunk)' err=''
   wua:   rc=0 out='true\tnil\ttruncated precompiled chunk' err=''
-GAPS 0008  pack x
+GAPS 0007  pack x
   ref:   rc=0 out='1\t2' err=''
   wua:   rc=1 out='' err="C:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: too many arguments to 'pack'"
-GAPS 0009  packsiz var
+GAPS 0008  packsiz var
   ref:   rc=0 out="false\tbad argument #1 to 'string.packsize' (variable-length format)" err=''
   wua:   rc=0 out="false\tC:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: variable-length format to 'packsize'" err=''
-GAPS 0010  fmt star
+GAPS 0009  fmt star
   ref:   rc=0 out="false\tinvalid conversion '%*' to 'format'" err=''
   wua:   rc=0 out='true\t    7' err=''
-GAPS 0011  meta tostring num
+GAPS 0010  meta tostring num
   ref:   rc=0 out='1.5' err=''
   wua:   rc=1 out='' err="C:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: '__tostring' must return a string"
-GAPS 0012  getmetatable nil
-  ref:   rc=0 out='nil\ttable: 0000019aff586780' err=''
-  wua:   rc=0 out='nil\ttable: 00000127FB3B4938' err=''
-GAPS 0013  setmt readonly
-  ref:   rc=0 out='true\ttable: 0000020d546a60c0' err=''
-  wua:   rc=0 out='true\ttable: 000001F23986A9A8' err=''
-GAPS 0014  dofile missing
+GAPS 0011  getmetatable nil
+  ref:   rc=0 out='nil\ttable: 000001b3dfcc5f40' err=''
+  wua:   rc=0 out='nil\ttable: 00000253EDC24938' err=''
+GAPS 0012  setmt readonly
+  ref:   rc=0 out='true\ttable: 000001e2d9966440' err=''
+  wua:   rc=0 out='true\ttable: 00000204CFC9A9A8' err=''
+GAPS 0013  dofile missing
   ref:   rc=0 out='false\tcannot open no_such_file.lua: No such file or directory' err=''
   wua:   rc=0 out='false\tcannot open file' err=''
-GAPS 0015  require missing
+GAPS 0014  require missing
   ref:   rc=0 out="false\tmodule 'no_such_mod' not found:\n\tno field package.preload['no_such_mod']\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\lua\\no_such_mod.lua'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\lua\\no_such_mod\\init.lua'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\no_such_mod.lua'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\no_such_mod\\init.lua'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\..\\share\\lua\\5.4\\no_such_mod.lua'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\..\\share\\lua\\5.4\\no_such_mod\\init.lua'\n\tno file '.\\no_such_mod.lua'\n\tno file '.\\no_such_mod\\init.lua'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\no_such_mod.dll'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\..\\lib\\lua\\5.4\\no_such_mod.dll'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\loadall.dll'\n\tno file '.\\no_such_mod.dll'" err=''
-  wua:   rc=0 out="false\tmodule 'no_such_mod' not found:\n\tno field package.preload['no_such_mod']\n\tno file 'no_such_mod.lua'\n\tno file 'no_such_mod/init.lua'\n\tno file 'lua/no_such_mod.lua'\n\tno file 'lua/no_such_mod/init.lua'" err=''
-GAPS 0016  arity c0
-  ref:   rc=0 out='0' err=''
-  wua:   rc=0 out='1' err=''
-GAPS 0017  arity c0 wrapped
-  ref:   rc=0 out='0' err=''
-  wua:   rc=0 out='1' err=''
+  wua:   rc=0 out="false\tmodule 'no_such_mod' not found:\n\tno field package.preload['no_such_mod']\n\tno file './no_such_mod.lua'\n\tno file './no_such_mod/init.lua'\n\tno file 'no_such_mod.lua'\n\tno file 'no_such_mod/init.lua'\n\tno file 'lua/no_such_mod.lua'\n\tno file 'lua/no_such_mod/init.lua'" err=''

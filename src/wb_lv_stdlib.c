@@ -354,7 +354,7 @@ static wb_lv_value t_sort(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     auxsort(L, arr, 0, len - 1, cmp);
     L->unyieldable = saved_uny;
     for (int64_t i = 0; i < len; i++) tseti(L, t, i + 1, arr[i]);
-    return wb_lv_nil();
+    return wb_lv_multi_value(L, NULL, 0);
 }
 
 static wb_lv_value t_move(wb_lv *L, wb_lv_value *a, int n, void *ud) {
@@ -403,8 +403,11 @@ static wb_lv_value t_move(wb_lv *L, wb_lv_value *a, int n, void *ud) {
             for (int64_t i = cnt - 1; i >= 0; i--) tseti(L, dst, t + i, tgeti(L, src, f + i));
         }
     }
-    /* table.sort and table.move return no values */
-    return wb_lv_multi_value(L, NULL, 0);
+    /* table.move returns the destination table */
+    wb_lv_value dv;
+    dv.t = WB_LV_TABLE;
+    dv.as.tab = dst;
+    return dv;
 }
 
 /* PUC words a wrong-type argument as "(%s expected, got %s)" and names the
