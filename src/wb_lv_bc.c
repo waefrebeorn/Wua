@@ -2482,10 +2482,13 @@ L_SETLIST: {
     } else if (src + nvals > BC_VARBASE || src + nvals > 256) {
         L->bc_unsupported = 1; goto L_ERR;
     }
-    for (int i = 0; i < nvals; i++) {
-        wb_lv_table_set(L, tv.as.tab, wb_lv_integer(start + i), vals[i]);
-        if (L->has_err) goto L_ERR;
-    }
+    /* Bulk contiguous store: grow the array to the full extent and write every
+     * value (nil holes included) so #t covers the whole list -- PUC sizes a
+     * constructor's array to its list length even with a runtime expansion and
+     * mid-list nils.  The per-key path would park the value past a nil in the
+     * hash and report a short border. */
+    wb_lv_table_set_range(L, tv.as.tab, (int64_t)start, vals, nvals);
+    if (L->has_err) goto L_ERR;
     NEXT();
 }
 L_CALLALL: {

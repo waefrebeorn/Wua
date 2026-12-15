@@ -476,15 +476,10 @@ void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
              * than parking the 3 in the hash and reporting # 1.  Assignment
              * via the VM's fast path doesn't take this branch, so t[1]=1;t[3]=3
              * still reports 1 as PUC does. */
-            if (v.t != WB_LV_NIL && (size_t)ki == t->alen + 2 && t->alen > 0 &&
-                t->aidx[t->alen].t == WB_LV_NIL) {
-                if ((size_t)ki > t->acap && !agrow(L, t, (size_t)ki)) {
-                    wb_lv_error(L, "not enough memory"); return;
-                }
-                t->alen = (size_t)ki; t->aidx[t->alen - 1] = v; t->seq_dirty = 1;
-                return;
-            }
-            if ((size_t)ki == t->alen + 1 && v.t != WB_LV_NIL) {   /* the append case */
+                        /* NOTE: deliberately NO "keep contiguous" growth here.  PUC reports
+             * # 1 for t[1]=1;t[3]=3 (the assignment hole), so parking the 3 in
+             * the hash and letting wb_lv_table_len find the border is correct;
+             * the constructor pre-sizes alen and still reports 3. */if ((size_t)ki == t->alen + 1 && v.t != WB_LV_NIL) {   /* the append case */
                 if ((size_t)ki > t->acap && !agrow(L, t, (size_t)ki)) {
                     wb_lv_error(L, "not enough memory");
                     return;
@@ -548,6 +543,46 @@ void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
         }
     }
     t->e[j].k = k; t->e[j].v = v; t->e[j].used = 1; t->e[j].tomb = 0; t->e[j].dead = 0; t->count++;
+    t->seq_dirty = 1;
+}
+
+/* Grow the array part to new_alen, filling the extension with nil and evicting
+ * any hash entries for those integer keys (the array now owns them).  Used by
+ * SETLIST so a bulk contiguous store -- a table-constructor list, including a
+ * runtime expansion with mid-list nils -- keeps a dense array and a correct
+ * #t (PUC sizes the array to the constructor's list length and keeps the nils
+ * inside it).  The per-key wb_lv_table_set path deliberately does NOT do this,
+ * so t[1]=1;t[3]=3 still reports 1 like PUC's assignment hole. */
+void wb_lv_table_extend(wb_lv *L, wb_lv_table *t, int64_t new_alen) {
+    if (new_alen <= (int64_t)t->alen) return;
+    if ((size_t)new_alen > t->acap && !agrow(L, t, (size_t)new_alen)) {
+        wb_lv_error(L, "not enough memory");
+        return;
+    }
+    for (int64_t i = (int64_t)t->alen + 1; i <= new_alen; i++) {
+        t->aidx[i - 1] = wb_lv_nil();
+        wb_lv_kv *f = tfind(t, wb_lv_integer(i));
+        if (f) { f->v = wb_lv_nil(); f->tomb = 1; f->dead = 1; if (t->count > 0) t->count--; }
+    }
+    t->alen = (size_t)new_alen;
+    t->seq_dirty = 1;
+}
+
+/* Bulk contiguous store of nvals values at integer keys start..start+nvals-1:
+ * grow the array to the full extent (wb_lv_table_extend) and write every value,
+ * nil holes included, straight into the array.  This is the table-constructor
+ * / SETLIST store; it must not split at a nil the way a single t[k]=v does. */
+void wb_lv_table_set_range(wb_lv *L, wb_lv_table *t, int64_t start,
+                           const wb_lv_value *vals, int nvals) {
+    if (nvals <= 0) return;
+    wb_lv_table_extend(L, t, start + nvals - 1);
+    if (L->has_err) return;
+    for (int i = 0; i < nvals; i++) {
+        int64_t ki = start + i;
+        t->aidx[ki - 1] = vals[i];
+        wb_lv_kv *f = tfind(t, wb_lv_integer(ki));
+        if (f) { f->v = wb_lv_nil(); f->tomb = 1; f->dead = 1; if (t->count > 0) t->count--; }
+    }
     t->seq_dirty = 1;
 }
 

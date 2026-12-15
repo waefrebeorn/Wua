@@ -120,6 +120,13 @@ const char *wb_lv_tostring_intern(wb_lv *L, wb_lv_value v);  /* interned */
 /* --------------------------------------------------------------- tables */
 wb_lv_table *wb_lv_table_new(wb_lv *L, int narr, int nrec);
 void         wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v);
+/* Bulk contiguous store (table-constructor list / SETLIST): grows the array to
+ * the full extent and writes every value, nil holes included, so #t is correct.
+ * Not a replacement for wb_lv_table_set -- that keeps PUC's sparse-assignment
+ * hole behaviour for single t[k]=v writes. */
+void         wb_lv_table_set_range(wb_lv *L, wb_lv_table *t, int64_t start,
+                                   const wb_lv_value *vals, int nvals);
+void         wb_lv_table_extend(wb_lv *L, wb_lv_table *t, int64_t new_alen);
 wb_lv_value  wb_lv_table_get(wb_lv *L, const wb_lv_table *t, wb_lv_value k);
 size_t       wb_lv_table_len(const wb_lv_table *t);
 
