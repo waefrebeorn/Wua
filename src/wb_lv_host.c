@@ -1121,7 +1121,7 @@ static wb_lv_value cfn_require(wb_lv *L, wb_lv_value *args, int n, void *ud) {
 
     /* 3. package.path: the real filesystem search Lua does ("bwcoercion" is a
      * .lua file next to the official tests, not a builtin). */
-    const char *path = "?.lua;?/init.lua";
+    const char *path = "./?.lua;./?/init.lua;?.lua;?/init.lua";
     if (pkg.t == WB_LV_TABLE) {
         wb_lv_value p = wb_lv_table_get(L, pkg.as.tab, wb_lv_str("path"));
         if (p.t == WB_LV_STR) path = p.as.s;
@@ -1959,7 +1959,7 @@ void wb_lv_register_builtins(wb_lv *L) {
                 wb_lv_table_set(L, pkg.as.tab, wb_lv_str("path"), wb_lv_str(pathbuf));
             } else
                 wb_lv_table_set(L, pkg.as.tab, wb_lv_str("path"),
-                                wb_lv_str("?.lua;?/init.lua;lua/?.lua;lua/?/init.lua"));
+                                wb_lv_str("./?.lua;./?/init.lua;?.lua;?/init.lua;lua/?.lua;lua/?/init.lua"));
         }
         wb_lv_table_set(L, pkg.as.tab, wb_lv_str("cpath"), wb_lv_str(""));
         /* The four package fields the manual (and the official test suite) read.
