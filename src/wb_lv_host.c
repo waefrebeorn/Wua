@@ -1899,10 +1899,29 @@ static wb_lv_value cfn_unimplemented(wb_lv *L, wb_lv_value *args, int n, void *u
     return wb_lv_nil();
 }
 
+/* warn(msg [, level]) -- Lua 5.4 warning.  Writes the message to stderr and
+ * returns no values; the level argument is accepted and ignored (Wua has no
+ * warning handler to split into threads yet). */
+static wb_lv_value cfn_warn(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    (void)L; (void)ud;
+    if (n < 1 || a[0].t != WB_LV_STR) {
+        wb_lv_error(L, "bad argument #1 to 'warn' (string expected)");
+        return wb_lv_nil();
+    }
+    if (n >= 2 && a[1].t == WB_LV_INT && a[1].as.i == 0) {
+        /* control message, nothing to emit */
+    } else {
+        fwrite(a[0].as.s, 1, a[0].slen, stderr);
+        if (a[0].slen == 0 || a[0].as.s[a[0].slen - 1] != '\n') fputc('\n', stderr);
+    }
+    return wb_lv_multi_value(L, NULL, 0);
+}
+
 /* ------------------------------------------------------------ registration */
 
 void wb_lv_register_builtins(wb_lv *L) {
     wb_lv_register_global(L, "print", cfn_print, NULL);
+    wb_lv_register_global(L, "warn", cfn_warn, NULL);
     wb_lv_register_global(L, "type", cfn_type, NULL);
     wb_lv_register_global(L, "tostring", cfn_tostring, NULL);
     wb_lv_register_global(L, "tonumber", cfn_tonumber, NULL);

@@ -48,8 +48,8 @@ from the vararg expansion rather than from the call.
 
 ## Also open
 
-`warn` is missing from the standard library (`pcall(warn, "hi")` is false in
-Wua, true in the reference).  `table.sort` does not raise on nil holes where
+`warn` was missing and is now implemented (writes the message to stderr,
+returns no values); that gap is closed.  Still open: `table.sort` does not raise on nil holes where
 the reference raises "attempt to compare number with nil".  That symptom is a
 consequence, not a separate bug: the sort takes its length from `#`, and `#` on
 a holey table returns 1 in Wua (3 in the reference), so the sort only ever sees

@@ -1,5 +1,5 @@
 # differential gaps: Wua vs PUC Lua 5.4.8 reference
-# probes: 309, diverging: 34
+# probes: 309, diverging: 33
 
 GAPS 0001  fmt missingarg
   ref:   rc=0 out="false\tbad argument #3 to 'string.format' (no value)" err=''
@@ -46,60 +46,57 @@ GAPS 0014  load binary bad
 GAPS 0015  dofile dir
   ref:   rc=0 out='false\tcannot open .: Permission denied' err=''
   wua:   rc=0 out='false\tcannot open file' err=''
-GAPS 0016  warn
-  ref:   rc=0 out='true' err=''
-  wua:   rc=0 out='false\tC:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: attempt to call a nil value' err=''
-GAPS 0017  string rep nill
+GAPS 0016  string rep nill
   ref:   rc=0 out="false\tbad argument #2 to 'string.rep' (number expected, got nil)" err=''
   wua:   rc=0 out="false\tC:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: bad argument #2 to 'string.rep' (number expected, got nil)" err=''
-GAPS 0018  string fmt d float
+GAPS 0017  string fmt d float
   ref:   rc=0 out="false\tbad argument #2 to 'string.format' (number has no integer representation)" err=''
   wua:   rc=0 out="false\tC:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: bad argument #2 to 'format' (number has no integer representation)" err=''
-GAPS 0019  vararg select
+GAPS 0018  vararg select
   ref:   rc=0 out='3' err=''
   wua:   rc=0 out='' err=''
-GAPS 0020  pcall yield
+GAPS 0019  pcall yield
   ref:   rc=0 out='false\tattempt to yield from outside a coroutine' err=''
   wua:   rc=0 out='false\tC:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: attempt to yield from outside a coroutine' err=''
-GAPS 0021  select # vararg
+GAPS 0020  select # vararg
   ref:   rc=0 out='0' err=''
   wua:   rc=0 out='' err=''
-GAPS 0022  ret nil vararg
+GAPS 0021  ret nil vararg
   ref:   rc=0 out='3' err=''
   wua:   rc=0 out='' err=''
-GAPS 0023  ret nil vararg expr
+GAPS 0022  ret nil vararg expr
   ref:   rc=0 out='3' err=''
   wua:   rc=0 out='' err=''
-GAPS 0024  len hole ctor
+GAPS 0023  len hole ctor
   ref:   rc=0 out='3' err=''
   wua:   rc=0 out='1' err=''
-GAPS 0025  ret vararg ccall
+GAPS 0024  ret vararg ccall
   ref:   rc=0 out='integer' err=''
   wua:   rc=0 out='' err=''
-GAPS 0026  ret vararg ccall2
+GAPS 0025  ret vararg ccall2
   ref:   rc=0 out='5' err=''
   wua:   rc=0 out='' err=''
-GAPS 0027  ret vararg lua fn
+GAPS 0026  ret vararg lua fn
   ref:   rc=0 out='2' err=''
   wua:   rc=0 out='' err=''
-GAPS 0028  ret vararg multi
+GAPS 0027  ret vararg multi
   ref:   rc=0 out='3' err=''
   wua:   rc=0 out='' err=''
-GAPS 0029  t move neg
+GAPS 0028  t move neg
   ref:   rc=1 out='' err='C:\\Users\\eman5\\WuBu\\repos\\Wua\\lua54ref.exe: C:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: invalid value (nil) at inde'
   wua:   rc=0 out='' err=''
-GAPS 0030  t concat nil
+GAPS 0029  t concat nil
   ref:   rc=0 out="false\tinvalid value (nil) at index 2 in table for 'concat'" err=''
   wua:   rc=0 out='true\t1' err=''
-GAPS 0031  t concat bad sep
+GAPS 0030  t concat bad sep
   ref:   rc=0 out='true\t132' err=''
   wua:   rc=0 out='true\t12' err=''
-GAPS 0032  t insert huge
+GAPS 0031  t insert huge
   ref:   rc=0 out="false\tbad argument #2 to 'table.insert' (position out of bounds)" err=''
   wua:   rc=0 out="false\tC:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: bad argument #2 to 'insert' (position out of bounds)" err=''
-GAPS 0033  s fmt %q string
+GAPS 0032  s fmt %q string
   ref:   rc=0 out='"a\\0b"' err=''
   wua:   rc=1 out='' err='C:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: unfinished string near <eof>'
-GAPS 0034  co running
+GAPS 0033  co running
   ref:   rc=0 out='' err=''
   wua:   rc=0 out='running' err=''
