@@ -210,6 +210,13 @@ add("vararg select", 'local function f(...) return (select("#", ...)) end print(
 add("local function rec", 'local function f(n) if n == 0 then return 0 end return 1 + f(n - 1) end print(f(100))')
 add("upvalue set", 'local x = 0 local function f() x = x + 1 end f() f() print(x)')
 
+# --- multireturn arity for C functions (regression: must be 0, not 1) ---
+add("arity lua0", 'local function z() end print(select("#", z()))')
+add("arity c0", 'print(select("#", table.insert({}, 1)))')
+add("arity c0 wrapped", 'print(select("#", (function() return table.insert({}, 1) end)()))')
+add("arity c2", 'print(select("#", string.gsub("a", "a", "b")))')
+add("arity c0 stmt", 'local a, b = table.insert({}, 1) print(select("#", a, b))')
+
 add("tostring math", 'print(tostring(1/0), tostring(-1/0), tostring(0/0))')
 add("tostring inf", 'print(math.type(1/0), math.type(math.maxinteger))')
 add("tonumber bases", 'print(tonumber("0xff"), tonumber("010"), tonumber("1_000"), tonumber("  12  "))')

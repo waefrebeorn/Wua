@@ -1,5 +1,5 @@
 # differential gaps: Wua vs PUC Lua 5.4.8 reference
-# probes: 180, diverging: 15
+# probes: 185, diverging: 17
 
 GAPS 0001  fmt missingarg
   ref:   rc=0 out="false\tbad argument #3 to 'string.format' (no value)" err=''
@@ -35,14 +35,20 @@ GAPS 0011  meta tostring num
   ref:   rc=0 out='1.5' err=''
   wua:   rc=1 out='' err="C:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: '__tostring' must return a string"
 GAPS 0012  getmetatable nil
-  ref:   rc=0 out='nil\ttable: 0000019666bfa690' err=''
-  wua:   rc=0 out='nil\ttable: 000001CF8350B9D8' err=''
+  ref:   rc=0 out='nil\ttable: 0000019aff586780' err=''
+  wua:   rc=0 out='nil\ttable: 00000127FB3B4938' err=''
 GAPS 0013  setmt readonly
-  ref:   rc=0 out='true\ttable: 0000022bb10baa50' err=''
-  wua:   rc=0 out='true\ttable: 00000277C50B2BA8' err=''
+  ref:   rc=0 out='true\ttable: 0000020d546a60c0' err=''
+  wua:   rc=0 out='true\ttable: 000001F23986A9A8' err=''
 GAPS 0014  dofile missing
   ref:   rc=0 out='false\tcannot open no_such_file.lua: No such file or directory' err=''
   wua:   rc=0 out='false\tcannot open file' err=''
 GAPS 0015  require missing
   ref:   rc=0 out="false\tmodule 'no_such_mod' not found:\n\tno field package.preload['no_such_mod']\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\lua\\no_such_mod.lua'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\lua\\no_such_mod\\init.lua'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\no_such_mod.lua'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\no_such_mod\\init.lua'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\..\\share\\lua\\5.4\\no_such_mod.lua'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\..\\share\\lua\\5.4\\no_such_mod\\init.lua'\n\tno file '.\\no_such_mod.lua'\n\tno file '.\\no_such_mod\\init.lua'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\no_such_mod.dll'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\..\\lib\\lua\\5.4\\no_such_mod.dll'\n\tno file 'C:\\Users\\eman5\\WuBu\\repos\\Wua\\loadall.dll'\n\tno file '.\\no_such_mod.dll'" err=''
   wua:   rc=0 out="false\tmodule 'no_such_mod' not found:\n\tno field package.preload['no_such_mod']\n\tno file 'no_such_mod.lua'\n\tno file 'no_such_mod/init.lua'\n\tno file 'lua/no_such_mod.lua'\n\tno file 'lua/no_such_mod/init.lua'" err=''
+GAPS 0016  arity c0
+  ref:   rc=0 out='0' err=''
+  wua:   rc=0 out='1' err=''
+GAPS 0017  arity c0 wrapped
+  ref:   rc=0 out='0' err=''
+  wua:   rc=0 out='1' err=''
