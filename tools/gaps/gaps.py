@@ -361,6 +361,11 @@ add("co status dead", 'local co = coroutine.create(function() end) print(corouti
 add("load env nil", 'print(pcall(load, "return x", nil, "t", nil))')
 add("load bin valid", 'local chunk = load(string.dump(function() return 42 end)) print(chunk())')
 add("dofile ok", 'local f = io.open("build/mod2.lua", "w") f:write("return 7\n") f:close() print(dofile("build/mod2.lua"))')
+# --- controls: forms of the same call that must keep working ---
+add("ctrl ret paren", 'local function f(...) return (math.type(...)) end print(f(1))')
+add("ctrl ret local cap", 'local function f(...) local v = math.type(...) return v end print(f(1))')
+add("ctrl ret literal arg", 'local function f(...) return math.type(1) end print(f(1))')
+add("ctrl ret vararg direct", 'local function f(...) return ... end print(f(1, 2))')
 add("tostring math", 'print(tostring(1/0), tostring(-1/0), tostring(0/0))')
 add("tostring inf", 'print(math.type(1/0), math.type(math.maxinteger))')
 add("tonumber bases", 'print(tonumber("0xff"), tonumber("010"), tonumber("1_000"), tonumber("  12  "))')
