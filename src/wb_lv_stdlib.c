@@ -1590,7 +1590,16 @@ static wb_lv_value iter_lines_call(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (fmv.t == WB_LV_TABLE) {
         /* io.lines(file, fmt, ...) / f:lines(fmt, ...): one iteration reads every
          * format and returns all the values (files.lua:287 asks for 250). */
-        int nfmt = (int)fmv.as.tab->count;
+        /* Read the format specs by index until the table ends. The fmts table is built
+         * with integer keys that can land in its hash part, where the array-count
+         * field reads 0 even though the entries are present (observed: #fmts==1 in
+         * Lua but tab->count==0 in C, which made the old loop run zero times and
+         * return nil), so do not trust tab->count -- walk until the first absent
+         * index, bounded by the 250 MAXARGLINE limit. */
+        int nfmt = 0;
+        for (; nfmt < 250; nfmt++) {
+            if (wb_lv_table_get(L, fmv.as.tab, wb_lv_integer(nfmt + 1)).t == WB_LV_NIL) break;
+        }
         wb_lv_value *outv = (wb_lv_value *)malloc((size_t)(nfmt + 1) * sizeof *outv);
         if (!outv) return wb_lv_nil();
         int cnt = 0, got_any = 0;
@@ -1660,7 +1669,7 @@ static wb_lv_value i_lines(wb_lv *L, wb_lv_value *a, int n, void *ud) {
      * 251st is argument #252. Checking this after the fopen leaked the handle and
      * made files.lua:293's os.remove fail on Windows. */
     if (n > 251) {
-        wb_lv_error(L, "bad argument #252 to 'lines' (too many arguments)");
+        wb_lv_error(L, "bad argument #252 to 'io.lines' (too many arguments)");
         return wb_lv_nil();
     }
     FILE *f = NULL;
