@@ -112,30 +112,34 @@ void wb_lv_error(wb_lv *L, const char *fmt, ...) {
         va_end(ap);
         /* PUC's luaL_error adds luaL_where(L,1); for a C function that is the
          * empty string, so "bad argument #1 to 'math.sin'" carries NO position. */
-        if (L->cur_cf.t == WB_LV_CFUNCTION && !strncmp(raw, "bad argument ", 13)) {
-            /* luaL_where(L,1) is the position of the C function's CALLER: a Lua
-             * caller gives its own line, a C caller (pcall) gives "" */
-            int k = L->nframes - 2;
-            while (k >= 0 && L->cframes[k]) k--;
-            if (k >= 0 && !L->cframes[k])
-                wb_lv_format_err(L->err, sizeof L->err, L->chunkname, (int)L->flines[k], raw);
-            else
-                snprintf(L->err, sizeof L->err, "%s", raw);
-        } else if (L->cur_fn && L->cur_fn->strip) {
-            /* no debug info: PUC reports "?:-1:" and cannot name the variable */
-            wb_lv_format_err(L->err, sizeof L->err, "?", -1, raw);
-        } else {
-            /* ATTRIBUTION: an empty name means someone left L->chunkname empty (a chunk
-             * loaded as `load(src, "")` does exactly that), and the message then reads
-             * ":91: ..." with no file at all -- which is what made db.lua's failures
-             * unreadable. Fall back to the running function's own source. */
-            const char *echunk = L->chunkname;
-            if (!echunk || !*echunk) {
-                if (L->nframes > 0 && L->frames[L->nframes - 1] && L->frames[L->nframes - 1]->src)
-                    echunk = L->frames[L->nframes - 1]->src;
-                else if (L->cur_fn && L->cur_fn->src) echunk = L->cur_fn->src;
+        /* PUC prefixes Lua-runtime errors and syntax errors (luaG_addinfo) but
+         * adds NO position to C-library errors, including "bad argument"
+         * (luaL_where(L,1) is empty when the C function itself is at level 1,
+         * as when pcall calls it).  cur_fn != NULL means a Lua function is the
+         * running frame -> prefix; a bare C frame with no parser " near '<token>'"
+         * syntax marker -> bare message. */
+        int lua_running = (L->cur_fn != NULL);
+        int syntax = strstr(raw, " near '") != NULL;
+        if (lua_running || syntax) {
+            if (L->cur_fn && L->cur_fn->strip) {
+                /* no debug info: PUC reports "?:-1:" and cannot name the variable */
+                wb_lv_format_err(L->err, sizeof L->err, "?", -1, raw);
+            } else {
+                /* ATTRIBUTION: an empty name means someone left L->chunkname empty (a chunk
+                 * loaded as `load(src, "")` does exactly that), and the message then reads
+                 * ":91: ..." with no file at all -- which is what made db.lua's failures
+                 * unreadable. Fall back to the running function's own source. */
+                const char *echunk = L->chunkname;
+                if (!echunk || !*echunk) {
+                    if (L->nframes > 0 && L->frames[L->nframes - 1] && L->frames[L->nframes - 1]->src)
+                        echunk = L->frames[L->nframes - 1]->src;
+                    else if (L->cur_fn && L->cur_fn->src) echunk = L->cur_fn->src;
+                }
+                wb_lv_format_err(L->err, sizeof L->err, echunk, L->curline, raw);
             }
-            wb_lv_format_err(L->err, sizeof L->err, echunk, L->curline, raw);
+        } else {
+            /* C-library error (runtime or "bad argument"): PUC adds no position. */
+            snprintf(L->err, sizeof L->err, "%s", raw);
         }
         L->has_err = 1;
     }
@@ -875,11 +879,13 @@ wb_lv_value wb_lv_compare(wb_lv *L, int op, wb_lv_value a, wb_lv_value b) {
          * "two table values" but "table with My Type" */
         const char *na = wb_lv_type_name_of(a), *nb = wb_lv_type_name_of(b);
         if (na && nb && strcmp(na, nb))
-            wb_lv_error(L, "attempt to compare %s with %s (line %d)", na, nb, L->curline);
-        wb_lv_error(L, "attempt to compare two %s values (line %d)", na, L->curline);
+            wb_lv_error(L, "attempt to compare %s with %s", na, nb);
+        wb_lv_error(L, "attempt to compare two %s values", na);
     }
-    wb_lv_error(L, "attempt to compare %s with %s (line %d)",
-                wb_lv_type_name(a.t), wb_lv_type_name(b.t), L->curline);
+    /* No baked "(line N)": PUC puts the location in the prefix (Lua) or omits it
+     * entirely (C, e.g. inside table.sort).  Let wb_lv_error's cur_fn rule decide. */
+    wb_lv_error(L, "attempt to compare %s with %s",
+                wb_lv_type_name(a.t), wb_lv_type_name(b.t));
     return wb_lv_nil();
 }
 
