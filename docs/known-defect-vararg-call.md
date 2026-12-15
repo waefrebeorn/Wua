@@ -50,6 +50,12 @@ from the vararg expansion rather than from the call.
 
 `warn` is missing from the standard library (`pcall(warn, "hi")` is false in
 Wua, true in the reference).  `table.sort` does not raise on nil holes where
-the reference raises "attempt to compare number with nil".  `#` on `{1, nil, 3}`
+the reference raises "attempt to compare number with nil".  That symptom is a
+consequence, not a separate bug: the sort takes its length from `#`, and `#` on
+a holey table returns 1 in Wua (3 in the reference), so the sort only ever sees
+one element and has nothing to compare.  A guard inside the sort could not fire
+for that reason -- it was tried and removed.  Fixing `#` on holes would fix
+both, but Lua leaves `#` indeterminate for tables with holes, so that is a
+decision rather than an obvious fix.  `#` on `{1, nil, 3}`
 is 1 in Wua and 3 in the reference; Lua leaves `#` indeterminate for holes, so
 that one is a decision, not clearly a bug.
