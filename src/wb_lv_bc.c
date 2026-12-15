@@ -1408,13 +1408,7 @@ static void stmt_do(bcst *s, ex *e) {
             emit(s, BC_RETVAR, base, nf, 1, 0);   /* c=1: append the varargs */
             return;
         }
-        /* A trailing vararg must not take the fixed-result tail-call path:
-         * it compiled the call with a fixed result count and the return
-         * lost the value.  Fall through to the general multival return,
-         * which expands the last argument and returns all results. */
-        int last_is_vararg = (e->list[0]->nlist > 0 &&
-            e->list[0]->list[e->list[0]->nlist - 1]->t == N_VARARG);
-        if (e->nlist == 1 && e->list[0] && e->list[0]->t == N_CALL && !last_is_vararg) {
+        if (e->nlist == 1 && e->list[0] && e->list[0]->t == N_CALL) {
             /* `return f()` keeps ALL of f's results (it used to compile as one value:
              * `return select('#', ...)` answered 1 for three arguments). */
             int base = s->nextreg;
@@ -1424,7 +1418,8 @@ static void stmt_do(bcst *s, ex *e) {
             int n2a = compile_args(s, e->list[0], fnr, &exp_tail);
             if (n2a < 0 || !s->ok) return;
             if (exp_tail == 2) { emit(s, BC_VARARGS, fnr + 1 + n2a, 0, 0, 0);
-                                 emit(s, BC_CALLVAR, fnr, n2a, 7, 0); }
+                                 emit(s, BC_CALLVAR, fnr, n2a, 7, 0);
+                                 emit(s, BC_RETVAR, base, 0, 2, 0); }
             else if (exp_tail == 1) { emit(s, BC_CALLVAR, fnr, n2a, 2, 0);
                                        emit(s, BC_RETVAR, base, 0, 2, 0); }
             /* A FIXED argument list in tail position: the callee REUSES this frame
