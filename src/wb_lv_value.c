@@ -21,6 +21,13 @@ int wb_lv_truthy(wb_lv_value v) {
 }
 
 int wb_lv_rawequal(wb_lv_value a, wb_lv_value b) {
+    /* 1 and 1.0 are the same number; tagging them differently must not make
+     * rawequal report them as different (PUC compares by value). */
+    if ((a.t == WB_LV_INT && b.t == WB_LV_NUM) || (a.t == WB_LV_NUM && b.t == WB_LV_INT)) {
+        double x = (a.t == WB_LV_INT) ? (double)a.as.i : (double)a.as.n;
+        double y = (b.t == WB_LV_INT) ? (double)b.as.i : (double)b.as.n;
+        return x == y;
+    }
     if (a.t != b.t) return 0;
     switch (a.t) {
     case WB_LV_NIL: return 1;

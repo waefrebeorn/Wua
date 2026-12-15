@@ -402,7 +402,8 @@ static wb_lv_value t_move(wb_lv *L, wb_lv_value *a, int n, void *ud) {
             for (int64_t i = cnt - 1; i >= 0; i--) tseti(L, dst, t + i, tgeti(L, src, f + i));
         }
     }
-    return a[di];
+    /* table.sort and table.move return no values */
+    return wb_lv_multi_value(L, NULL, 0);
 }
 
 /* PUC words a wrong-type argument as "(%s expected, got %s)" and names the

@@ -1064,7 +1064,12 @@ static wb_lv_value s_gsub(wb_lv *L, wb_lv_value *a, int n) {
                 }
             } else if (a[2].t == WB_LV_TABLE) {
                 wb_lv_value caps[MAXCAPTURES];
-                push_captures(L, &ms, s, e, caps);
+                int nc = push_captures(L, &ms, s, e, caps);
+                if (nc == 0) {
+                    /* no captures: the key is the whole match, not nil */
+                    caps[0] = wb_lv_strl(wb_lv_intern(L, s, (size_t)(e - s)), (size_t)(e - s));
+                    nc = 1;
+                }
                 /* a replacement TABLE is indexed with normal semantics, so
                  * __index runs (pm.lua:290 replaces through a metatable) */
                 wb_lv_value rep = wb_lv_index(L, a[2], caps[0]);
