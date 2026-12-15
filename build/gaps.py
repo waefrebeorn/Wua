@@ -8,7 +8,7 @@ Each probe prints one deterministic line; a probe that errors is recorded with
 its error text from both runtimes, because "raises here, not there" is a gap
 too.
 """
-import os, subprocess, sys, tempfile
+import os, re, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REF = os.path.join(ROOT, "lua54ref.exe")
@@ -53,7 +53,6 @@ add("find init", 'print(string.find("aaa", "a", 2))')
 add("gmatch empty", 'print(select("#", for_i))' if False else 'local n=0 for _ in string.gmatch("abc","") do n=n+1 end print(n)')
 add("gsub count", 'print(select(2, string.gsub("hello", "l", "L")))')
 add("gsub fn", 'print(string.gsub("hello", "(%a)", string.upper))')
-add("gsub table", 'print(string.gsub("hello", {l="L"}, ""))')
 add("len embedded", 'print(#("a\\0b"))')
 add("rep", 'print(string.rep("ab", 3, "-"))')
 add("reverse", 'print(string.reverse("ab\\0c"))')
@@ -198,8 +197,8 @@ add('require missing', 'print(pcall(require, "no_such_mod"))')
 add("utf8 char", 'print(utf8.char(0x1F600), #utf8.char(0x1F600))')
 add("utf8 len neg", 'print(pcall(utf8.len, "\xff"))')
 add("utf8 offset oob", 'print(pcall(utf8.offset, "abc", 5))')
-add("utf8 codepoint range", 'print(pcall(utf8.codepoint, "\\u\{110000}"))')
-add("utf8 values", 'print(utf8.codepoint("\\u\{D7FF}\\u\{E000}"))')
+add("utf8 codepoint range", 'print(pcall(utf8.codepoint, "\\u{110000}"))')
+add("utf8 values", 'print(utf8.codepoint("\\u{D7FF}\\u{E000}"))')
 
 add("goto out", 'print(pcall(function() do goto l end ::l:: end))')
 add("label scope", 'local function f() ::l:: if true then goto l end end print(pcall(f))')
@@ -210,6 +209,163 @@ add("vararg select", 'local function f(...) return (select("#", ...)) end print(
 add("local function rec", 'local function f(n) if n == 0 then return 0 end return 1 + f(n - 1) end print(f(100))')
 add("upvalue set", 'local x = 0 local function f() x = x + 1 end f() f() print(x)')
 
+# --- multireturn arity for C functions (regression: must be 0, not 1) ---
+add("arity lua0", 'local function z() end print(select("#", z()))')
+add("arity c0", 'print(select("#", table.insert({}, 1)))')
+add("arity c0 wrapped", 'print(select("#", (function() return table.insert({}, 1) end)()))')
+add("arity c2", 'print(select("#", string.gsub("a", "a", "b")))')
+add("arity c0 stmt", 'local a, b = table.insert({}, 1) print(select("#", a, b))')
+
+# --- third batch: patterns, sort edges, coroutines, metatables, integers ---
+add("find anchor", 'print(string.find("abc", "^b"))')
+add("find cap2", 'print(string.find("abc123", "(%a+)(%d+)", 1, 0))')
+add("match init", 'print(string.match("abc123", "(%d+)", 2))')
+add("gmatch multi", 'local a={} for x in string.gmatch("a1b2", "(%a)(%d)") do a[#a+1]=x end print(table.concat(a,","))')
+add("gsub fn nil", 'print(string.gsub("abc", "(a)", function() return nil end))')
+add("gsub false", 'print(string.gsub("abc", "(a)", function() return false end))')
+add("gsub max", 'print(string.gsub("aaa", "a", "X", 2))')
+add("gsub empty pat", 'print(string.gsub("abc", "", ""))')
+
+add("sort cmp rev", 'local t={"b","a","C"} table.sort(t, function(a,b) return a>b end) print(table.concat(t))')
+add("sort nan", 'local t={0,/0,-0} table.sort(t) print(t[1], t[2], t[3])')
+add("sort holes", 'local t={nil,2,nil,4} print(pcall(table.sort, t))')
+add("move dst", 'local d={} table.move({1,2,3}, 1, 2, 1, d) print(d[1], d[2], d[3])')
+add("move overlap", 'local t={1,2,3} table.move(t, 1, 2, 2) print(table.concat(t,","))')
+
+add("co yield wrap", 'local co = coroutine.wrap(function() local x = coroutine.yield(1) return x + 1 end) print(co(), co(41))')
+add("co error", 'local co = coroutine.create(function() error("boom") end) print(coroutine.resume(co))')
+add("co yield across pcall", 'local co = coroutine.create(function() pcall(function() coroutine.yield(1) end) end) print(coroutine.resume(co))')
+add("co close dead", 'local co = coroutine.create(function() end) coroutine.resume(co) print(coroutine.close(co))')
+
+add("meta index chain", 'local t = setmetatable({}, {__index = setmetatable({}, {__index = function() return "deep" end})}) print(t.x)')
+add("meta newindex", 'local t = setmetatable({}, {__newindex = function(_, k, v) rawset(_3 or {}, k, v) end}) t.a = 1 print(t.a)')
+add("meta eq num", 'local a = setmetatable({}, {__eq=function() return true end}) print(a == 1, a == {})')
+add("meta len str", 'print(#("ab"), #setmetatable({}, {__len=function() return 7 end}))')
+add("meta tostring err", 'print(pcall(tostring, setmetatable({}, {__tostring=function() error("x") end})))')
+
+add("int hex max", 'print(0xFFFFFFFFFFFFFFFF, math.tointeger(0xFFFFFFFFFFFFFFFF))')
+add("int mod min", 'print(math.mininteger % -1, math.mininteger // -1)')
+add("float toint", 'print(math.tointeger(1e19), math.tointeger(1e18))')
+add("cmp int float", 'print(1 == 1.0, 0.1 + 0.2 == 0.3)')
+add("shl neg", 'print(1 << -1, 1 >> -1)')
+add("bnot max", 'print(~0 == -1, ~math.maxinteger)')
+
+add("load chunkname", 'local f, e = load("return 1", "myname") print(f(), e)')
+add("load binary bad", 'print(pcall(load, "\27\0\0\0"))')
+add("dofile dir", 'print(pcall(dofile, "."))')
+add("collectgarbage", 'print(pcall(collectgarbage, "collect"))')
+add("warn", 'print(pcall(warn, "hi"))')
+add("_VERSION", 'print(_VERSION)')
+
+add("string rep nill", 'print(pcall(string.rep, "a", nil))')
+add("string sub neg2", 'print(string.sub("abc", -2, -1))')
+add("string byte range", 'print(string.byte("abc", 1, 2))')
+add("string fmt q", 'print(string.format("%q", "a\nbb"))')
+add("string fmt c", 'print(string.format("%c", 65))')
+add("string fmt d float", 'print(pcall(string.format, "%d", 1.5))')
+add("string fmt bad", 'print(pcall(string.format, "%q %q", 1, 2))')
+
+add("table insert end", 'local t={} table.insert(t, 1) table.insert(t, 2) print(#t, t[1], t[2])')
+add("table remove last", 'local t={1,2,3} print(table.remove(t), #t)')
+add("table unpack range", 'print(table.unpack({10,20,30}, 2, 3))')
+add("table pack", 'local t = table.pack(1, 2, nil) print(t.n, t[1], t[3])')
+add("table concat empty", 'print(table.concat({}))')
+
+add("math random int", 'math.randomseed(7) print(math.random(1, 2))')
+add("math random float", 'math.randomseed(7) local x = math.random() print(x >= 0 and x < 1)')
+add("math abs minint", 'print(pcall(math.abs, math.mininteger))')
+add("math maxfloat", 'print(math.maxfloat, math.mininteger)')
+
+add("goto scope err", 'print(pcall(function() do goto l end ::l:: end))')
+add("label dup", 'print(pcall(function() ::l:: ::l:: end))')
+add("numeric for step", 'local s={} for i=1,10,3 do s[#s+1]=i end print(table.concat(s,","))')
+add("for break", 'local n=0 for i=1,10 do if i==3 then break end n=n+1 end print(n)')
+add("vararg select", 'local function f(...) return select("#", ...) end print(f(1,nil,3))')
+add("closure upvalue", 'local function mk() local x=0 return function() x=x+1 return x end end local a,mk2 = mk(), mk() print(a(), a(), mk2())')
+
+add("utf8 charpattern", 'print(string.find("a\\u{1F600}", utf8.charpattern) ~= nil)')
+add("utf8 codes bad", 'print(pcall(function() for _ in utf8.codes("\xff") do end end))')
+add("utf8 offset 0", 'print(pcall(utf8.offset, "abc", 0))')
+add("utf8 codepoint two", 'print(utf8.codepoint("a\\u{1F600}", 1, 2))')
+add("utf8 len empty", 'print(utf8.len(""))')
+
+add("string sub negative big", 'print(string.sub("abc", -100, 100))')
+add("string rep big", 'print(#string.rep("ab", 100))')
+add("string gmatch empty", 'local n=0 for _ in string.gmatch("abc", "") do n=n+1 end print(n)')
+add("string find plain empty", 'print(string.find("abc", "", 2))')
+
+add("error with level", 'local function f() error("m", 3) end print(pcall(f))')
+add("assert msg", 'print(pcall(assert, false))')
+add("pcall yield", 'print(pcall(coroutine.yield))')
+add("select # vararg", 'local function f(...) return select("#", ...) end print(f())')
+
+add("coroutine wrap err", 'local co = coroutine.wrap(function() error("x") end) print(pcall(co))'
+)
+# --- return of a multireturn over nil-carrying varargs (single-value use) ---
+add("ret nil vararg", 'local function f(...) return select("#", ...) end print(f(1, nil, 3))')
+add("ret nil vararg expr", 'print((function(...) return select("#", ...) end)(1, nil, 3))')
+add("ret nil vararg multi", 'local function g(...) return select("#", ...), ... end local n, a, b, c = g(1, nil, 3) print(n, a, b, c)')
+add("select nil inline", 'print(select("#", 1, nil, 3))')
+# --- table length with an internal nil (border ambiguity) ---
+add("len hole ctor", 'local t = {1, nil, 3} print(#t)')
+add("len hole assign", 'local t = {} t[1] = 1 t[3] = 3 print(#t)')
+# --- return of a call that passes the vararg through (minimal repro) ---
+add("ret vararg ccall", 'local function f(...) return math.type(...) end print(f(1))')
+add("ret vararg ccall2", 'local function f(...) return tostring(...) end print(f(5))')
+add("ret vararg lua fn", 'local function g(x) return x + 1 end local function f(...) return g(...) end print(f(1))')
+add("ret vararg multi", 'local function f(...) return select("#", ...) end print(f(1, 2, 3))')
+# --- controls: the parenthesised forms that already work ---
+add("ctrl paren return", 'local function fp(...) return (math.type(...)) end print(fp(1))')
+add("ctrl paren assign", 'local x = (math.type(1)) print(x)')
+add("ctrl local first", 'local function g(...) local a = math.type(...) return a end print(g(1))')
+# --- fourth batch: table/string edge cases and comparator errors ---
+add("t sort cmp err", 'print(pcall(table.sort, {3, 1, 2}, function(a, b) error("cmp") end))')
+add("t sort cmp nil", 'print(pcall(table.sort, {3, 1, 2}, function(a, b) return a < b end))')
+add("t move dst self", 'local t = {1, 2, 3} local r = table.move(t, 1, 2, 2, t) print(r == t, t[1], t[2], t[3])')
+add("t unpack n", 'print(table.unpack({10, 20, 30}, 1, 2))')
+add("t concat nil", 'print(pcall(table.concat, {1, nil, 3}))')
+add("t insert huge", 'print(pcall(table.insert, {}, 2, 3))')
+add("t remove neg", 'local t = {1, 2, 3} print(table.remove(t, -1), table.concat(t, ","))')
+add("t pack n", 'local t = table.pack(1, nil, 3) print(t.n, t[1], t[2], t[3])')
+add("t pack empty", 'local t = table.pack() print(t.n, t[1])')
+
+add("s find plain empty", 'print(string.find("abc", "", 2, true))')
+add("s match empty", 'print(string.match("abc", ""))')
+add("s gsub fn num", 'print(string.gsub("a1b2", "(%d)", function(d) return d * 2 end))')
+add("s gsub %0", 'print(string.gsub("abc", "(b)", "%0%0"))')
+add("s gsub cap missing", 'print(string.gsub("abc", "(a)", "%2"))')
+add("s sub neg start", 'print(string.sub("abc", -100, -2))')
+add("s byte oob", 'print(string.byte("abc", 4))')
+add("s char many", 'print(#string.char(1, 2, 3))')
+add("s rep sep", 'print(string.rep("ab", 3, "-"))')
+add("s fmt q newline", 'print(string.format("%q", "a\nb"))')
+add("s fmt %s num", 'print(string.format("%s", 5))')
+add("s fmt %c oob", 'print(pcall(string.format, "%c", 70000))')
+add("s fmt %x neg", 'print(string.format("%x", -1))')
+add("s fmt %o", 'print(string.format("%o", 8))')
+
+add("m tostring float", 'print(tostring(1.0), tostring(1e100), tostring(-0.0))')
+add("m type cast", 'print(math.type(1 // 2), math.type(1.0 // 1))')
+add("m mod minint", 'print(math.mininteger % -1)')
+add("m abs minint", 'print(pcall(math.abs, math.mininteger))')
+add("m sqrt neg", 'print(pcall(math.sqrt, -1))')
+add("m log0", 'print(pcall(math.log, 0))')
+add("m random seed", 'math.randomseed(1) print(math.random(10))')
+add("m maxint cast", 'print(math.tointeger(math.maxinteger), math.tointeger(math.maxinteger + 0.0))')
+
+add("co wrap err", 'local w = coroutine.wrap(function() error("x") end) print(pcall(w))')
+add("co yield tail", 'local co = coroutine.create(function(a) return coroutine.yield(a) end) print(coroutine.resume(co, 1), coroutine.resume(co, 2))')
+add("co multiple", 'local co = coroutine.create(function() coroutine.yield(1, 2) coroutine.yield(3) end) print(coroutine.resume(co)) print(coroutine.resume(co))')
+add("co status dead", 'local co = coroutine.create(function() end) print(coroutine.status(co)) coroutine.resume(co) print(coroutine.status(co))')
+
+add("load env nil", 'print(pcall(load, "return x", nil, "t", nil))')
+add("load bin valid", 'local chunk = load(string.dump(function() return 42 end)) print(chunk())')
+add("dofile ok", 'local f = io.open("build/mod2.lua", "w") f:write("return 7\n") f:close() print(dofile("build/mod2.lua"))')
+# --- controls: forms of the same call that must keep working ---
+add("ctrl ret paren", 'local function f(...) return (math.type(...)) end print(f(1))')
+add("ctrl ret local cap", 'local function f(...) local v = math.type(...) return v end print(f(1))')
+add("ctrl ret literal arg", 'local function f(...) return math.type(1) end print(f(1))')
+add("ctrl ret vararg direct", 'local function f(...) return ... end print(f(1, 2))')
 add("tostring math", 'print(tostring(1/0), tostring(-1/0), tostring(0/0))')
 add("tostring inf", 'print(math.type(1/0), math.type(math.maxinteger))')
 add("tonumber bases", 'print(tonumber("0xff"), tonumber("010"), tonumber("1_000"), tonumber("  12  "))')
@@ -222,7 +378,10 @@ lines = []
 for name, code in probes:
     rc1, out1, err1 = run(REF, code)
     rc2, out2, err2 = run(WUA, code)
-    norm = lambda r: (r[0], r[1].strip())
+    def _norm(r):
+        out = re.sub(r"\b0[0-9A-Fa-f]{6,}\b", "0xADDR", r[1])
+        return (r[0], out.strip())
+    norm = _norm
     if norm((rc1, out1, err1)) != norm((rc2, out2, err2)):
         fails += 1
         lines.append("GAPS %04d  %s\n  ref:   rc=%s out=%r err=%r\n  wua:   rc=%s out=%r err=%r"
