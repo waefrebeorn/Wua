@@ -515,8 +515,20 @@ static int expr(bcst *s, ex *e, int dest) {
     case N_TABLE: {
         /* {v1, v2, k=v, ...}: positional items are numbered 1,2,3,... in the
          * order they appear, keyed fields never shift them (the rule the AST
-         * evaluator documents at N_TABLE). */
-        emit(s, BC_NEWTABLE, r, 0, 0, 0);
+         * evaluator documents at N_TABLE).  Create the table with that many
+         * array slots so holes stay in the array (see L_NEWTABLE). */
+        int trailing_expand = 0;
+        if (e->nlist > 0 && !e->keys[e->nlist - 1] && s->p->isvararg &&
+            (e->list[e->nlist - 1]->t == N_CALL || e->list[e->nlist - 1]->t == N_METHOD ||
+             e->list[e->nlist - 1]->t == N_VARARG))
+            trailing_expand = 1;
+        int arrn = 0;
+        for (int i = 0; i < e->nlist; i++) {
+            if (e->keys[i]) continue;
+            if (trailing_expand && i == e->nlist - 1) continue;
+            arrn++;
+        }
+        emit(s, BC_NEWTABLE, r, arrn, 0, 0);
         int64_t pos = 0;
         int tbl_end = 0;
         for (int i = 0; i < e->nlist; i++) {
@@ -2304,7 +2316,12 @@ L_SETTOP: {
     NEXT();
 }
 L_NEWTABLE: {
-    wb_lv_table *nt = wb_lv_table_new(L, 0, 0);
+    int narr = BC_B(I), nrec = BC_C(I);
+    wb_lv_table *nt = wb_lv_table_new(L, narr, nrec);
+    /* a constructor is created with its array extent reserved, so a hole in the
+     * middle or the front stays in the array and #/concat/sort see it (wua left
+     * alen 0 and parked the elements after a hole in the hash) */
+    if (narr > 0) { nt->alen = (size_t)narr; nt->seq_dirty = 1; }
     wb_lv_value tv; tv.t = WB_LV_TABLE; tv.as.tab = nt;
     R[BC_A(I)] = tv;
     if (L->has_err) goto L_ERR;
