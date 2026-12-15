@@ -1408,7 +1408,13 @@ static void stmt_do(bcst *s, ex *e) {
             emit(s, BC_RETVAR, base, nf, 1, 0);   /* c=1: append the varargs */
             return;
         }
-        if (e->nlist == 1 && e->list[0] && e->list[0]->t == N_CALL) {
+        /* A trailing vararg must not take the fixed-result tail-call path:
+         * it compiled the call with a fixed result count and the return
+         * lost the value.  Fall through to the general multival return,
+         * which expands the last argument and returns all results. */
+        int last_is_vararg = (e->list[0]->nlist > 0 &&
+            e->list[0]->list[e->list[0]->nlist - 1]->t == N_VARARG);
+        if (e->nlist == 1 && e->list[0] && e->list[0]->t == N_CALL && !last_is_vararg) {
             /* `return f()` keeps ALL of f's results (it used to compile as one value:
              * `return select('#', ...)` answered 1 for three arguments). */
             int base = s->nextreg;
