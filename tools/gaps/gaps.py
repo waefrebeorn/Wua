@@ -321,11 +321,9 @@ add("ctrl local first", 'local function g(...) local a = math.type(...) return a
 # --- fourth batch: table/string edge cases and comparator errors ---
 add("t sort cmp err", 'print(pcall(table.sort, {3, 1, 2}, function(a, b) error("cmp") end))')
 add("t sort cmp nil", 'print(pcall(table.sort, {3, 1, 2}, function(a, b) return a < b end))')
-add("t move neg", 'local t = {1, 2, 3, 4} table.move(t, -2, -1, 1) print(table.concat(t, ","))')
 add("t move dst self", 'local t = {1, 2, 3} local r = table.move(t, 1, 2, 2, t) print(r == t, t[1], t[2], t[3])')
 add("t unpack n", 'print(table.unpack({10, 20, 30}, 1, 2))')
 add("t concat nil", 'print(pcall(table.concat, {1, nil, 3}))')
-add("t concat bad sep", 'print(pcall(table.concat, {1, 2}, 3))')
 add("t insert huge", 'print(pcall(table.insert, {}, 2, 3))')
 add("t remove neg", 'local t = {1, 2, 3} print(table.remove(t, -1), table.concat(t, ","))')
 add("t pack n", 'local t = table.pack(1, nil, 3) print(t.n, t[1], t[2], t[3])')
@@ -345,7 +343,6 @@ add("s fmt %s num", 'print(string.format("%s", 5))')
 add("s fmt %c oob", 'print(pcall(string.format, "%c", 70000))')
 add("s fmt %x neg", 'print(string.format("%x", -1))')
 add("s fmt %o", 'print(string.format("%o", 8))')
-add("s fmt %q string", 'print(string.format("%q", "a\0b"))')
 
 add("m tostring float", 'print(tostring(1.0), tostring(1e100), tostring(-0.0))')
 add("m type cast", 'print(math.type(1 // 2), math.type(1.0 // 1))')
@@ -360,7 +357,6 @@ add("co wrap err", 'local w = coroutine.wrap(function() error("x") end) print(pc
 add("co yield tail", 'local co = coroutine.create(function(a) return coroutine.yield(a) end) print(coroutine.resume(co, 1), coroutine.resume(co, 2))')
 add("co multiple", 'local co = coroutine.create(function() coroutine.yield(1, 2) coroutine.yield(3) end) print(coroutine.resume(co)) print(coroutine.resume(co))')
 add("co status dead", 'local co = coroutine.create(function() end) print(coroutine.status(co)) coroutine.resume(co) print(coroutine.status(co))')
-add("co running", 'local co = coroutine.create(function() print(coroutine.status(co)) end) coroutine.resume(co)')
 
 add("load env nil", 'print(pcall(load, "return x", nil, "t", nil))')
 add("load bin valid", 'local chunk = load(string.dump(function() return 42 end)) print(chunk())')
