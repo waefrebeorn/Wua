@@ -59,3 +59,12 @@ both, but Lua leaves `#` indeterminate for tables with holes, so that is a
 decision rather than an obvious fix.  `#` on `{1, nil, 3}`
 is 1 in Wua and 3 in the reference; Lua leaves `#` indeterminate for holes, so
 that one is a decision, not clearly a bug.
+
+## Related: table.concat and table.sort are downstream of `#` on holes
+
+`table.concat({1, nil, 3})` returns "1" in Wua and raises
+"invalid value (nil) at index 2" in the reference.  The cause is the same
+`#`-on-holes divergence: the default end index is `tlen(t)`, which is 1 for that
+table, so the loop never reaches the nil.  Same for `table.sort` not raising on
+holes.  Fixing `#` would fix both; that is tracked as a decision because Lua
+leaves `#` indeterminate for tables with holes.

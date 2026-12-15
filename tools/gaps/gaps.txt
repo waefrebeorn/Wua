@@ -1,5 +1,5 @@
 # differential gaps: Wua vs PUC Lua 5.4.8 reference
-# probes: 267, diverging: 28
+# probes: 309, diverging: 34
 
 GAPS 0001  fmt missingarg
   ref:   rc=0 out="false\tbad argument #3 to 'string.format' (no value)" err=''
@@ -85,3 +85,21 @@ GAPS 0027  ret vararg lua fn
 GAPS 0028  ret vararg multi
   ref:   rc=0 out='3' err=''
   wua:   rc=0 out='' err=''
+GAPS 0029  t move neg
+  ref:   rc=1 out='' err='C:\\Users\\eman5\\WuBu\\repos\\Wua\\lua54ref.exe: C:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: invalid value (nil) at inde'
+  wua:   rc=0 out='' err=''
+GAPS 0030  t concat nil
+  ref:   rc=0 out="false\tinvalid value (nil) at index 2 in table for 'concat'" err=''
+  wua:   rc=0 out='true\t1' err=''
+GAPS 0031  t concat bad sep
+  ref:   rc=0 out='true\t132' err=''
+  wua:   rc=0 out='true\t12' err=''
+GAPS 0032  t insert huge
+  ref:   rc=0 out="false\tbad argument #2 to 'table.insert' (position out of bounds)" err=''
+  wua:   rc=0 out="false\tC:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: bad argument #2 to 'insert' (position out of bounds)" err=''
+GAPS 0033  s fmt %q string
+  ref:   rc=0 out='"a\\0b"' err=''
+  wua:   rc=1 out='' err='C:\\Users\\eman5\\WuBu\\repos\\Wua\\build\\probe.lua:1: unfinished string near <eof>'
+GAPS 0034  co running
+  ref:   rc=0 out='' err=''
+  wua:   rc=0 out='running' err=''
