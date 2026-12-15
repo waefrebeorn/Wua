@@ -213,7 +213,7 @@ static wb_lv_value t_concat(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         wb_lv_value v = tgeti(L, a[0].as.tab, k);
         if (v.t != WB_LV_STR && v.t != WB_LV_INT && v.t != WB_LV_NUM) {
             free(buf);
-            wb_lv_error(L, "invalid value (at index %lld) in table for 'concat'", (long long)k);
+            wb_lv_error(L, "invalid value (%s) at index %lld in table for 'concat'", wb_lv_type_name(v.t), (long long)k);
             return wb_lv_nil();
         }
         const char *sv = wb_lv_tostring_intern(L, v);

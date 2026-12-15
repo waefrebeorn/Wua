@@ -471,6 +471,19 @@ void wb_lv_table_set(wb_lv *L, wb_lv_table *t, wb_lv_value k, wb_lv_value v) {
                 t->seq_dirty = 1;
                 return;
             }
+            /* a non-nil immediately past a single hole right after the extent:
+             * keep the array contiguous through it ({1,nil,3} -> alen 3) rather
+             * than parking the 3 in the hash and reporting # 1.  Assignment
+             * via the VM's fast path doesn't take this branch, so t[1]=1;t[3]=3
+             * still reports 1 as PUC does. */
+            if (v.t != WB_LV_NIL && (size_t)ki == t->alen + 2 && t->alen > 0 &&
+                t->aidx[t->alen].t == WB_LV_NIL) {
+                if ((size_t)ki > t->acap && !agrow(L, t, (size_t)ki)) {
+                    wb_lv_error(L, "not enough memory"); return;
+                }
+                t->alen = (size_t)ki; t->aidx[t->alen - 1] = v; t->seq_dirty = 1;
+                return;
+            }
             if ((size_t)ki == t->alen + 1 && v.t != WB_LV_NIL) {   /* the append case */
                 if ((size_t)ki > t->acap && !agrow(L, t, (size_t)ki)) {
                     wb_lv_error(L, "not enough memory");
@@ -565,6 +578,12 @@ static int ipres(const wb_lv_table *t, int64_t n) {
 size_t wb_lv_table_len(const wb_lv_table *tt) {
     wb_lv_table *t = (wb_lv_table *)tt;
     if (!t) return 0;
+    /* PUC's luaH_getn shortcut: a present last array slot makes the array part
+     * the border, so a hole BEFORE it does not shorten the length ({1,nil,3} is
+     * 3, not 1) once the constructor has kept the extent. */
+    if (t->alen > 0 && t->aidx[t->alen - 1].t != WB_LV_NIL) {
+        t->seq = t->alen; t->seq_dirty = 0; return t->alen;
+    }
     if (!t->seq_dirty) return t->seq;
     /* Lua's length, with the CACHED length as the starting guess so a hole in
      * the middle does not reset the result: in `s[#s+1]=..` x3 then
