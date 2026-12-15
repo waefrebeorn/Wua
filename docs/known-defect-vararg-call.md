@@ -1,0 +1,55 @@
+# Defect: a call taking `...` as an argument loses its result in value positions
+
+Status: open, reproduced, workaround known (parentheses).  Not fixed.
+
+## Minimal repro
+
+```lua
+local function f(...) return math.type(...) end
+print(f(1))              -- Wua: (nothing)   reference: integer
+
+local function fp(...) return (math.type(...)) end
+print(fp(1))             -- Wua: integer     (parentheses fix it)
+
+local function h(...) local a, b, c = f(...) return a, b, c end
+print(h(1))              -- Wua: nil  integer  integer
+```
+
+## Scope
+
+Any call whose argument list contains the vararg expression, used in a value
+position (assignment, return, table constructor, another call's argument),
+loses the call's result.  The callee may be Lua or C.  Constants, ordinary
+arguments, and values routed through a local first are unaffected.
+
+`return (f(...))` works because the parentheses force single-value evaluation;
+the unparenthesised call is treated as producing multiple results and its value
+is dropped.
+
+## Ruled out (do not repeat these instrumentations)
+
+With a forced rebuild (`mingw32-make -B CC=gcc wf`; plain `make` does not relink
+`wf` and every earlier negative result was a stale binary):
+
+- the AST C-call dispatcher at `wb_lv_eval.c:1200` is not on this path (a print
+  there never fired);
+- `wb_lv_call_multi` is not on this path;
+- the native-closure path at `wb_lv_eval.c:1826` is not on this path;
+- `wb_lv_call` *is* called for unrelated internal calls during these expressions
+  (same callee pointer, same argument, including for a literal `math.type(1)`),
+  so instrumenting it shows noise, not the bug.
+
+## Next step
+
+Read the expression compiler's handling of a call whose argument list contains
+the vararg, and compare it with the parenthesised form, which already produces
+the right result.  The result count for the unparenthesised call is being taken
+from the vararg expansion rather than from the call.
+
+## Also open
+
+`warn` is missing from the standard library (`pcall(warn, "hi")` is false in
+Wua, true in the reference).  `table.sort` does not raise on nil holes where
+the reference raises "attempt to compare number with nil".  `#` on `{1, nil, 3}`
+is 1 in Wua and 3 in the reference; Lua leaves `#` indeterminate for holes, so
+that one is a decision, not clearly a bug.

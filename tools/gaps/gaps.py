@@ -314,6 +314,10 @@ add("ret vararg ccall", 'local function f(...) return math.type(...) end print(f
 add("ret vararg ccall2", 'local function f(...) return tostring(...) end print(f(5))')
 add("ret vararg lua fn", 'local function g(x) return x + 1 end local function f(...) return g(...) end print(f(1))')
 add("ret vararg multi", 'local function f(...) return select("#", ...) end print(f(1, 2, 3))')
+# --- controls: the parenthesised forms that already work ---
+add("ctrl paren return", 'local function fp(...) return (math.type(...)) end print(fp(1))')
+add("ctrl paren assign", 'local x = (math.type(1)) print(x)')
+add("ctrl local first", 'local function g(...) local a = math.type(...) return a end print(g(1))')
 add("tostring math", 'print(tostring(1/0), tostring(-1/0), tostring(0/0))')
 add("tostring inf", 'print(math.type(1/0), math.type(math.maxinteger))')
 add("tonumber bases", 'print(tonumber("0xff"), tonumber("010"), tonumber("1_000"), tonumber("  12  "))')
