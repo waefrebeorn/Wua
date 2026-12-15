@@ -12,8 +12,8 @@
 # Domains: num  pattern  format  coro  meta  tbl  goto  varg
 import random, subprocess, sys, os, re
 
-WF = r"C:/Users/eman5/AppData/Local/hermes/cache/scratch/wf.exe"
-REF = r"c:/Users/eman5/WuBu/repos/WWW/~WuBu~/thirdparty/build/lua54ref.exe"
+WF = r"C:/Users/eman5/WuBu/repos/Wua/build/wf.exe"
+REF = r"C:/Users/eman5/WuBu/repos/Wua/lua54ref.exe"
 TMP = r"C:/Users/eman5/AppData/Local/hermes/cache/scratch/fuzz_tmp.lua"
 
 def norm(o):  # strip per-interpreter addresses / NaN sign forms handle
