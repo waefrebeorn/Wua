@@ -301,6 +301,14 @@ add("select # vararg", 'local function f(...) return select("#", ...) end print(
 
 add("coroutine wrap err", 'local co = coroutine.wrap(function() error("x") end) print(pcall(co))'
 )
+# --- return of a multireturn over nil-carrying varargs (single-value use) ---
+add("ret nil vararg", 'local function f(...) return select("#", ...) end print(f(1, nil, 3))')
+add("ret nil vararg expr", 'print((function(...) return select("#", ...) end)(1, nil, 3))')
+add("ret nil vararg multi", 'local function g(...) return select("#", ...), ... end local n, a, b, c = g(1, nil, 3) print(n, a, b, c)')
+add("select nil inline", 'print(select("#", 1, nil, 3))')
+# --- table length with an internal nil (border ambiguity) ---
+add("len hole ctor", 'local t = {1, nil, 3} print(#t)')
+add("len hole assign", 'local t = {} t[1] = 1 t[3] = 3 print(#t)')
 add("tostring math", 'print(tostring(1/0), tostring(-1/0), tostring(0/0))')
 add("tostring inf", 'print(math.type(1/0), math.type(math.maxinteger))')
 add("tonumber bases", 'print(tonumber("0xff"), tonumber("010"), tonumber("1_000"), tonumber("  12  "))')
