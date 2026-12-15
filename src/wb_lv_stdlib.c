@@ -164,7 +164,8 @@ static wb_lv_value t_insert(wb_lv *L, wb_lv_value *a, int n, void *ud) {
             tseti(L, t, i + 1, tgeti(L, t, i));
         tseti(L, t, pos, a[2]);
     }
-    return wb_lv_nil();
+    /* table.insert returns no values */
+    return wb_lv_multi_value(L, NULL, 0);
 }
 
 static wb_lv_value t_remove(wb_lv *L, wb_lv_value *a, int n, void *ud) {
