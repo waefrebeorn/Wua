@@ -1,5 +1,5 @@
 # differential gaps: Wua vs PUC Lua 5.4.8 reference
-# probes: 260, diverging: 24
+# probes: 264, diverging: 28
 
 GAPS 0001  fmt missingarg
   ref:   rc=0 out="false\tbad argument #3 to 'string.format' (no value)" err=''
@@ -73,3 +73,15 @@ GAPS 0023  ret nil vararg expr
 GAPS 0024  len hole ctor
   ref:   rc=0 out='3' err=''
   wua:   rc=0 out='1' err=''
+GAPS 0025  ret vararg ccall
+  ref:   rc=0 out='integer' err=''
+  wua:   rc=0 out='' err=''
+GAPS 0026  ret vararg ccall2
+  ref:   rc=0 out='5' err=''
+  wua:   rc=0 out='' err=''
+GAPS 0027  ret vararg lua fn
+  ref:   rc=0 out='2' err=''
+  wua:   rc=0 out='' err=''
+GAPS 0028  ret vararg multi
+  ref:   rc=0 out='3' err=''
+  wua:   rc=0 out='' err=''

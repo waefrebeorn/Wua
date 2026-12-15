@@ -309,6 +309,11 @@ add("select nil inline", 'print(select("#", 1, nil, 3))')
 # --- table length with an internal nil (border ambiguity) ---
 add("len hole ctor", 'local t = {1, nil, 3} print(#t)')
 add("len hole assign", 'local t = {} t[1] = 1 t[3] = 3 print(#t)')
+# --- return of a call that passes the vararg through (minimal repro) ---
+add("ret vararg ccall", 'local function f(...) return math.type(...) end print(f(1))')
+add("ret vararg ccall2", 'local function f(...) return tostring(...) end print(f(5))')
+add("ret vararg lua fn", 'local function g(x) return x + 1 end local function f(...) return g(...) end print(f(1))')
+add("ret vararg multi", 'local function f(...) return select("#", ...) end print(f(1, 2, 3))')
 add("tostring math", 'print(tostring(1/0), tostring(-1/0), tostring(0/0))')
 add("tostring inf", 'print(math.type(1/0), math.type(math.maxinteger))')
 add("tonumber bases", 'print(tonumber("0xff"), tonumber("010"), tonumber("1_000"), tonumber("  12  "))')
