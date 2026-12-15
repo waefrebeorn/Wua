@@ -48,6 +48,15 @@ arguments, and values routed through a local first are unaffected.
 the unparenthesised call is treated as producing multiple results and its value
 is dropped.
 
+## Ruled out: the tail-call fast path
+
+`N_RETURN` has a fast path that turns a single-value `return <call>` into a
+pending tail call.  Skipping that path when an argument is the vararg was
+tested and did not change the behaviour, so the tail path is not the cause.
+The loss is in the ordinary multi-return evaluation of a call whose last
+argument is the vararg, used as the returned expression -- the same call in a
+single-value context (assigned to a local) evaluates correctly.
+
 ## Ruled out (do not repeat these instrumentations)
 
 With a forced rebuild (`mingw32-make -B CC=gcc wf`; plain `make` does not relink
