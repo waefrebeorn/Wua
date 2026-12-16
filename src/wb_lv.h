@@ -32,6 +32,8 @@ typedef enum {
     WB_LV_FUNCTION, WB_LV_CFUNCTION, WB_LV_MULTI,
 } wb_lv_type;
 
+struct wb_lv_cf { wb_lv_cfn f; void *ud; };
+static inline struct wb_lv_cf wb_lv_cf_make(wb_lv *L, wb_lv_cfn f, void *ud) { (void)L; struct wb_lv_cf c = { .f = f, .ud = ud }; return c; }
 struct wb_lv_value {
     wb_lv_type t;
     union {
@@ -41,7 +43,7 @@ struct wb_lv_value {
         const char *s;
         wb_lv_table *tab;
         wb_lv_func  *fn;
-        struct { wb_lv_cfn f; void *ud; } cf;
+        struct wb_lv_cf cf;
         struct wb_lv_multi *multi;
     } as;
     size_t slen;                     /* byte length when t == WB_LV_STR       */
