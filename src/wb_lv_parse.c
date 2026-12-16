@@ -991,7 +991,7 @@ static ex *parse_stmt(parser *P) {
 
     case T_FUNCTION: {
         wb_lv_next_tok(P);
-        if (!tok_is(P, T_NAME)) { perr_here(P, "function name expected"); return s; }
+        if (!tok_is(P, T_NAME)) { perr_here(P, "<name> expected"); return s; }
         const char *base = P->cur.str;
         /* `function foo() end` assigns to the name, so a <const> local is the
          * same compile-time error as `foo = ...` (locals.lua:192-193). */
@@ -1042,7 +1042,7 @@ static ex *parse_stmt(parser *P) {
         wb_lv_next_tok(P);
         if (tok_is(P, T_FUNCTION)) {
             wb_lv_next_tok(P);
-            if (!tok_is(P, T_NAME)) { perr_here(P, "function name expected"); return s; }
+            if (!tok_is(P, T_NAME)) { perr_here(P, "<name> expected"); return s; }
             s->t = N_LOCALFUNC;
             s->name = P->cur.str;
             wb_lv_next_tok(P);               /* consume the name */

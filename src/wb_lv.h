@@ -139,7 +139,11 @@ int          wb_lv_has_meta(wb_lv *L, wb_lv_value v, const char *event);
 const char *wb_lv_run(wb_lv *L, const char *src, const char *chunkname);
 /* Same, with the script's arguments: they become the chunk's `...` and the `arg` table. */
 const char *wb_lv_run_args(wb_lv *L, const char *src, const char *chunkname,
-                           int nargs, char **args);
+                          int nargs, char **args);
+/* Length-aware: the source may contain embedded NUL bytes (files/strings), so
+ * pass the real byte count instead of letting the caller strlen it. */
+const char *wb_lv_run_args_n(wb_lv *L, const char *src, size_t len,
+                            const char *chunkname, int nargs, char **args);
 void        wb_lv_register_global(wb_lv *L, const char *name, wb_lv_cfn fn, void *ud);
 wb_lv_value wb_lv_get_global(wb_lv *L, const char *name);
 void        wb_lv_set_global(wb_lv *L, const char *name, wb_lv_value v);

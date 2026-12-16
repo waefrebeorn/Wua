@@ -214,6 +214,17 @@ struct wb_lv {
     int depth;                       /* Lua call nesting (recursion guard)   */
     int eval_depth;
     pool *pool;
+    /* debug.sethook call/return transfer info: args+count on the call/return
+     * path, and the previous value for nested hooks (PUC per-frame backup) */
+    int hook_active;              /* >0 while a hook runs: nested fires update the global but not the bak the outer hook reads */
+    int hook_tr_ftr;              /* ftransfer: call=1; return=nparams+1(Lua)/nargs+1(C)/0 if n==0 */
+    int hook_tr_n, hook_tr_nparams, hook_tr_nargs, hook_tr_is_call, hook_tr_is_c;
+    const wb_lv_value *hook_tr_args;
+    const wb_lv_value *hook_tr_bak_args; int hook_tr_bak_n, hook_tr_bak_is_call, hook_tr_bak_ftr;
+    int ret_fired;                /* bc L_RETURN_DONE fired this call's RETURN; eval sites skip (no duplicate) */
+    int ret_base;                  /* stack base of the result array for the current AST-Lua return (set by call_lua_results_impl) */
+    int hook_count;               /* debug.sethook: event count seen (debug.sethook return) */
+    int hook_ins;                 /* debug.sethook: hook instructions count (debug.sethook return) */
 
     /* error isolation: a stack of catch points for pcall/xpcall */
     int in_finalizer;                      /* the collector is running a __gc

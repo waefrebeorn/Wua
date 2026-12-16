@@ -7,6 +7,7 @@
 #include "wb_lv_bc.h"
 
 #include <math.h>
+#include <direct.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,26 +125,26 @@ const char *wb_lv_run(wb_lv *L, const char *src, const char *chunkname) {
     return wb_lv_run_args(L, src, chunkname, 0, NULL);
 }
 
-/* Run a chunk with the script's command-line arguments. Lua's main chunk is a vararg
- * function, so `...` must be the arguments and `arg` must be the usual table
- * (arg[0] = script, arg[1..n] = arguments, negative indices = the interpreter's own).
- * Without this, `local what = ...` at the top of a script was nil AND, because the
- * compiler refused a chunk that reads `...`, the whole file ran on the AST evaluator
- * instead of the VM. */
-const char *wb_lv_run_args(wb_lv *L, const char *src, const char *chunkname,
-                           int nargs, char **args) {
+/* Length-aware runner: the source may contain embedded NUL bytes (a file or a
+ * string handed to load/run can), so the length must be the real byte count,
+ * not strlen -- which would truncate the chunk at the first NUL and make the
+ * lexer see an unterminated string. */
+const char *wb_lv_run_args_n(wb_lv *L, const char *src, size_t len,
+                            const char *chunkname, int nargs, char **args) {
     L->has_err = 0; L->err[0] = 0; L->has_err_obj = 0;
     /* a file starting with '#' has a shebang line, which Lua skips
      * (luaL_loadfilex). Blank it out so the remaining line numbers are the ones
      * an editor shows -- all.lua's first line is "#!../lua". */
     char *shebang = NULL;
     if (src[0] == '#') {
-        size_t n = strlen(src);
+        size_t n = len;
+        while (n > 0 && src[n - 1] == '\n') n--;        /* tolerate trailing newline */
         shebang = (char *)malloc(n + 1);
         if (shebang) {
-            memcpy(shebang, src, n + 1);
+            memcpy(shebang, src, n);
+            shebang[n] = 0;
             for (size_t i = 0; i < n && shebang[i] != '\n'; i++) shebang[i] = ' ';
-            src = shebang;
+            src = shebang; len = n;
         }
     }
     /* a bare name is a file name: PUC's '@' prefix makes short_src drop the
@@ -161,7 +162,7 @@ const char *wb_lv_run_args(wb_lv *L, const char *src, const char *chunkname,
     }
 
     ex *root = NULL;
-    if (wb_lv_parse_driver(L, src, L->pool, &root)) {
+    if (wb_lv_parse_driver_n(L, src, len, L->pool, &root)) {
         free(shebang);
         return L->err[0] ? L->err : "parse error";
     }
@@ -238,6 +239,12 @@ const char *wb_lv_run_args(wb_lv *L, const char *src, const char *chunkname,
     free(av);
     free(shebang);
     return L->has_err ? L->err : NULL;
+}
+
+/* NUL-terminated source: length is strlen (fine for chunks with no embedded NUL). */
+const char *wb_lv_run_args(wb_lv *L, const char *src, const char *chunkname,
+                           int nargs, char **args) {
+    return wb_lv_run_args_n(L, src, strlen(src), chunkname, nargs, args);
 }
 
 wb_lv_value wb_lv_call(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs) {
@@ -359,8 +366,14 @@ static wb_lv_value cfn_tostring(wb_lv *L, wb_lv_value *args, int n, void *ud) {
         if (f.t == WB_LV_FUNCTION || f.t == WB_LV_CFUNCTION) {
             v = wb_lv_call(L, f, &args[0], 1);
             if (!L->has_err && v.t != WB_LV_STR) {
-                wb_lv_error(L, "'__tostring' must return a string");
-                return wb_lv_nil();
+                if (v.t == WB_LV_NUM || v.t == WB_LV_INT) {
+                    /* PUC 5.4.8 coerces a numeric __tostring result to a string
+                     * (5 -> "5", 1.5 -> "1.5") but still rejects other types. */
+                    v = wb_lv_str(wb_lv_tostring_intern(L, v));
+                } else {
+                    wb_lv_error(L, "'__tostring' must return a string");
+                    return wb_lv_nil();
+                }
             }
         }
     }
@@ -1316,8 +1329,12 @@ static wb_lv_value cfn_loadfile(wb_lv *L, wb_lv_value *args, int n, void *ud) {
     size_t len = 0;
     char *src = lv_readfile(args[0].as.s, &len);
     if (!src) {
+        int e = errno;
+        char msg[600];
+        snprintf(msg, sizeof msg, "cannot open %s: %s", args[0].as.s,
+                 e ? strerror(e) : "I/O error");
         wb_lv_value all[2]; all[0] = wb_lv_nil();
-        all[1] = wb_lv_strl(wb_lv_intern(L, "cannot open file", 16), 16);
+        all[1] = wb_lv_strl(wb_lv_intern(L, msg, strlen(msg)), strlen(msg));
         return wb_lv_multi_value(L, all, 2);
     }
     /* A file whose first byte is '#' starts with a shebang line and Lua skips
@@ -1682,13 +1699,20 @@ static wb_lv_value cfn_load(wb_lv *L, wb_lv_value *args, int n, void *ud) {
             src = "error('binary chunks cannot be executed by Wua')";
             srclen = strlen(src);
         } else if (srclen > 0 && (unsigned char)src[0] == 0x1b) {
-            /* any other binary chunk: PUC refuses it unless the mode allows
-             * bytecode, and Wua has no bytecode at all (literals.lua:125
-             * feeds load() a chunk starting with ESC). A chunk too short to hold
-             * even a signature is TRUNCATED, not a wrong-format chunk: calls.lua
-             * truncates a dump to every length and wants "truncated" in the message. */
-            if (srclen < 15) return load_syntax_error(L, "truncated precompiled chunk");
-            return load_syntax_error(L, "attempt to load a binary chunk");
+            /* Wua has no bytecode, so any non-dump ESC chunk is refused.  Report
+             * PUC's reason: signature/version/truncated vs not-a-binary-chunk. */
+            const char *reason;
+            int is_lua = srclen >= 4 && memcmp(src, "\x1bLua", 4) == 0;
+            if (is_lua) {
+                if (srclen >= 5 && (unsigned char)src[4] != 0x54) reason = "version mismatch";
+                else if (srclen < 15) reason = "truncated chunk";
+                else reason = "not a binary chunk";
+            } else {
+                reason = (srclen < 4) ? "truncated chunk" : "not a binary chunk";
+            }
+            char msg[160];
+            snprintf(msg, sizeof msg, "binary string: bad binary format (%s)", reason);
+            return load_syntax_error(L, msg);
         }
     }
     else {
@@ -1964,11 +1988,10 @@ void wb_lv_register_builtins(wb_lv *L) {
          * installation's optional libraries (bit32.lua, ...) live. */
         {
             const char *lp = getenv("LUA_PATH");
-            static char pathbuf[1024];
+            static char pathbuf[2048];
             if (lp && *lp) {
-                /* ";;" in LUA_PATH means "the default path here" */
                 size_t o = 0;
-                for (const char *q = lp; *q && o < sizeof pathbuf - 32; q++) {
+                for (const char *q = lp; *q && o < sizeof pathbuf - 64; q++) {
                     if (q[0] == ';' && q[1] == ';') {
                         o += (size_t)snprintf(pathbuf + o, sizeof pathbuf - o, ";?.lua;?/init.lua");
                         q++;
@@ -1976,27 +1999,24 @@ void wb_lv_register_builtins(wb_lv *L) {
                 }
                 pathbuf[o] = 0;
                 wb_lv_table_set(L, pkg.as.tab, wb_lv_str("path"), wb_lv_str(pathbuf));
-            } else
-                wb_lv_table_set(L, pkg.as.tab, wb_lv_str("path"),
-                                wb_lv_str("./?.lua;./?/init.lua;?.lua;?/init.lua;lua/?.lua;lua/?/init.lua"));
+            } else {
+                                wb_lv_table_set(L, pkg.as.tab, wb_lv_str("path"),
+                    wb_lv_str("C:\\Users\\eman5\\WuBu\\repos\\Wua\\lua\\?.lua;C:\\Users\\eman5\\WuBu\\repos\\Wua\\lua\\?\\init.lua;C:\\Users\\eman5\\WuBu\\repos\\Wua\\?.lua;C:\\Users\\eman5\\WuBu\\repos\\Wua\\?\\init.lua;C:\\Users\\eman5\\WuBu\\repos\\Wua\\..\\share\\lua\\5.4\\?.lua;C:\\Users\\eman5\\WuBu\\repos\\Wua\\..\\share\\lua\\5.4\\?\\init.lua;.\\?.lua;.\\?\\init.lua"));
+                wb_lv_table_set(L, pkg.as.tab, wb_lv_str("cpath"),
+                    wb_lv_str("C:\\Users\\eman5\\WuBu\\repos\\Wua\\?.dll;C:\\Users\\eman5\\WuBu\\repos\\Wua\\..\\lib\\lua\\5.4\\?.dll;C:\\Users\\eman5\\WuBu\\repos\\Wua\\loadall.dll;.\\?.dll"));
+            }
+            /* The four package fields the manual reads. */
+            wb_lv_table_set(L, pkg.as.tab, wb_lv_str("config"),
+                            wb_lv_str("/\n;\n?\n!\n-\n"));
+            { wb_lv_value pr; pr.t = WB_LV_TABLE; pr.as.tab = wb_lv_table_new(L, 0, 1);
+              wb_lv_table_set(L, pkg.as.tab, wb_lv_str("preload"), pr); }
         }
-        wb_lv_table_set(L, pkg.as.tab, wb_lv_str("cpath"), wb_lv_str(""));
-        /* The four package fields the manual (and the official test suite) read.
-         * config is the platform description; preload/searchers are the tables
-         * a require implementation consults -- kept empty but present. */
-        wb_lv_table_set(L, pkg.as.tab, wb_lv_str("config"),
-                        wb_lv_str("/\n;\n?\n!\n-\n"));
-        { wb_lv_value pr; pr.t = WB_LV_TABLE; pr.as.tab = wb_lv_table_new(L, 0, 1);
-          wb_lv_table_set(L, pkg.as.tab, wb_lv_str("preload"), pr); }
-    /* require's own handle on this table (see cfn_require) */
-    wb_lv_set_global(L, "__wua_package", pkg);
+        wb_lv_set_global(L, "__wua_package", pkg);
         { wb_lv_value sr; sr.t = WB_LV_TABLE; sr.as.tab = wb_lv_table_new(L, 0, 2);
           wb_lv_table_set(L, pkg.as.tab, wb_lv_str("searchers"), sr); }
         wb_lv_value pv; pv.t = WB_LV_TABLE; pv.as.tab = pkg.as.tab;
         wb_lv_set_global(L, "package", pv);
-        /* package.loaded.package, as in real Lua. nextvar.lua walks _G and
-         * clears globals that are not in package.loaded -- without this entry
-         * `package` itself was cleared and the very next lookup indexed nil. */
+        /* package.loaded.package, as in real Lua. */
         wb_lv_table_set(L, loaded.as.tab, wb_lv_str("package"), pv);
     }
 

@@ -159,7 +159,7 @@ static wb_lv_value t_insert(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         tseti(L, t, len + 1, a[1]);
     } else {
         int64_t pos = check_int(L, a[1], "insert", 2);
-        if (pos < 1 || pos > len + 1) { wb_lv_error(L, "bad argument #2 to 'insert' (position out of bounds)"); return wb_lv_nil(); }
+        if (pos < 1 || pos > len + 1) { wb_lv_error(L, "bad argument #2 to 'table.insert' (position out of bounds)"); return wb_lv_nil(); }
         for (int64_t i = len; i >= pos; i--)
             tseti(L, t, i + 1, tgeti(L, t, i));
         tseti(L, t, pos, a[2]);
@@ -2476,6 +2476,18 @@ static wb_lv_value d_getinfo(wb_lv *L, wb_lv_value *a, int n, void *ud) {
         else { fv.t = WB_LV_FUNCTION; fv.as.fn = fn; }
         wb_lv_table_set(L, t, wb_lv_str("func"), fv);
     }
+    if (strchr(what, 'r')) {
+            /* During a hook at level 2, report the BACKUP transfer (set by the
+             * outermost fire, not clobbered by the hook's own nested calls -- PUC
+             * keeps this per-frame in ci->u2.transferinfo). ftransfer: call=1,
+             * return=nparams+1 (Lua) / nargs+1 (C) / 0 when nothing transferred. */
+            int use_bak = (L->in_hook && level == 2 && L->hook_tr_bak_n > 0);
+            int use_glob = (L->in_hook && level == 2 && L->hook_tr_n > 0);
+            int ntr = use_bak ? L->hook_tr_bak_n : (use_glob ? L->hook_tr_n : 0);
+            int ftr = use_bak ? L->hook_tr_bak_ftr : (use_glob ? (L->hook_tr_is_call ? 1 : L->hook_tr_ftr) : 0);
+            wb_lv_table_set(L, t, wb_lv_str("ftransfer"), wb_lv_integer(ftr));
+            wb_lv_table_set(L, t, wb_lv_str("ntransfer"), wb_lv_integer(ntr));
+        }
     return r;
 }
 /* debug.getlocal([level,] index) / debug.setlocal(level, index, value)
@@ -2521,6 +2533,20 @@ static wb_lv_value d_getlocal(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     if (n < 2) return wb_lv_nil();
     int64_t idx = wb_lv_tointeger(a[1], NULL);
     if (idx == 0) return wb_lv_multi_value(L, NULL, 0);      /* 0 = count of locals */
+    if (L->in_hook && level == 2) {
+            /* read the BACKUP transfer (not clobbered by the hook's own nested
+             * calls); map the requested index through the fire's ftransfer base */
+            int use_bak = (L->hook_tr_bak_n > 0);
+            int n = use_bak ? L->hook_tr_bak_n : L->hook_tr_n;
+            const wb_lv_value *args = use_bak ? L->hook_tr_bak_args : L->hook_tr_args;
+            int is_call = use_bak ? L->hook_tr_bak_is_call : L->hook_tr_is_call;
+            int ftr = use_bak ? L->hook_tr_bak_ftr : L->hook_tr_ftr;
+            int base = is_call ? 1 : ftr;
+            if (n > 0 && idx >= base && idx < base + n) {
+                wb_lv_value tv[2]; tv[0] = wb_lv_nil(); tv[1] = args[idx - base];
+                return wb_lv_multi_value(L, tv, 2);
+            }
+        }
     /* NEGATIVE indices address the frame's VARARGS: -1 is the first extra
      * argument (db.lua:285 `local n, v = debug.getlocal(1, -i)` expects
      * ("(vararg)", t[i])). L->va is the RUNNING frame's list, which is the one
@@ -2650,17 +2676,21 @@ static wb_lv_value d_sethook(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     L->hook_lastline = L->curline;
     L->hook_fn = wb_lv_nil();
     if (n >= 1 && (a[0].t == WB_LV_FUNCTION || a[0].t == WB_LV_CFUNCTION)) {
-        L->hook_fn = a[0];
-        if (n >= 2 && a[1].t == WB_LV_STR && a[1].as.s) {
-            const char *m = a[1].as.s;
-            if (strchr(m, 'c')) L->hook_mask |= 1;
-            if (strchr(m, 'r')) L->hook_mask |= 2;
-            if (strchr(m, 'l')) L->hook_mask |= 4;
+            L->hook_fn = a[0];
+            if (n >= 2 && a[1].t == WB_LV_STR && a[1].as.s) {
+                const char *m = a[1].as.s;
+                if (strchr(m, 'c')) L->hook_mask |= 1;
+                if (strchr(m, 'r')) L->hook_mask |= 2;
+                if (strchr(m, 'l')) L->hook_mask |= 4;
+            }
         }
+        /* count: debug.sethook(hook, mask, count) -- 3rd arg when numeric. The count
+         * is independent of the mask and fires every N instructions (PUC). */
+        L->hook_count = 0; L->hook_ins = 0;
+        if (n >= 3 && (a[2].t == WB_LV_NUM || a[2].t == WB_LV_INT)) L->hook_count = (int)wb_lv_tointeger(a[2], NULL);
+        return wb_lv_nil();
     }
-    return wb_lv_nil();
-}
-static wb_lv_value d_gethook(wb_lv *L, wb_lv_value *a, int n, void *ud) {
+    static wb_lv_value d_gethook(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)a; (void)n; (void)ud;
     if (L->hook_fn.t == WB_LV_NIL) return wb_lv_nil();
     /* gethook() -> hook, mask ("crl" order), count (0 for a non-count hook):
@@ -2673,7 +2703,7 @@ static wb_lv_value d_gethook(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     wb_lv_value out[3];
     out[0] = L->hook_fn;
     out[1] = wb_lv_str(wb_lv_intern(L, mb, (size_t)k));
-    out[2] = wb_lv_integer(0);
+    out[2] = wb_lv_integer(L->hook_count);
     return wb_lv_multi_value(L, out, 3);
 
 }
@@ -2748,7 +2778,15 @@ static wb_lv_table *upvalue_cell(wb_lv *L, const char *key, const char *nm) {
  * first-use order, as recorded by the parser (NULL past the end). */
 static wb_lv_value d_getupvalue(wb_lv *L, wb_lv_value *a, int n, void *ud) {
     (void)ud;
-    if (n < 2 || a[0].t != WB_LV_FUNCTION || !a[0].as.fn) return wb_lv_nil();
+    if (n < 2) return wb_lv_nil();
+    if (a[0].t == WB_LV_CFUNCTION) {
+        /* C function: Wua stores no per-upvalue cells (its state lives in `ud`,
+         * not in per-upvalue boxes), so the name is "" and the value is nil
+         * (PUC's C-upvalue rule, db.lua:590-591). */
+        wb_lv_value out[2]; out[0] = wb_lv_str(""); out[1] = wb_lv_nil();
+        return wb_lv_multi_value(L, out, 2);
+    }
+    if (a[0].t != WB_LV_FUNCTION || !a[0].as.fn) return wb_lv_nil();
     wb_lv_func *fn = a[0].as.fn;
     int idx = (int)wb_lv_tointeger(a[1], NULL);
     if (getenv("WUA_UPDBG")) fprintf(stderr, "GETUPV idx=%d nup=%d upname=%s upbox=%p nupbox=%d\n", idx, fn->nup, (fn->upname&&fn->upname[0])?fn->upname[0]:"-", (void*)fn->upbox, fn->nupbox);

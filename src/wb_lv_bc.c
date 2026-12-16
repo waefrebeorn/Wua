@@ -1430,9 +1430,9 @@ static void stmt_do(bcst *s, ex *e) {
             int n2a = compile_args(s, e->list[0], fnr, &exp_tail);
             if (n2a < 0 || !s->ok) return;
             if (exp_tail == 2) { emit(s, BC_VARARGS, fnr + 1 + n2a, 0, 0, 0);
-                                 emit(s, BC_CALLVAR, fnr, n2a, 7, 0);
+                                 emit(s, BC_CALLVAR, fnr, n2a, 8, 0);
                                  emit(s, BC_RETVAR, base, 0, 2, 0); }
-            else if (exp_tail == 1) { emit(s, BC_CALLVAR, fnr, n2a, 2, 0);
+            else if (exp_tail == 1) { emit(s, BC_CALLVAR, fnr, n2a, 9, 0);
                                        emit(s, BC_RETVAR, base, 0, 2, 0); }
             /* A FIXED argument list in tail position: the callee REUSES this frame
              * (PUC's OP_TAILCALL, lvm.c). CALLALL+RETVAR recursed in C instead, which is
@@ -1457,8 +1457,8 @@ static void stmt_do(bcst *s, ex *e) {
                 int n2a = compile_args(s, tailcall, fnr, &exp_tail);
                 if (n2a < 0 || !s->ok) return;
                 if (exp_tail == 2) { emit(s, BC_VARARGS, fnr + 1 + n2a, 0, 0, 0);
-                                     emit(s, BC_CALLVAR, fnr, n2a, 7, 0); }
-                else if (exp_tail == 1) emit(s, BC_CALLVAR, fnr, n2a, 2, 0);
+                                     emit(s, BC_CALLVAR, fnr, n2a, 8, 0); }
+                else if (exp_tail == 1) emit(s, BC_CALLVAR, fnr, n2a, 9, 0);
                 else emit(s, BC_CALLALL, fnr, n2a, 0, 0);
                 emit(s, BC_RETVAR, base, nfx, 2, 0);
                 return;
@@ -2573,13 +2573,16 @@ L_CALLVAR: {
         }
         argv = buf;
     }
-    if (BC_C(I) == 2 || BC_C(I) == 7) {
-        int n2e = nfixed + (BC_C(I) == 7 ? va_n : last_n);
+    if (BC_C(I) == 2 || BC_C(I) == 7 || BC_C(I) == 8 || BC_C(I) == 9) {
+        int n2e = nfixed + (BC_C(I) == 7 || BC_C(I) == 8 ? va_n : last_n);
         if (R[a].t == WB_LV_FUNCTION && R[a].as.fn->bc) {
             wb_lv_func *callee = R[a].as.fn; wb_lv_func *save = L->cur_fn;
             L->cur_fn = callee;
             wb_lv_value fnv_ = R[a];   /* the callee, for the call/return hooks */
-            if (L->hook_mask & 1) wb_lv_fire_call_hook(L, 1, fnv_);
+            /* c==8/9 = TAIL vararg call: PUC's OP_TAILCALL does NOT fire a call
+             * hook (frame reuse), so suppress it here; the results are returned
+             * from this frame by the trailing BC_RETVAR. */
+            if ((BC_C(I) == 2 || BC_C(I) == 7) && (L->hook_mask & 1)) wb_lv_fire_call_hook(L, 1, fnv_);
             wb_lv_value r = wb_lv_bc_run(L, callee->bc, argv, n2e);
                 L->cur_fn = save;
             L->curline = lastline;

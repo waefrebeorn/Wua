@@ -529,6 +529,17 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
     if (n < 1 || a[0].t != WB_LV_STR) return wb_lv_nil();
     const char *fmt = a[0].as.s;
     size_t fl = a[0].slen;
+    /* PUC 5.4.8 does not support '*' width/precision in string.format (manual
+     * §6.4: '*' is not a supported modifier), so reject it up front with the
+     * message PUC gives.  "%%*" is an escaped '%' plus a literal '*', not a spec. */
+    for (size_t k = 0; k < fl; k++) {
+        if (fmt[k] == '%') {
+            if (k + 1 < fl && fmt[k + 1] == '*') {
+                wb_lv_error(L, "invalid conversion '%%*' to 'format'");
+            }
+            if (k + 1 < fl && fmt[k + 1] == '%') k++;  /* skip escaped '%' */
+        }
+    }
     char *buf = NULL; size_t len = 0, cap = 0;
     int arg = 1;
     for (size_t i = 0; i < fl; i++) {
@@ -546,7 +557,7 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
         while (i < fl && sp < 60 && (isdigit((unsigned char)fmt[i]) || fmt[i] == '*')) {
             if (fmt[i] == '*') {
                 i++;
-                if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
+                if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'string.format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
                 int w = (int)wb_lv_tointeger(a[arg++], NULL);
                 char wb[24]; snprintf(wb, sizeof wb, "%d", w);
                 for (char *q = wb; *q && sp < 60; q++) spec[sp++] = *q;
@@ -557,7 +568,7 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
             while (i < fl && sp < 60 && (isdigit((unsigned char)fmt[i]) || fmt[i] == '*')) {
                 if (fmt[i] == '*') {
                     i++;
-                    if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
+                    if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'string.format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
                     int w = (int)wb_lv_tointeger(a[arg++], NULL);
                     char wb[24]; snprintf(wb, sizeof wb, "%d", w);
                     for (char *q = wb; *q && sp < 60; q++) spec[sp++] = *q;
@@ -626,7 +637,7 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
         switch (conv) {
         case 'd': case 'i':
         case 'u': case 'o': case 'x': case 'X': {
-            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
+            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'string.format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
             wb_lv_value av = a[arg++];
             int ok = 0;
             int64_t v = wb_lv_tointeger(av, &ok);
@@ -635,7 +646,7 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
              * representation". Wua truncated it to 3, silently. */
             if (av.t == WB_LV_NUM && (!ok || av.as.n != (double)v)) ok = 0;
             if (!ok && av.t != WB_LV_INT) {
-                wb_lv_error(L, "bad argument #%d to 'format' (number has no integer representation)", arg);
+                wb_lv_error(L, "bad argument #%d to 'string.format' (number has no integer representation)", arg);
                 free(buf);
                 return wb_lv_nil();
             }
@@ -655,13 +666,13 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
             break;
         }
         case 'c': {
-            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
+            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'string.format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
             int v = (int)wb_lv_tointeger(a[arg++], NULL);
             snprintf(tmp, sizeof tmp, spec, v);
             break;
         }
         case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': {
-            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
+            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'string.format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
             double v = wb_lv_tonumber(a[arg++], NULL);
             snprintf(tmp, sizeof tmp, spec, v);
             /* Lua prints %a with no precision as the SHORTEST form: 1.0 is
@@ -682,7 +693,7 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
             break;
         }
         case 's': {
-            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
+            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'string.format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
             wb_lv_value sv = a[arg++];
             wb_lv_table *sm = (sv.t == WB_LV_STR) ? L->string_meta : wb_lv_getmetatable(L, sv);
             if (sm) {
@@ -696,7 +707,7 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
              * a NUL is an error, because the C formatter cannot see past it
              * (strings.lua:240 checkerror("contains zeros", format, "%10s", "\0")). */
             if (strlen(spec) > 2 && sla != (size_t)strlen(sa)) {
-                wb_lv_error(L, "bad argument #%d to 'format' (string contains zeros)", arg);
+                wb_lv_error(L, "bad argument #%d to 'string.format' (string contains zeros)", arg);
                 free(buf);
                 return wb_lv_nil();
             }
@@ -733,7 +744,7 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
             }
         }
         case 'q': {
-            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
+            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'string.format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
             {
                 wb_lv_value qv = a[arg++];
                 char lit[64];
@@ -771,7 +782,7 @@ static wb_lv_value s_format(wb_lv *L, wb_lv_value *a, int n) {
         case 'p': {
             /* %p: collectable values format as their address, everything else
              * (numbers, booleans, nil) as "(null)" (strings.lua:165). */
-            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
+            if (arg >= n) { wb_lv_error(L, "bad argument #%d to 'string.format' (no value)", arg + 1); free(buf); return wb_lv_nil(); }
             wb_lv_value v = a[arg++];
             const void *pp = NULL;
             switch (v.t) {
@@ -1310,7 +1321,7 @@ static wb_lv_value s_pack(wb_lv *L, wb_lv_value *a, int n) {
             if (!p_align_ok(L, sz, st.maxalign)) { free(buf); return wb_lv_nil(); }
             { size_t nw = align_next(st.off, st.maxalign ? (sz < (size_t)st.maxalign ? sz : (size_t)st.maxalign) : 1);
               buf = p_align_zero(buf, &cap, st.off, nw); st.off = nw; }
-            if (arg >= n) { free(buf); wb_lv_error(L, "bad argument #%d to 'pack' (value expected)", arg + 1); return wb_lv_nil(); }
+            if (arg >= n) { free(buf); wb_lv_error(L, "bad argument #%d to 'string.pack' (number expected, got nil)", arg + 1); return wb_lv_nil(); }
             wb_lv_value v = a[arg++];
             int64_t sv = wb_lv_tointeger(v, NULL);
             uint64_t u;
@@ -1336,7 +1347,7 @@ static wb_lv_value s_pack(wb_lv *L, wb_lv_value *a, int n) {
             size_t sz = (c == 'f') ? 4 : 8;
             { size_t nw = align_next(st.off, st.maxalign ? (sz < (size_t)st.maxalign ? sz : (size_t)st.maxalign) : 1);
               buf = p_align_zero(buf, &cap, st.off, nw); st.off = nw; }
-            if (arg >= n) { free(buf); wb_lv_error(L, "bad argument #%d to 'pack' (value expected)", arg + 1); return wb_lv_nil(); }
+            if (arg >= n) { free(buf); wb_lv_error(L, "bad argument #%d to 'string.pack' (number expected, got nil)", arg + 1); return wb_lv_nil(); }
             double dv = wb_lv_tonumber(a[arg++], NULL);
             buf = p_grow(buf, &cap, st.off + sz); memset(buf + st.off, 0, sz);
             if (sz == 4) { float fv = (float)dv; memcpy(buf + st.off, &fv, 4);
@@ -1347,7 +1358,7 @@ static wb_lv_value s_pack(wb_lv *L, wb_lv_value *a, int n) {
             continue;
         }
         if (c == 'z') {
-            if (arg >= n) { free(buf); wb_lv_error(L, "bad argument #%d to 'pack' (value expected)", arg + 1); return wb_lv_nil(); }
+            if (arg >= n) { free(buf); wb_lv_error(L, "bad argument #%d to 'string.pack' (string expected, got nil)", arg + 1); return wb_lv_nil(); }
             wb_lv_value v = a[arg++];
             const char *ss = (v.t == WB_LV_STR) ? v.as.s : wb_lv_tostring_intern(L, v);
             size_t sl = (v.t == WB_LV_STR) ? v.slen : strlen(ss);
@@ -1366,7 +1377,7 @@ static wb_lv_value s_pack(wb_lv *L, wb_lv_value *a, int n) {
             const char *cn0 = f;
             size_t sz = read_size_arg(L, &f, fe);
             if (f == cn0) { free(buf); wb_lv_error(L, "missing size for format option 'c'"); return wb_lv_nil(); }
-            if (arg >= n) { free(buf); wb_lv_error(L, "bad argument #%d to 'pack' (value expected)", arg + 1); return wb_lv_nil(); }
+            if (arg >= n) { free(buf); wb_lv_error(L, "bad argument #%d to 'string.pack' (string expected, got nil)", arg + 1); return wb_lv_nil(); }
             wb_lv_value v = a[arg++];
             const char *ss = (v.t == WB_LV_STR) ? v.as.s : wb_lv_tostring_intern(L, v);
             size_t sl = (v.t == WB_LV_STR) ? v.slen : strlen(ss);
@@ -1388,7 +1399,7 @@ static wb_lv_value s_pack(wb_lv *L, wb_lv_value *a, int n) {
         if (c == 's') {
             size_t sz = read_size_arg(L, &f, fe);   /* sz = length-prefix bytes */
             if (sz && !p_size_ok(L, sz)) { free(buf); return wb_lv_nil(); }
-            if (arg >= n) { free(buf); wb_lv_error(L, "bad argument #%d to 'pack' (value expected)", arg + 1); return wb_lv_nil(); }
+            if (arg >= n) { free(buf); wb_lv_error(L, "bad argument #%d to 'string.pack' (string expected, got nil)", arg + 1); return wb_lv_nil(); }
             wb_lv_value v = a[arg++];
             const char *ss = (v.t == WB_LV_STR) ? v.as.s : wb_lv_tostring_intern(L, v);
             size_t sl = (v.t == WB_LV_STR) ? v.slen : strlen(ss);
@@ -1409,7 +1420,8 @@ static wb_lv_value s_pack(wb_lv *L, wb_lv_value *a, int n) {
         }
         free(buf); wb_lv_error(L, "invalid format option '%c' to 'pack'", c); return wb_lv_nil();
     }
-    if (arg != n) { free(buf); wb_lv_error(L, "too many arguments to 'pack'"); return wb_lv_nil(); }
+    /* Extra arguments beyond the format are ignored by PUC (it reads one value
+     * per option and stops); insufficient values are caught per-spec above. */
     /* out-of-bounds guard should have grown buf by now; build the result */
     if (!buf) buf = (unsigned char *)malloc(1);
     wb_lv_value r = wb_lv_strl(wb_lv_intern(L, (const char *)buf, st.off), st.off);
@@ -1553,7 +1565,7 @@ static wb_lv_value s_unpack(wb_lv *L, wb_lv_value *a, int n) {
 }
 
 static wb_lv_value s_packsize(wb_lv *L, wb_lv_value *a, int n) {
-    if (n < 1 || a[0].t != WB_LV_STR) { wb_lv_error(L, "bad argument #1 to 'packsize'"); return wb_lv_nil(); }
+    if (n < 1 || a[0].t != WB_LV_STR) { wb_lv_error(L, "bad argument #1 to 'string.packsize'"); return wb_lv_nil(); }
     const char *f = a[0].as.s; const char *fe = f + a[0].slen;
     pstate st; st.off = 0; st.little = 1; st.maxalign = 0; st.err = 0;
     while (f < fe) {
@@ -1573,7 +1585,7 @@ static wb_lv_value s_packsize(wb_lv *L, wb_lv_value *a, int n) {
             continue;
         }
         if (c == 'x') { st.off++; continue; }
-        if (c == 'z' || c == 's') { wb_lv_error(L, "variable-length format to 'packsize'"); return wb_lv_nil(); }
+        if (c == 'z' || c == 's') { wb_lv_error(L, "bad argument #1 to 'string.packsize' (variable-length format)"); return wb_lv_nil(); }
         sz = 0;
         switch (c) {
         case 'b': case 'B': sz = 1; break;
@@ -1595,7 +1607,7 @@ static wb_lv_value s_packsize(wb_lv *L, wb_lv_value *a, int n) {
             if (f == cn0) { wb_lv_error(L, "missing size for format option 'c'"); return wb_lv_nil(); }
             break;
         }
-        default: wb_lv_error(L, "invalid format option '%c' to 'packsize'", c); return wb_lv_nil();
+        default: wb_lv_error(L, "invalid format option '%c' to 'string.packsize'", c); return wb_lv_nil();
         }
         if (c == 'i' || c == 'I' || c == 'b' || c == 'B' || c == 'h' || c == 'H' || c == 'l' || c == 'L' ||
             c == 'j' || c == 'J' || c == 'T' || c == 'f' || c == 'd' || c == 'n') {

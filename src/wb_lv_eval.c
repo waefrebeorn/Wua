@@ -1100,18 +1100,18 @@ static wb_lv_value eval(wb_lv *L, ex *e, env *en) {
 static void fire_hook(wb_lv *L, int mask_bit, const char *name) {
     if (L->in_hook || L->hook_fn.t == WB_LV_NIL || !(L->hook_mask & mask_bit)) return;
     if (L->has_err) return;
-    L->in_hook = 1;
-    if (wb_lv_env_cached("WUA_HOOKDBG")) fprintf(stderr, "EV %s name=%s line=%d nf=%d\n",
-        mask_bit == 1 ? "call" : "return", name ? name : "?",
-        L->curline, L->nframes);
-    wb_lv_value ev = wb_lv_strl(mask_bit == 1 ? "call" : "return", mask_bit == 1 ? 4 : 6);
-    wb_lv_value *out = NULL;
-    /* the hook's own frame is NAMED "hook": debug.getinfo(1).namewhat == "hook"
-     * and the caller row of a traceback taken inside the hook reads "hook"
-     * (db.lua:312-314). */
-    wb_lv_call_value(L, L->hook_fn, &ev, 1, &out);
-    L->in_hook = 0;
-    (void)name;
+    L->in_hook = 1; L->hook_active = 1;
+        if (wb_lv_env_cached("WUA_HOOKDBG")) fprintf(stderr, "EV %s name=%s line=%d nf=%d\n",
+            mask_bit == 1 ? "call" : "return", name ? name : "?",
+            L->curline, L->nframes);
+        wb_lv_value ev = wb_lv_strl(mask_bit == 1 ? "call" : "return", mask_bit == 1 ? 4 : 6);
+        wb_lv_value *out = NULL;
+        /* the hook's own frame is NAMED "hook": debug.getinfo(1).namewhat == "hook"
+         * and the caller row of a traceback taken inside the hook reads "hook"
+         * (db.lua:312-314). */
+        wb_lv_call_value(L, L->hook_fn, &ev, 1, &out);
+        L->in_hook = 0; L->hook_active = 0;
+        (void)name;
 }
 
 /* A line hook fires once per line CHANGE, before the statement runs, with the
@@ -1132,8 +1132,23 @@ static void fire_line_hook(wb_lv *L, int line) {
     wb_lv_value *out = NULL;
     wb_lv_call_value(L, L->hook_fn, ev, 2, &out);
     L->in_hook = 0;
-    L->hook_trig = -1; L->hook_line = 0;
-}
+        L->hook_trig = -1; L->hook_line = 0;
+    }
+
+    /* The count hook fires every `hook_count` VM instructions with event "count",
+     * INDEPENDENTLY of the mask (PUC: an empty mask + a count still fires -- db.lua:597).
+     * No line/back-edge gating; the VM increments hook_ins per instruction. */
+    static void fire_count_hook(wb_lv *L) {
+        if (L->in_hook || L->hook_fn.t == WB_LV_NIL || L->has_err) return;
+        L->in_hook = 1;
+        wb_lv_value ev[2];
+        ev[0] = wb_lv_str("count");
+        ev[1] = wb_lv_integer(0);
+        wb_lv_value *out = NULL;
+        wb_lv_call_value(L, L->hook_fn, ev, 2, &out);
+        L->in_hook = 0;
+    }
+    void wb_lv_fire_count_hook(wb_lv *L) { fire_count_hook(L); }
 
 
 /* The register VM calls this when an instruction introduces a new line: debug.sethook
@@ -1159,6 +1174,7 @@ void wb_lv_fire_call_hook(wb_lv *L, int bit, wb_lv_value fnv) {
     set_callee = (bit == 1) && !L->in_hook;
     if (set_callee) { L->hooking_fn = fnv; L->hooking_call = 1; }
     fire_hook(L, bit, NULL);
+    L->hook_tr_args = NULL; L->hook_tr_n = 0; L->hook_tr_is_call = 0;
     if (set_callee) L->hooking_call = 0;
     L->pending_name = save_nm; L->pending_what = save_what;
 }
@@ -1182,7 +1198,13 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
      * event stored the hook closure as its own callee). */
     int set_callee = !L->in_hook;
     if (set_callee) { L->hooking_fn = fn; L->hooking_call = 1; }
-    fire_hook(L, 1, NULL);
+    if (!L->in_hook) { int lua_fn = (fn.t == WB_LV_FUNCTION);
+                int ntr_val = lua_fn ? fn.as.fn->nparams : nargs;
+                L->hook_tr_args = args; L->hook_tr_n = ntr_val; L->hook_tr_is_call = 1;
+                L->hook_tr_is_c = 0; L->hook_tr_nparams = lua_fn ? fn.as.fn->nparams : nargs; L->hook_tr_nargs = nargs; L->hook_tr_ftr = 1;
+                if (!L->hook_active) { L->hook_tr_bak_args = args; L->hook_tr_bak_n = ntr_val; L->hook_tr_bak_is_call = 1; L->hook_tr_bak_ftr = 1; } }
+            fire_hook(L, 1, NULL);
+        if (!L->in_hook) { L->hook_tr_args = NULL; L->hook_tr_n = 0; L->hook_tr_is_call = 0; }
     if (set_callee) L->hooking_call = 0;
     if (fn.t == WB_LV_CFUNCTION) {
         wb_lv_value save_cf = L->cur_cf;   /* error messages name the C function */
@@ -1201,7 +1223,18 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
         const char *cname = L->pending_name;
         wb_lv_value r = fn.as.cf->f(L, args, nargs, fn.as.cf->ud);
         if (L->nframes > fi) L->nframes = fi;
-        if (!L->has_err) fire_hook(L, 2, cname);
+        if (!L->has_err) {
+            L->hook_tr_args = (r.t == WB_LV_MULTI && r.as.multi) ? r.as.multi->v : &r;
+                                    L->hook_tr_n = (r.t == WB_LV_MULTI && r.as.multi) ? (int)r.as.multi->n
+                                                 : (r.t != WB_LV_NIL ? 1 : 0);
+                                    L->hook_tr_is_call = 0; L->hook_tr_is_c = 1; L->hook_tr_nparams = 0; L->hook_tr_nargs = nargs;
+                                    L->hook_tr_ftr = (L->hook_tr_n > 0) ? nargs + 1 : 0;
+                                    if (!L->hook_active) { L->hook_tr_bak_args = L->hook_tr_args; L->hook_tr_bak_n = L->hook_tr_n; L->hook_tr_bak_is_call = 0; L->hook_tr_bak_ftr = L->hook_tr_ftr; }
+                                    if (wb_lv_env_cached("WUA_HOOKDBG")) { fprintf(stderr, "C-RET r.t=%d n=%d ftr=%d vals:", r.t, L->hook_tr_n, L->hook_tr_ftr); for(int z=0;z<L->hook_tr_n;z++) fprintf(stderr," %s", wb_lv_tostring(L->hook_tr_args[z])); fprintf(stderr,"\n"); }
+                                    if (L->ret_fired) { L->ret_fired = 0; }
+                                    else { fire_hook(L, 2, cname); L->ret_fired = 0; }
+            L->hook_tr_args = NULL; L->hook_tr_n = 0; L->hook_tr_is_call = 0;
+        }
         if (L->has_err) return 0;
         if (r.t == WB_LV_MULTI && r.as.multi) {
             int n = r.as.multi->n;
@@ -1228,8 +1261,19 @@ int wb_lv_call_value(wb_lv *L, wb_lv_value fn, wb_lv_value *args, int nargs, wb_
         /* A bytecode callee already fired its own RETURN event from inside bc_run, with
          * the frame still active; firing again here doubled every Lua return event
          * (probe: foo's return appeared twice, ft=4 nt=3 then ft=4 nt=0). */
-        if (!L->has_err && !(fn.as.fn && fn.as.fn->bc))
-            fire_hook(L, 2, L->pending_name ? L->pending_name : fn.as.fn->name);
+        if (!L->has_err && !(fn.as.fn && fn.as.fn->bc)) {
+            L->hook_tr_args = L->stk + L->ret_base; L->hook_tr_n = (n > 0 ? n : 0); L->hook_tr_is_call = 0;
+                        if (L->ret_fired) { L->ret_fired = 0; }
+                        else {
+                            int npar = (fn.as.fn ? fn.as.fn->nparams : 0);
+                            L->hook_tr_is_c = 0; L->hook_tr_nparams = npar; L->hook_tr_nargs = npar;
+                            L->hook_tr_ftr = (n > 0) ? L->ret_base : 0;
+                            if (!L->hook_active) { L->hook_tr_bak_args = L->hook_tr_args; L->hook_tr_bak_n = n; L->hook_tr_bak_is_call = 0; L->hook_tr_bak_ftr = L->hook_tr_ftr; }
+                            if (wb_lv_env_cached("WUA_HOOKDBG")) { fprintf(stderr, "AST-RET fn=%s n=%d ftr=%d ret_base=%d vals:", fn.as.fn?fn.as.fn->name:"?", n, L->hook_tr_ftr, L->ret_base); for(int z=0;z<n;z++) fprintf(stderr," %s", wb_lv_tostring(L->stk[L->ret_base+z])); fprintf(stderr,"\n"); }
+                            fire_hook(L, 2, L->pending_name ? L->pending_name : fn.as.fn->name);
+                        }
+                        L->hook_tr_args = NULL; L->hook_tr_n = 0; L->ret_fired = 0;
+        }
         if (L->has_err) { L->sp = base; return 0; }
         if (n <= 0) { L->sp = base; return 0; }
         wb_lv_value *res = WB_LV_ALLOCN(wb_lv_value, n, L);
@@ -1638,6 +1682,15 @@ static wb_lv_value eval_impl(wb_lv *L, ex *e, env *en) {
         return wb_lv_arith(L, e->op, a, b);
     }
     case N_TABLE: {
+        /* The constructor pre-sizes the array part (alen) so a hole like
+         * {1,nil,3} reports 3 rather than parking the tail in the hash and
+         * reporting 1 (see wb_lv_value.c). When the LAST field is a call/vararg
+         * it expands to n values, so alen must be (positional fields before it)
+         * + n, not the field count -- a bare `{...}` used to get alen 1 and
+         * border 1. NOTE: table constructors are actually built by the bytecode
+         * compiler (wb_lv_bc.c), not here; this AST path is a fallback. The
+         * pre-sizing lives there. Non-expansion constructors fall through to
+         * the original path below. */
         wb_lv_table *t = wb_lv_table_new(L, e->nlist, e->nlist);
         /* Positional (array-part) items are numbered 1,2,3,... in the order
          * they appear, INDEPENDENTLY of keyed fields: in Lua,
@@ -2107,9 +2160,10 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
                     n = m;
                 } else { stk_push(L, rv); n = 1; }
                 L->va = save_va; L->nva = save_nva; L->depth--; L->nframes = frame_base;
-                return n;
-            }
-            if (tfn.t == WB_LV_FUNCTION) {
+                                L->ret_base = L->sp - n;   /* results pushed by stk_push sit at [sp-n, sp) */
+                                return n;
+                            }
+                            if (tfn.t == WB_LV_FUNCTION) {
                 /* PUC's tail call: the frame that made it keeps its position but
                  * loses its current line (currentline == -1), and luaL_traceback
                  * prints "(...tail calls...)" for it. The callee gets its own row. */
@@ -2128,9 +2182,10 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
                     return 0;
                 }
                 for (int i = 0; i < r; i++) stk_push(L, out[i]);
-                n = r;
-                L->va = save_va; L->nva = save_nva; L->depth--; L->nframes = frame_base;
-                return n;
+                                n = r;
+                                L->va = save_va; L->nva = save_nva; L->depth--; L->nframes = frame_base;
+                                L->ret_base = L->sp - n;   /* C/__call tail results pushed by stk_push */
+                                return n;
             }
         }
 
@@ -2147,11 +2202,12 @@ static int call_lua_results_impl(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, in
          * successful return into an error (locals.lua:419: pcall(foo) must see
          * the error raised by foo's last <close>). */
         if (L->has_err) return 0;
-        return n;
-    }
-}
+                L->ret_base = base;   /* normal AST-Lua return: results at [base, sp) */
+                return n;
+            }
+        }
 
-/* single-value contract used by the public wb_lv_call */
+        /* single-value contract used by the public wb_lv_call */
 wb_lv_value wb_lv_call_lua(wb_lv *L, wb_lv_func *fn, wb_lv_value *args, int nargs) {
     int base = L->sp;
     int n = wb_lv_call_lua_results(L, fn, args, nargs);
